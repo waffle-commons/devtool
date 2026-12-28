@@ -1,0 +1,13 @@
+{
+  "exit_codes": [
+    1
+  ],
+  "requests": [
+    {
+      "method": "GET",
+      "url": "http://ollama.test:11434/api/tags",
+      "authorization": null,
+      "json": null
+    }
+  ]
+}

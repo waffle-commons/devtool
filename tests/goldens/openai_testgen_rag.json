@@ -1,0 +1,54 @@
+{
+  "exit_codes": [
+    0,
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "Dependencies, interfaces, or traits used by calc.py"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-coding",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an expert SDET (Software Development Engineer in Test). Write unit tests for the following Python code using the pytest framework. Identify edge cases, null checks, and happy paths. Structure every test strictly using the Arrange, Act, Assert (AAA) pattern. Output ONLY the test file code, no markdown wrappers unless requested.\n\nYou are also provided with [ADDITIONAL REPOSITORY CONTEXT] containing related interfaces, traits, dependencies, and helper classes from the same codebase. Use this context to accurately mock dependencies, type-hint parameters, and understand the contracts that the code under test relies on."
+          },
+          {
+            "role": "user",
+            "content": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n[ADDITIONAL REPOSITORY CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}

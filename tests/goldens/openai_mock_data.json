@@ -1,0 +1,26 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-default",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a Database Expert and Synthetic Data Faker. Your task is to generate completely realistic but entirely fake data that strictly adheres to a provided schema. Generate ONLY valid SQL INSERT statements or JSON, no explanations or markdown."
+          },
+          {
+            "role": "user",
+            "content": "You are a Database Expert and Data Faker. Read the provided SQL schema.\n\nGenerate exactly 2 rows of highly realistic, completely synthetic data that strictly adheres to the schema.\n\nImportant rules:\n1. All data must be COMPLETELY FAKE - no real PII, names, or company information\n2. Use generic names like \"John Doe\", \"Jane Smith\", \"Acme Corp\"\n3. Respect all foreign key constraints and relationships\n4. Generate consistent, logical data (e.g., order dates before shipment dates)\n5. Output ONLY the SQL code, no explanations or markdown formatting\n\nSchema:\nCREATE TABLE t (id INT);\n\n\nGenerate the 2 rows now:"
+          }
+        ],
+        "stream": false
+      }
+    }
+  ]
+}

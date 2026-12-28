@@ -1,0 +1,26 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-review",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.\n\nIMPORTANT — AUTO-FIX MODE: In addition to your review, for every issue you identify that can be fixed programmatically, output a structured patch block using EXACTLY this format:\n\n<<<< SEARCH file:path/to/file.py\noriginal code that needs to change (copy it EXACTLY)\n==== REPLACE\nthe corrected code\n>>>>\n\nYou may output multiple patch blocks. The file path MUST be relative to the project root. The SEARCH section must match the existing code EXACTLY (including whitespace). Place all patch blocks AFTER your review commentary."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}

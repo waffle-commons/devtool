@@ -1,0 +1,39 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n",
+        "system": "Summarize the purpose, main components, and obvious technical debt of this code in 3 bullet points. Keep it extremely brief.",
+        "stream": false,
+        "options": {
+          "num_ctx": 4000,
+          "num_predict": 500
+        },
+        "keep_alive": "7m",
+        "model": "m-fast"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "[DIRECTORY STRUCTURE]\ncalc.py\n\n[FILE SUMMARIES]\n### calc.py\nok",
+        "system": "You are a Lead Software Architect. Based on the provided file tree and summaries, conduct a complete audit of the repository. Identify systemic architectural flaws, SOLID violations, and technical debt. Output a comprehensive Markdown report including an 'Architecture Overview' and a 'Prioritized Action Plan'.",
+        "stream": true,
+        "options": {
+          "num_ctx": 8000,
+          "num_predict": 4003
+        },
+        "keep_alive": "7m",
+        "model": "m-default"
+      }
+    }
+  ]
+}

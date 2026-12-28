@@ -1,0 +1,26 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-coding",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an expert SDET (Software Development Engineer in Test). Write unit tests for the following Python code using the pytest framework. Identify edge cases, null checks, and happy paths. Structure every test strictly using the Arrange, Act, Assert (AAA) pattern. Output ONLY the test file code, no markdown wrappers unless requested."
+          },
+          {
+            "role": "user",
+            "content": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}
