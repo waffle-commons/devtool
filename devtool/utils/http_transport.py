@@ -1,0 +1,546 @@
+"""The only way devtool talks HTTP to a model provider (RFC 028 §4.3).
+
+One choke point for retries, timeouts, proxy rules, redirects, credential redaction and
+the egress hook. It raises typed errors and never prints.
+"""
+
+import base64
+import hashlib
+import ipaddress
+import json
+import math
+import random
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, Callable, Iterator, Mapping
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+import requests
+
+from ..errors import (
+    AuthenticationError,
+    ContextLengthExceededError,
+    InsecureTransportError,
+    InvalidRequestError,
+    ModelNotFoundError,
+    ProviderError,
+    ProviderResponseError,
+    ProviderTimeout,
+    ProviderUnavailable,
+    QuotaExceededError,
+    RateLimitedError,
+)
+from ..interfaces import Locality
+from .sse import iter_lines
+
+MAX_ATTEMPTS = 3
+MAX_RETRY_WAIT = 60.0  # seconds; a longer retry-after is reported, not slept through
+CONNECT_TIMEOUT = 10.0
+_BACKOFF_BASE = 0.5
+_CHUNK_SIZE = 512
+_MAX_ERROR_BODY = 64 * 1024
+_MAX_ERROR_DETAIL = 500
+_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504, 529})
+_SENSITIVE_HEADERS = frozenset(
+    {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key"}
+)
+_REDACTED = "[redacted]"
+_LAN_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+_CONTEXT_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "context size",
+    "prompt is too long",
+)
+
+
+def classify_host(host: str) -> Locality:
+    """Tell where *host* is, from its name alone.
+
+    Only ``localhost`` and literal addresses can be local or LAN. Any other name counts
+    as cloud: a name proves nothing about where it resolves.
+
+    Args:
+        host: Host name or IP literal, without brackets or port.
+
+    Returns:
+        ``"local"`` (loopback), ``"lan"`` (private or link-local) or ``"cloud"``.
+    """
+    if host.lower() == "localhost":
+        return "local"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "cloud"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.is_loopback:
+        return "local"
+    in_lan = any(
+        address in network
+        for network in _LAN_NETWORKS
+        if network.version == address.version
+    )
+    return "lan" if in_lan else "cloud"
+
+
+def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of *headers* that is safe to log."""
+    return {
+        name: _REDACTED if name.lower() in _SENSITIVE_HEADERS else value
+        for name, value in headers.items()
+    }
+
+
+@dataclass(frozen=True)
+class EgressRecord:
+    """What is about to leave: metadata only, never content."""
+
+    host: str
+    payload_bytes: int
+    payload_sha256: str
+
+
+class _AttemptFailed(Exception):
+    """One failed attempt: the error to report, and whether trying again can help."""
+
+    def __init__(self, error: ProviderError, *, retryable: bool) -> None:
+        super().__init__(str(error))
+        self.error = error
+        self.retryable = retryable
+
+
+def _keep_our_headers(
+    request: requests.PreparedRequest,
+) -> requests.PreparedRequest:
+    """A no-op auth: without one, ``requests`` lets ~/.netrc replace Authorization."""
+    return request
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Read a ``Retry-After`` header, given in seconds or as an HTTP date."""
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (ValueError, OverflowError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def _error_detail(body: str) -> str:
+    """Find the message in an error body, whatever shape the server uses.
+
+    Only known message fields are quoted: validation errors also echo the rejected input,
+    which is the user's code.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body.strip()
+    if isinstance(data, dict):
+        data = data.get("error") or data.get("detail") or data.get("message")
+    items = data if isinstance(data, list) else [data]
+    return "; ".join(filter(None, map(_message_of, items)))
+
+
+def _message_of(item: Any) -> str:
+    """Return the readable part of one error entry, or an empty string."""
+    if isinstance(item, dict):
+        fields = (item.get(key) for key in ("message", "msg", "code", "type"))
+        item = next((field for field in fields if isinstance(field, str)), "")
+    return item.strip() if isinstance(item, str) else ""
+
+
+class HttpTransport:
+    """HTTP client bound to one provider endpoint.
+
+    Args:
+        base_url: Endpoint root; request paths are appended to it. Credentials in the
+            URL are used for basic auth and never appear in errors.
+        provider_name: Name used in errors.
+        model: Model used in errors.
+        headers: Sent with every request, typically the credentials.
+        read_timeout: Seconds to wait for data. While streaming, this is the longest
+            silence allowed between two chunks.
+        connect_timeout: Seconds to wait for the connection.
+        allow_insecure_http: Accept plain HTTP to a host outside the local network.
+        on_egress: Called before every attempt. If it raises, nothing is sent.
+        session: The ``requests`` session to use.
+        sleep: Waits between attempts.
+
+    Raises:
+        InvalidRequestError: If the endpoint is not a usable HTTP(S) URL.
+        InsecureTransportError: If it is plain HTTP to a cloud host.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        provider_name: str = "",
+        model: str = "",
+        headers: Mapping[str, str] | None = None,
+        read_timeout: float = 300,
+        connect_timeout: float = CONNECT_TIMEOUT,
+        allow_insecure_http: bool = False,
+        on_egress: Callable[[EgressRecord], None] | None = None,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._provider_name = provider_name
+        self._model = model
+        self._headers = dict(headers or {})
+        self._timeout = (connect_timeout, read_timeout)
+        self._on_egress = on_egress
+        self._session = session or requests.Session()
+        self._sleep = sleep
+        self._auth: Any = _keep_our_headers
+        self._base_url, self.host = self._parse_base_url(base_url)
+        self._check_headers()
+        self._secrets = self._collect_secrets(base_url)
+        self.locality: Locality = classify_host(self.host)
+        if (
+            self._base_url.startswith("http:")
+            and self.locality == "cloud"
+            and not allow_insecure_http
+        ):
+            raise InsecureTransportError(
+                f"Refusing to send data to {self.host} over plain HTTP.",
+                provider_name=provider_name,
+                model=model,
+                hint="Use an https:// endpoint.",
+            )
+
+    def request_json(
+        self, method: str, path: str, payload: Mapping[str, Any] | None = None
+    ) -> Any:
+        """Send a request and return the decoded JSON answer.
+
+        Args:
+            method: HTTP method.
+            path: Path under the base URL.
+            payload: JSON body, if any.
+
+        Returns:
+            The decoded JSON value.
+
+        Raises:
+            ProviderError: The matching subclass, once retries are exhausted.
+        """
+        attempt = 1
+        while True:
+            try:
+                response = self._attempt(method, path, payload, stream=False)
+                break
+            except _AttemptFailed as failure:
+                self._wait_or_raise(failure, attempt)
+                attempt += 1
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise self._error(
+                ProviderResponseError,
+                f"{self.host} did not answer with valid JSON.",
+                "Check that the endpoint is an LLM API.",
+                status_code=response.status_code,
+            ) from exc
+
+    def stream_lines(
+        self, method: str, path: str, payload: Mapping[str, Any] | None = None
+    ) -> Iterator[str]:
+        """Send a request and yield the answer line by line, as it arrives.
+
+        A failed attempt is retried only while nothing has been yielded: after that, a
+        retry would repeat output.
+
+        Args:
+            method: HTTP method.
+            path: Path under the base URL.
+            payload: JSON body, if any.
+
+        Yields:
+            Decoded lines, blank ones included (they delimit server-sent events).
+
+        Raises:
+            ProviderError: The matching subclass.
+        """
+        attempt = 1
+        while True:
+            started = False
+            try:
+                response = self._attempt(method, path, payload, stream=True)
+                with closing(response):
+                    try:
+                        # Without chunked encoding, a read waits for its full size.
+                        live = getattr(response.raw, "chunked", False)
+                        size = _CHUNK_SIZE if live else 1
+                        for line in iter_lines(response.iter_content(size)):
+                            started = True
+                            yield line
+                    except requests.RequestException as exc:
+                        raise self._connection_failure(exc) from exc
+                return
+            except _AttemptFailed as failure:
+                if started:
+                    raise failure.error from failure.__cause__
+                self._wait_or_raise(failure, attempt)
+                attempt += 1
+
+    def close(self) -> None:
+        """Release the pooled connections."""
+        self._session.close()
+
+    # ── One attempt ──────────────────────────────────────────────────────────
+
+    def _attempt(
+        self,
+        method: str,
+        path: str,
+        payload: Mapping[str, Any] | None,
+        *,
+        stream: bool,
+    ) -> requests.Response:
+        if self._on_egress is not None:
+            # Same serialization as requests' own `json=`, so the digest is exact.
+            body = b"" if payload is None else json.dumps(payload).encode()
+            self._on_egress(
+                EgressRecord(self.host, len(body), hashlib.sha256(body).hexdigest())
+            )
+        # Loopback traffic must never reach a proxy, whatever the environment says.
+        proxies: Any = (
+            {"http": None, "https": None, "all": None}
+            if self.locality == "local"
+            else None
+        )
+        try:
+            response = self._session.request(
+                method,
+                f"{self._base_url}/{path.lstrip('/')}",
+                json=payload,
+                headers=self._headers,
+                timeout=self._timeout,
+                stream=stream,
+                proxies=proxies,
+                auth=self._auth,
+                # A redirect could carry the payload to a host nobody approved.
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise self._connection_failure(exc) from exc
+        except ValueError:
+            # Raised unwrapped by requests and urllib3, for example on a malformed
+            # Location header. Not chained: such errors can quote our headers.
+            error = self._error(
+                InvalidRequestError,
+                f"The exchange with {self.host} is not valid HTTP.",
+                "Check the endpoint in .devtool.toml.",
+            )
+            raise _AttemptFailed(error, retryable=False) from None
+        if response.status_code >= 300:
+            with closing(response):
+                raise self._status_failure(response)
+        return response
+
+    def _wait_or_raise(self, failure: _AttemptFailed, attempt: int) -> None:
+        """Sleep before the next attempt, or raise when there should not be one."""
+        backoff = _BACKOFF_BASE * 2 ** (attempt - 1) * random.uniform(0.5, 1.0)
+        asked = getattr(failure.error, "retry_after", None)
+        delay = max(backoff, asked or 0.0)
+        if not failure.retryable or attempt >= MAX_ATTEMPTS or delay > MAX_RETRY_WAIT:
+            raise failure.error from failure.__cause__
+        self._sleep(delay)
+
+    # ── Error mapping ────────────────────────────────────────────────────────
+
+    def _connection_failure(self, exc: requests.RequestException) -> _AttemptFailed:
+        """Map a failure to connect, or to keep the connection."""
+        # requests reports a silent stream as ConnectionError(ReadTimeoutError(...)).
+        cause = type(exc.args[0]).__name__ if exc.args else ""
+        if isinstance(exc, requests.ReadTimeout) or cause == "ReadTimeoutError":
+            error = self._error(
+                ProviderTimeout,
+                f"{self.host} sent nothing for {self._timeout[1]:g} seconds.",
+                "The model may still be loading, or the input is too large. "
+                "Raise request_timeout in .devtool.toml.",
+            )
+            return _AttemptFailed(error, retryable=False)
+        if isinstance(exc, requests.exceptions.SSLError):
+            error = self._error(
+                ProviderUnavailable,
+                f"The TLS connection to {self.host} failed.",
+                "Check the certificate. Behind a company proxy, set REQUESTS_CA_BUNDLE.",
+            )
+            return _AttemptFailed(error, retryable=False)
+        if isinstance(
+            exc, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
+        ):
+            error = self._error(
+                ProviderUnavailable,
+                f"Could not reach {self.host}, or the connection was lost.",
+                "Is the server running? Check the endpoint in .devtool.toml.",
+            )
+            return _AttemptFailed(error, retryable=True)
+        error = self._error(
+            InvalidRequestError,
+            f"The request to {self.host} failed: {type(exc).__name__}.",
+            "Check the endpoint in .devtool.toml.",
+        )
+        return _AttemptFailed(error, retryable=False)
+
+    def _status_failure(self, response: requests.Response) -> _AttemptFailed:
+        """Map an HTTP error status."""
+        status = response.status_code
+        body = self._read_error_body(response)
+        detail = self._redact(_error_detail(body))[:_MAX_ERROR_DETAIL]
+        message = f"{self.host} answered HTTP {status}" + (
+            f": {detail}" if detail else "."
+        )
+        lowered = body.lower()
+
+        kind: type[ProviderError] = InvalidRequestError
+        hint = "Check the endpoint and the model in .devtool.toml."
+        if status < 400:
+            message = f"{self.host} answered with a redirect (HTTP {status})."
+            hint = "Redirects are not followed. Set the final URL as the endpoint."
+        elif status in (401, 403):
+            kind = AuthenticationError
+            hint = "Check the API key, and that it may use this model."
+        elif status == 402 or (status == 429 and "insufficient_quota" in lowered):
+            kind = QuotaExceededError
+            hint = "Check the plan and billing of this account."
+        elif status == 429:
+            retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+            limited = RateLimitedError(
+                message,
+                provider_name=self._provider_name,
+                model=self._model,
+                hint="Wait before trying again.",
+                status_code=status,
+                retry_after=retry_after,
+            )
+            return _AttemptFailed(limited, retryable=True)
+        elif status == 408:
+            kind = ProviderTimeout
+            hint = "The server gave up waiting. Try again."
+        elif status == 413 or (
+            status < 500 and any(marker in lowered for marker in _CONTEXT_MARKERS)
+        ):
+            kind = ContextLengthExceededError
+            hint = "Send less code, or use a model with a larger context window."
+        elif status == 404 and "model" in lowered:
+            kind = ModelNotFoundError
+            hint = "Check the model name in .devtool.toml."
+        elif status >= 500:
+            kind = ProviderResponseError
+            hint = "The server failed. Check its logs, or try again later."
+        return _AttemptFailed(
+            self._error(kind, message, hint, status_code=status),
+            retryable=status in _RETRYABLE_STATUS and kind is not QuotaExceededError,
+        )
+
+    def _read_error_body(self, response: requests.Response) -> str:
+        """Read a bounded part of an error body; an unreadable one counts as empty."""
+        body = b""
+        try:
+            for chunk in response.iter_content(_CHUNK_SIZE):
+                body += chunk
+                if len(body) >= _MAX_ERROR_BODY:
+                    break
+        except requests.RequestException:
+            pass
+        return body.decode("utf-8", errors="replace")
+
+    def _redact(self, text: str) -> str:
+        """Remove our credentials from server text: some APIs echo the key back."""
+        for secret in self._secrets:
+            text = text.replace(secret, _REDACTED)
+        return text
+
+    def _error(
+        self,
+        kind: type[ProviderError],
+        message: str,
+        hint: str,
+        *,
+        status_code: int | None = None,
+    ) -> ProviderError:
+        return kind(
+            message,
+            provider_name=self._provider_name,
+            model=self._model,
+            hint=hint,
+            status_code=status_code,
+        )
+
+    # ── Setup ────────────────────────────────────────────────────────────────
+
+    def _check_headers(self) -> None:
+        """Refuse values HTTP cannot carry, before an error could quote them."""
+        values = dict(self._headers)
+        if isinstance(self._auth, tuple):
+            values["endpoint credentials"] = "".join(self._auth)
+        for name, value in values.items():
+            sendable = all(" " <= c <= "\xff" and c != "\x7f" for c in value)
+            if not sendable or value != value.strip():
+                raise self._error(
+                    InvalidRequestError,
+                    f"The value of {name} contains a character that HTTP cannot send.",
+                    "Copy the key again: it may contain a space, a line break or an "
+                    "invisible character.",
+                )
+
+    def _collect_secrets(self, base_url: str) -> list[str]:
+        """List every form of our credentials a server could echo, longest first."""
+        secrets: set[str] = set()
+        for name, value in self._headers.items():
+            if name.lower() in _SENSITIVE_HEADERS:
+                secrets |= {value, value.partition(" ")[2].strip()}
+        if isinstance(self._auth, tuple):
+            pair = ":".join(self._auth).encode("latin-1")
+            raw_password = urlsplit(base_url).password or ""
+            secrets |= {self._auth[1], raw_password, base64.b64encode(pair).decode()}
+        return sorted(filter(None, secrets), key=len, reverse=True)
+
+    def _parse_base_url(self, base_url: str) -> tuple[str, str]:
+        """Validate the endpoint; return it without credentials, and its host."""
+        try:
+            parts = urlsplit(base_url)
+            host = parts.hostname
+            valid = parts.scheme in ("http", "https") and bool(host)
+            parts.port  # raises ValueError when out of range
+            if host and ":" not in host:
+                host.encode("idna")  # raises UnicodeError on an empty or long label
+        except ValueError:
+            valid, host = False, None
+        # URL parsers disagree on backslashes, which could disguise the real host.
+        if not valid or not host or "\\" in base_url:
+            raise self._error(
+                InvalidRequestError,
+                "The endpoint is not a valid http:// or https:// URL.",
+                "Check the endpoint in .devtool.toml.",
+            )
+        if parts.username is not None:
+            self._auth = (unquote(parts.username), unquote(parts.password or ""))
+        netloc = parts.netloc.rpartition("@")[2]
+        return urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", "")), host
