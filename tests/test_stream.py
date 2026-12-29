@@ -81,12 +81,17 @@ class TestThinkTagSplitter:
         ("text", "expected"),
         [
             ("<think>why</think>answer", ("why", "answer")),
-            ("a<think>b</think>c<think>d</think>e", ("bd", "ace")),
+            ("<think>a</think>\n<think>b</think>c", ("ab", "\nc")),
             ("a < b and <b>bold</b> <thin", ("", "a < b and <b>bold</b> <thin")),
-            ("<<think>x</</think>y<", ("x</", "<y<")),
+            ("\n<think>x</</think>y<", ("x</", "\ny<")),
             ("<think>never closed", ("never closed", "")),
             ("plan</think>feat: x", ("plan", "feat: x")),
-            ("<think>a</think>b</think>c", ("a", "bc")),
+            # Tags that the text only talks about.
+            ("fix: drop <think> blocks", ("", "fix: drop <think> blocks")),
+            ("a <think>b</think> c</think>", ("", "a <think>b</think> c</think>")),
+            ("<think>a</think>b <think>c</think>", ("a", "b <think>c</think>")),
+            ("plan</think>b</think>c", ("plan", "b</think>c")),
+            ("<think>why <think>?</think>b", ("why <think>?", "b")),
         ],
     )
     def test_every_split_point_gives_the_same_result(self, text, expected):
@@ -99,6 +104,7 @@ class TestThinkTagSplitter:
         splitter = ThinkTagSplitter()
         assert splitter.feed("x < y </thin") == [StreamEvent("text", "x < y ")]
         assert splitter.feed("g>") == [StreamEvent("text", "</thing>")]
+        assert splitter.feed("a <think>") == [StreamEvent("text", "a <think>")]
         assert splitter.flush() == []
 
     def test_held_text_comes_before_done(self):

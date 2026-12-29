@@ -23,7 +23,10 @@ class ThinkTagSplitter:
     """Separates inline ``<think>`` blocks from the answer, however the text is chunked.
 
     Text that could still turn into a tag is held back until the next chunk settles it:
-    at most ``len("</think>") - 1`` characters. Tags themselves are never emitted.
+    at most ``len("</think>") - 1`` characters.
+
+    Only the tags around the reasoning count, and those are never emitted. Once the
+    answer has started, a tag is something the answer talks about: it stays in the text.
 
     Some models open the block in their prompt template and only send ``</think>``. When
     that is the first tag seen, the text before it is declared to be reasoning.
@@ -32,6 +35,7 @@ class ThinkTagSplitter:
     def __init__(self) -> None:
         self._held = ""
         self._thinking = False
+        self._answering = False
         self._seen_tag = False
 
     def feed(self, chunk: str) -> list[StreamEvent]:
@@ -40,11 +44,19 @@ class ThinkTagSplitter:
         events: list[StreamEvent] = []
         position = 0
         for tag in _THINK_TAG.finditer(buffer):
-            events += self._event(buffer[position : tag.start()])
-            self._thinking = tag.group() == "<think>"
-            if not self._thinking and not self._seen_tag:
-                events.append(StreamEvent("text_was_thinking"))
+            text = buffer[position : tag.start()]
+            opens = tag.group() == "<think>"
+            if opens:
+                quoted = self._thinking or self._answering or bool(text.strip())
+            else:
+                quoted = self._seen_tag and not self._thinking
             self._seen_tag = True
+            if quoted:
+                continue
+            events += self._event(text)
+            if not opens and not self._thinking:
+                events.append(StreamEvent("text_was_thinking"))
+            self._thinking, self._answering = opens, False
             position = tag.end()
         rest = buffer[position:]
         keep = self._possible_tag_length(rest)
@@ -58,6 +70,8 @@ class ThinkTagSplitter:
 
     def _event(self, text: str) -> list[StreamEvent]:
         kind: Literal["text", "thinking"] = "thinking" if self._thinking else "text"
+        if kind == "text" and text.strip():
+            self._answering = True
         return [StreamEvent(kind, text)] if text else []
 
     @staticmethod
@@ -66,7 +80,8 @@ class ThinkTagSplitter:
         if start == -1:
             return 0
         tail = text[start:]
-        return len(tail) if any(tag.startswith(tail) for tag in _THINK_TAGS) else 0
+        unfinished = any(t.startswith(tail) and t != tail for t in _THINK_TAGS)
+        return len(tail) if unfinished else 0
 
 
 def split_thinking(events: Iterable[StreamEvent]) -> Iterator[StreamEvent]:
