@@ -1,369 +1,168 @@
-"""LLM client abstraction — multi-provider support for Ollama and OpenAI-compatible APIs.
+"""LLM entry points from before RFC 028, kept while the commands migrate.
 
-This module implements a Strategy Pattern with two concrete providers:
-  1. OllamaProvider — for local Ollama instances and compatible servers
-  2. OpenAIProvider — for OpenAI-compatible endpoints (PrivAiTe, Groq, vLLM, etc.)
-
-Both providers implement ILanguageModel and IEmbeddingModel, allowing seamless
-backend-swapping via configuration and dependency injection.
+The adapters live in ``devtool/utils/providers``. This module builds them from the config,
+and keeps the failure behavior that the commands still expect: the error is printed here
+and the answer is empty. Commands that handle typed errors will not need it.
 
 All prompt engineering lives in devtool/prompts.py.
 All orchestration lives in devtool/services/generation_service.py.
 """
 
-import json
-from abc import ABC, abstractmethod
-from typing import Generator, Iterator, Optional
+from functools import cached_property
+from typing import Any, Callable, Iterator, Optional
 
-import requests
 from rich.console import Console
+from rich.markup import escape
 
 from ..config import Config
-from ..interfaces import IEmbeddingModel, ILanguageModel
+from ..errors import DevtoolError
+from ..interfaces import (
+    ChatRequest,
+    Completion,
+    GenerationOptions,
+    IEmbeddingModel,
+    ILanguageModel,
+    ModelInfo,
+    StreamEvent,
+)
+from .http_transport import HttpTransport
+from .providers.ollama import OllamaEmbeddingModel as OllamaEmbeddingAdapter
+from .providers.ollama import OllamaLanguageModel as OllamaAdapter
+from .providers.openai_compat import (
+    OpenAICompatEmbeddingModel,
+    OpenAICompatLanguageModel,
+)
+
+_LIST_MODELS_TIMEOUT = 10
 
 _err_console = Console(stderr=True)
 
 
-# ── Exceptions ───────────────────────────────────────────────────────────────
+def _print_error(error: DevtoolError) -> None:
+    hint = f"\n  → {escape(error.hint)}" if error.hint else ""
+    _err_console.print(
+        f"[bold red]✗ {error.title}:[/bold red] {escape(error.message)}{hint}"
+    )
 
 
-class LLMProviderError(Exception):
-    """Base exception for LLM provider errors."""
-
-    pass
-
-
-class OllamaRequestError(LLMProviderError):
-    """Raised when the Ollama API returns an error response."""
-
-    def __init__(self, status_code: int, body: str):
-        self.status_code = status_code
-        self.body = body
-        super().__init__(f"HTTP {status_code}: {body}")
+def _ollama_transport(
+    config: Config, model: str, timeout: float | None = None
+) -> HttpTransport:
+    return HttpTransport(
+        config.ollama_endpoint,
+        provider_name="ollama",
+        model=model,
+        read_timeout=timeout or config.request_timeout,
+        allow_insecure_http=True,  # https becomes mandatory with the egress guard (P3)
+    )
 
 
-class OllamaEmbeddingError(LLMProviderError):
-    """Raised when the embedding model is missing or fails during embedding.
+def _openai_transport(
+    endpoint: str, model: str, api_key: str | None, timeout: float
+) -> HttpTransport:
+    return HttpTransport(
+        f"{endpoint.rstrip('/')}/v1",
+        provider_name="openai",
+        model=model,
+        headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
+        read_timeout=timeout,
+        allow_insecure_http=True,  # https becomes mandatory with the egress guard (P3)
+    )
 
-    This exception wraps embedding-specific errors with a helpful suggestion
-    to pull the missing model via `ollama pull`.
+
+class _LegacyLanguageModel(ILanguageModel):
+    """An adapter whose string-based methods print errors instead of raising them.
+
+    The adapter is built on first use: a bad endpoint or key must only fail the commands
+    that need it, and the container builds the models of every purpose at once.
     """
 
-    def __init__(self, model_name: str, original_error: str):
-        self.model_name = model_name
-        self.original_error = original_error
-        message = (
-            f"Embedding model '{model_name}' failed or is not available: {original_error}\n"
-            f"  → Fix: Run `ollama pull {model_name}`"
-        )
-        super().__init__(message)
+    def __init__(self, build: Callable[[], ILanguageModel]) -> None:
+        self._build = build
 
+    @cached_property
+    def _adapter(self) -> ILanguageModel:
+        return self._build()
 
-class OpenAIRequestError(LLMProviderError):
-    """Raised when the OpenAI-compatible API returns an error response."""
+    @cached_property
+    def info(self) -> ModelInfo:  # type: ignore[override]  # it is assignable
+        return self._adapter.info
 
-    def __init__(self, status_code: int, body: str, endpoint: str):
-        self.status_code = status_code
-        self.body = body
-        self.endpoint = endpoint
-        super().__init__(
-            f"OpenAI-compatible API at {endpoint} returned HTTP {status_code}: {body}"
-        )
+    def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
+        return self._adapter.stream_events(request)
 
-
-class OpenAIAuthenticationError(LLMProviderError):
-    """Raised when authentication fails (missing or invalid API key)."""
-
-    def __init__(self, endpoint: str):
-        super().__init__(
-            f"Authentication failed for {endpoint}. Check your API key in the config."
-        )
-
-
-# ── Provider Interface ───────────────────────────────────────────────────────
-
-
-class ILLMProvider(ABC):
-    """Abstract interface for LLM providers.
-
-    A provider handles all protocol-specific details (HTTP headers, endpoint
-    paths, request/response formats) while exposing a unified interface.
-    """
-
-    @property
-    @abstractmethod
-    def model_name(self) -> str:
-        """Currently resolved model name (useful for UI display)."""
-        ...
-
-    @abstractmethod
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        """Synchronous, non-streaming text generation. Returns full response or None."""
-        ...
-
-    @abstractmethod
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        """Streaming text generation. Yields string chunks."""
-        ...
-
-
-class IEmbeddingProvider(ABC):
-    """Abstract interface for embedding providers."""
-
-    @abstractmethod
-    def embed(self, text: str) -> list[float]:
-        """Return a vector embedding for *text*."""
-        ...
-
-
-# ── Ollama Provider ──────────────────────────────────────────────────────────
-
-
-def _handle_request_exception(
-    e: requests.exceptions.RequestException, url: str
-) -> None:
-    """Print a rich, actionable error message based on the exception type."""
-    if isinstance(e, requests.exceptions.ConnectionError):
-        _err_console.print(
-            f"[bold red]✗ Connection Error:[/bold red] Could not reach LLM endpoint at [cyan]{url}[/cyan]\n"
-            "  → Is the server running? Check your endpoint configuration."
-        )
-    elif isinstance(e, requests.exceptions.Timeout):
-        _err_console.print(
-            f"[bold red]✗ Timeout:[/bold red] LLM endpoint at [cyan]{url}[/cyan] did not respond in time.\n"
-            "  → The model may still be loading (cold start) or the diff is too large.\n"
-            "  → Increase [bold]request_timeout[/bold] in your [cyan].devtool.toml[/cyan]."
-        )
-    elif isinstance(e, requests.exceptions.HTTPError):
-        status_code = e.response.status_code if e.response is not None else "?"
-        try:
-            body = e.response.json()
-            error_detail = body.get("error", e.response.text)
-        except Exception:
-            error_detail = e.response.text if e.response is not None else str(e)
-
-        if status_code == 401 or status_code == 403:
-            _err_console.print(
-                f"[bold red]✗ Authentication Error (HTTP {status_code}):[/bold red] {error_detail}\n"
-                "  → Check your API key or authentication headers in the config."
-            )
-        elif status_code == 404:
-            _err_console.print(
-                f"[bold red]✗ HTTP 404 Not Found:[/bold red] {error_detail}\n"
-                "  → Check the model name and endpoint in your config."
-            )
-        elif status_code == 500:
-            _err_console.print(
-                f"[bold red]✗ HTTP 500 Internal Server Error:[/bold red] {error_detail}\n"
-                "  → The LLM server encountered an internal error. Check its logs."
-            )
-        else:
-            _err_console.print(
-                f"[bold red]✗ HTTP {status_code}:[/bold red] {error_detail}"
-            )
-    else:
-        _err_console.print(f"[bold red]✗ Request Error:[/bold red] {e}")
-
-
-def _fetch_raw_lines_ollama(
-    endpoint: str, model: str, payload: dict, timeout: int
-) -> Generator[bytes, None, None]:
-    """Base network layer for streaming raw bytes from Ollama endpoint."""
-    url = f"{endpoint.rstrip('/')}/api/generate"
-    payload = {**payload, "model": model}
-    try:
-        with requests.post(url, json=payload, timeout=timeout, stream=True) as response:
-            response.raise_for_status()
-            yield from response.iter_lines()
-    except requests.exceptions.RequestException as e:
-        _handle_request_exception(e, url)
-
-
-def _parse_stream_ollama(raw_lines: Generator[bytes, None, None]) -> Iterator[str]:
-    """Parses JSON-line payloads from Ollama cleanly into string tokens."""
-    for line in raw_lines:
-        if line:
-            try:
-                data = json.loads(line)
-                if "response" in data:
-                    yield data["response"]
-            except json.JSONDecodeError:
-                continue
-
-
-class OllamaProvider(ILLMProvider):
-    """Ollama-backed language model for both streaming and synchronous generation.
-
-    The *purpose* parameter (RFC 012) enables multi-model routing:
-    pass ``"coding"``, ``"fast"``, ``"review"``, etc. and the model name
-    will be resolved via :py:meth:`Config.resolve_model`.
-
-    Performance tuning: num_ctx and num_predict are resolved per-purpose,
-    allowing fast tasks (commit) to use small context windows while
-    heavy tasks (review) get larger budgets.
-    """
-
-    def __init__(self, config: Config, *, purpose: str = "default"):
-        self._endpoint = config.ollama_endpoint
-        self._model = config.resolve_model(purpose)
-        self._timeout = config.request_timeout
-        self._num_ctx = config.resolve_num_ctx(purpose)
-        self._num_predict = config.resolve_num_predict(purpose)
-        self._keep_alive = config.keep_alive
-
-    @property
-    def model_name(self) -> str:
-        """Currently resolved model name (useful for UI display)."""
-        return self._model
+    def complete(self, request: ChatRequest) -> Completion:
+        return self._adapter.complete(request)
 
     def generate(self, prompt: str, system: str) -> Optional[str]:
-        payload = {
-            "prompt": prompt,
-            "system": system,
-            "stream": False,
-            "options": {
-                "num_ctx": self._num_ctx,
-                "num_predict": self._num_predict,
-            },
-            "keep_alive": self._keep_alive,
-        }
-        url = f"{self._endpoint.rstrip('/')}/api/generate"
-        full_payload = {**payload, "model": self._model}
         try:
-            response = requests.post(url, json=full_payload, timeout=self._timeout)
-            response.raise_for_status()
-            data = response.json()
-            return data.get("response", "").strip()
-        except requests.exceptions.RequestException as e:
-            _handle_request_exception(e, url)
+            return super().generate(prompt, system)
+        except DevtoolError as error:
+            _print_error(error)
             return None
 
     def stream(self, prompt: str, system: str) -> Iterator[str]:
-        payload = {
-            "prompt": prompt,
-            "system": system,
-            "stream": True,
-            "options": {
-                "num_ctx": self._num_ctx,
-                "num_predict": self._num_predict,
-            },
-            "keep_alive": self._keep_alive,
-        }
-        raw = _fetch_raw_lines_ollama(
-            self._endpoint, self._model, payload, self._timeout
-        )
-        yield from _parse_stream_ollama(raw)
-
-    def list_models(self) -> Optional[list[dict]]:
-        """Fetch the list of installed models from GET /api/tags."""
-        url = f"{self._endpoint.rstrip('/')}/api/tags"
         try:
-            response = requests.get(url, timeout=10)
-            response.raise_for_status()
-            return response.json().get("models", [])
-        except requests.exceptions.RequestException as e:
-            _handle_request_exception(e, url)
-            return None
+            yield from super().stream(prompt, system)
+        except DevtoolError as error:
+            _print_error(error)
 
 
-class OllamaEmbeddingProvider(IEmbeddingProvider):
-    """Ollama-backed embedding model using /api/embeddings."""
+class _LegacyEmbeddingModel(IEmbeddingModel):
+    """An adapter, built on first use, that prints its errors before raising them."""
 
-    def __init__(self, config: Config):
-        self._endpoint = config.ollama_endpoint
-        self._model = config.embedding_model
-        self._timeout = config.request_timeout
-        self._keep_alive = config.keep_alive
+    def __init__(self, build: Callable[[], IEmbeddingModel]) -> None:
+        self._build = build
+
+    @cached_property
+    def _adapter(self) -> IEmbeddingModel:
+        return self._build()
+
+    @cached_property
+    def info(self) -> ModelInfo:  # type: ignore[override]  # it is assignable
+        return self._adapter.info
 
     def embed(self, text: str) -> list[float]:
-        url = f"{self._endpoint.rstrip('/')}/api/embeddings"
-        payload = {
-            "model": self._model,
-            "prompt": text,
-            "keep_alive": self._keep_alive,
-        }
         try:
-            response = requests.post(url, json=payload, timeout=self._timeout)
-            response.raise_for_status()
-            data: dict = response.json()
-            embedding = data.get("embedding")
-            if embedding is None:
-                raise OllamaRequestError(
-                    response.status_code,
-                    "Response JSON missing 'embedding' key",
-                )
-            return embedding
-        except requests.exceptions.RequestException as e:
-            _handle_request_exception(e, url)
-            # Extract error message from the exception
-            if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
-                try:
-                    error_body = e.response.json().get("error", e.response.text)
-                except Exception:
-                    error_body = e.response.text if e.response is not None else str(e)
-            else:
-                error_body = str(e)
-            # Wrap with helpful model-specific suggestion
-            raise OllamaEmbeddingError(self._model, error_body) from e
+            return self._adapter.embed(text)
+        except DevtoolError as error:
+            _print_error(error)
+            raise
 
 
-# ── OpenAI Provider ──────────────────────────────────────────────────────────
+class OllamaLanguageModel(_LegacyLanguageModel):
+    """The Ollama model that the config assigns to *purpose* (RFC 012)."""
+
+    def __init__(self, config: Config, *, purpose: str = "default") -> None:
+        model = config.resolve_model(purpose)
+        options = GenerationOptions(
+            max_output_tokens=config.resolve_num_predict(purpose),
+            context_window=config.resolve_num_ctx(purpose),
+        )
+        super().__init__(
+            lambda: OllamaAdapter(
+                _ollama_transport(config, model),
+                model,
+                options=options,
+                keep_alive=config.keep_alive,
+            )
+        )
 
 
-def _fetch_raw_lines_openai(
-    endpoint: str,
-    model: str,
-    messages: list[dict],
-    api_key: Optional[str],
-    timeout: int,
-) -> Generator[bytes, None, None]:
-    """Base network layer for streaming raw bytes from OpenAI-compatible endpoint."""
-    url = f"{endpoint.rstrip('/')}/v1/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+class OllamaEmbeddingModel(_LegacyEmbeddingModel):
+    """The Ollama embedding model named in the config."""
 
-    payload = {
-        "model": model,
-        "messages": messages,
-        "stream": True,
-    }
-    try:
-        with requests.post(
-            url, json=payload, headers=headers, timeout=timeout, stream=True
-        ) as response:
-            response.raise_for_status()
-            yield from response.iter_lines()
-    except requests.exceptions.RequestException as e:
-        _handle_request_exception(e, url)
+    def __init__(self, config: Config) -> None:
+        model = config.embedding_model
+        super().__init__(
+            lambda: OllamaEmbeddingAdapter(
+                _ollama_transport(config, model), model, keep_alive=config.keep_alive
+            )
+        )
 
 
-def _parse_stream_openai(raw_lines: Generator[bytes, None, None]) -> Iterator[str]:
-    """Parses Server-Sent Event (SSE) from OpenAI-compatible API into tokens."""
-    for line in raw_lines:
-        if not line:
-            continue
-        # SSE format: "data: {json}"
-        line_str = line.decode("utf8") if isinstance(line, bytes) else line
-        if line_str.startswith("data: "):
-            data_str = line_str[6:].strip()
-            if data_str == "[DONE]":
-                break
-            try:
-                data = json.loads(data_str)
-                # Extract token from choice.delta.content
-                choices = data.get("choices", [])
-                if choices:
-                    delta = choices[0].get("delta", {})
-                    content = delta.get("content", "")
-                    if content:
-                        yield content
-            except json.JSONDecodeError:
-                continue
-
-
-class OpenAIProvider(ILLMProvider):
-    """OpenAI-compatible language model (supports PrivAiTe, Groq, vLLM, etc.)."""
+class OpenAIProvider(_LegacyLanguageModel):
+    """A model behind an OpenAI-compatible endpoint (RFC 017)."""
 
     def __init__(
         self,
@@ -371,107 +170,16 @@ class OpenAIProvider(ILLMProvider):
         model: str,
         api_key: Optional[str] = None,
         timeout: int = 300,
-    ):
-        """
-        Args:
-            endpoint: Base URL of the OpenAI-compatible API (e.g., http://localhost:8000)
-            model: Model name/ID as recognized by the endpoint
-            api_key: Optional API key for authentication
-            timeout: Request timeout in seconds
-        """
-        self._endpoint = endpoint
-        self._model = model
-        self._api_key = api_key
-        self._timeout = timeout
-
-    @property
-    def model_name(self) -> str:
-        """Currently resolved model name (useful for UI display)."""
-        return self._model
-
-    def validate_endpoint(self) -> bool:
-        """Validate that the cloud endpoint is reachable and properly configured.
-
-        Returns:
-            True if endpoint is reachable, False otherwise.
-
-        Raises:
-            OpenAIAuthenticationError: If authentication fails (401/403).
-        """
-        url = f"{self._endpoint.rstrip('/')}/v1/models"
-        headers = {}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-
-        try:
-            response = requests.get(
-                url, headers=headers, timeout=min(10, self._timeout)
+    ) -> None:
+        super().__init__(
+            lambda: OpenAICompatLanguageModel(
+                _openai_transport(endpoint, model, api_key, timeout), model
             )
-            response.raise_for_status()
-            return True
-        except requests.exceptions.HTTPError as e:
-            if e.response is not None and e.response.status_code in (401, 403):
-                raise OpenAIAuthenticationError(self._endpoint) from e
-            raise
-        except requests.exceptions.RequestException:
-            return False
-
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        url = f"{self._endpoint.rstrip('/')}/v1/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
-        ]
-        payload = {
-            "model": self._model,
-            "messages": messages,
-            "stream": False,
-        }
-        try:
-            response = requests.post(
-                url, json=payload, headers=headers, timeout=self._timeout
-            )
-            response.raise_for_status()
-            data = response.json()
-            # Extract text from first choice
-            choices = data.get("choices", [])
-            if choices:
-                return choices[0].get("message", {}).get("content", "").strip()
-            return None
-        except requests.exceptions.HTTPError as e:
-            # Provide helpful context for cloud API authentication failures
-            if e.response is not None and e.response.status_code in (401, 403):
-                _err_console.print(
-                    f"[bold red]✗ Authentication Failed (HTTP {e.response.status_code}):[/bold red]\n"
-                    f"  Endpoint: [cyan]{self._endpoint}[/cyan]\n"
-                    f"  Model: [cyan]{self._model}[/cyan]\n"
-                    "  → Check that your API key is valid and has access to this model.\n"
-                    "  → For PrivAiTe: ensure ENV:PRIVAITE_API_KEY is set correctly."
-                )
-            else:
-                _handle_request_exception(e, url)
-            return None
-        except requests.exceptions.RequestException as e:
-            _handle_request_exception(e, url)
-            return None
-
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": prompt},
-        ]
-        raw = _fetch_raw_lines_openai(
-            self._endpoint, self._model, messages, self._api_key, self._timeout
         )
-        yield from _parse_stream_openai(raw)
 
 
-class OpenAIEmbeddingProvider(IEmbeddingProvider):
-    """OpenAI-compatible embedding model."""
+class OpenAIEmbeddingProvider(_LegacyEmbeddingModel):
+    """An embedding model behind an OpenAI-compatible endpoint (RFC 017)."""
 
     def __init__(
         self,
@@ -479,86 +187,26 @@ class OpenAIEmbeddingProvider(IEmbeddingProvider):
         model: str,
         api_key: Optional[str] = None,
         timeout: int = 300,
-    ):
-        self._endpoint = endpoint
-        self._model = model
-        self._api_key = api_key
-        self._timeout = timeout
-
-    def embed(self, text: str) -> list[float]:
-        url = f"{self._endpoint.rstrip('/')}/v1/embeddings"
-        headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-
-        payload = {
-            "model": self._model,
-            "input": text,
-        }
-        try:
-            response = requests.post(
-                url, json=payload, headers=headers, timeout=self._timeout
+    ) -> None:
+        super().__init__(
+            lambda: OpenAICompatEmbeddingModel(
+                _openai_transport(endpoint, model, api_key, timeout), model
             )
-            response.raise_for_status()
-            data = response.json()
-            # Extract embedding from first data entry
-            data_list = data.get("data", [])
-            if data_list:
-                return data_list[0].get("embedding", [])
-            return []
-        except requests.exceptions.RequestException as e:
-            _handle_request_exception(e, url)
-            raise
+        )
 
 
-# ── Backward-compatible wrappers for ILanguageModel & IEmbeddingModel ────────
+# ── Module-level functions, removed in P2 ────────────────────────────────────
 
 
-class OllamaLanguageModel(ILanguageModel):
-    """Legacy wrapper for OllamaProvider implementing ILanguageModel.
-
-    This class exists for backward compatibility. New code should use
-    OllamaProvider (or OpenAIProvider) directly.
-    """
-
-    def __init__(self, config: Config, *, purpose: str = "default"):
-        self._provider = OllamaProvider(config, purpose=purpose)
-
-    @property
-    def model_name(self) -> str:
-        return self._provider.model_name
-
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        return self._provider.generate(prompt, system)
-
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        return self._provider.stream(prompt, system)
-
-    def list_models(self) -> Optional[list[dict]]:
-        return self._provider.list_models()
-
-
-class OllamaEmbeddingModel(IEmbeddingModel):
-    """Legacy wrapper for OllamaEmbeddingProvider implementing IEmbeddingModel.
-
-    This class exists for backward compatibility. New code should use
-    OllamaEmbeddingProvider (or OpenAIEmbeddingProvider) directly.
-    """
-
-    def __init__(self, config: Config):
-        self._provider = OllamaEmbeddingProvider(config)
-
-    def embed(self, text: str) -> list[float]:
-        return self._provider.embed(text)
-
-
-# ── Backward-compatible module-level functions ───────────────────────────────
-# These thin wrappers keep existing callers working during the migration.
-# New code should use GenerationService via the DI container.
-
-
-def list_models(config: Config) -> Optional[list[dict]]:
-    return OllamaLanguageModel(config).list_models()
+def list_models(config: Config) -> Optional[list[dict[str, Any]]]:
+    """List the models installed in Ollama, or print why it failed and return None."""
+    model = config.ollama_model
+    try:
+        http = _ollama_transport(config, model, _LIST_MODELS_TIMEOUT)
+        return OllamaAdapter(http, model).list_models()
+    except DevtoolError as error:
+        _print_error(error)
+        return None
 
 
 def generate_commit_message(diff: str, config: Config) -> Optional[str]:

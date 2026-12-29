@@ -14,7 +14,7 @@ Strategy:
 The tests verify:
 1. Index building (fresh, update, error cases, progress callbacks)
 2. Index searching (with/without index, staleness warnings, top_k parameter)
-3. Error handling (FileNotFoundError, OllamaEmbeddingError)
+3. Error handling (FileNotFoundError, ProviderError)
 4. End-to-end RAG workflow (search + generation)
 """
 
@@ -454,13 +454,11 @@ class TestAskCommandErrorHandling:
     """Tests for error handling in ask_cmd."""
 
     def test_ask_embedding_error_handling(self):
-        """Test that OllamaEmbeddingError is handled gracefully."""
-        from devtool.utils.llm_client import OllamaEmbeddingError
+        """Test that a failing embedding provider makes the command fail."""
+        from devtool.errors import ProviderUnavailable
 
         mock_rag = MagicMock()
-        mock_rag.search.side_effect = OllamaEmbeddingError(
-            "test-embed", "Connection failed"
-        )
+        mock_rag.search.side_effect = ProviderUnavailable("Connection failed")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),

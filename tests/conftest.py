@@ -7,12 +7,20 @@ so tests never hit the network or filesystem.
 from __future__ import annotations
 
 import socket
-from typing import Iterator, Optional
+from typing import Iterator
 
 import pytest
 
 from devtool.config import Config
-from devtool.interfaces import IEmbeddingModel, IIndexStore, ILanguageModel
+from devtool.interfaces import (
+    ChatRequest,
+    Completion,
+    IEmbeddingModel,
+    IIndexStore,
+    ILanguageModel,
+    ModelInfo,
+    StreamEvent,
+)
 
 # ── Config fixture ───────────────────────────────────────────────────────────
 
@@ -31,9 +39,19 @@ def config() -> Config:
 
 # ── Mock ILanguageModel ─────────────────────────────────────────────────────
 
+FAKE_MODEL_INFO = ModelInfo(
+    provider_name="fake",
+    provider_type="fake",
+    model="fake-model",
+    locality="local",
+    access_mode="local",
+)
+
 
 class FakeLanguageModel(ILanguageModel):
     """In-memory language model that returns canned responses."""
+
+    info = FAKE_MODEL_INFO
 
     def __init__(
         self,
@@ -43,11 +61,13 @@ class FakeLanguageModel(ILanguageModel):
         self._generate_response = generate_response
         self._stream_chunks = stream_chunks or ["chunk1 ", "chunk2"]
 
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        return self._generate_response
+    def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
+        for chunk in self._stream_chunks:
+            yield StreamEvent("text", chunk)
+        yield StreamEvent("done", stop_reason="end")
 
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        yield from self._stream_chunks
+    def complete(self, request: ChatRequest) -> Completion:
+        return Completion(self._generate_response, stop_reason="end")
 
 
 @pytest.fixture
@@ -73,6 +93,7 @@ def fake_llm_factory():
 class FakeEmbeddingModel(IEmbeddingModel):
     """Returns deterministic embeddings based on text hash."""
 
+    info = FAKE_MODEL_INFO
     DIMENSION = 8  # small dimension for fast tests
 
     def embed(self, text: str) -> list[float]:

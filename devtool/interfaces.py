@@ -5,8 +5,8 @@ enabling testability and backend-swapping.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Literal, Mapping, Optional
+from dataclasses import dataclass, field, replace
+from typing import Any, Iterable, Iterator, Literal, Mapping, Optional, Sequence
 
 # ── Domain types (RFC 028 §4.1) ──────────────────────────────────────────────
 
@@ -32,6 +32,12 @@ class GenerationOptions:
     reasoning: Literal["off", "low", "medium", "high", "max"] | None = None
     extra: Mapping[str, Any] = field(default_factory=dict)
 
+    def with_defaults(self, defaults: "GenerationOptions") -> "GenerationOptions":
+        """Return these options, taking each one left unset from *defaults*."""
+        chosen = {name: v for name, v in vars(self).items() if v is not None}
+        chosen["extra"] = {**defaults.extra, **self.extra}
+        return replace(defaults, **chosen)
+
 
 @dataclass(frozen=True)
 class ChatRequest:
@@ -56,6 +62,9 @@ class StreamEvent:
 
     ``text_was_thinking`` corrects the past: all text so far was in fact reasoning. It
     happens with models that send ``</think>`` without ever opening the block.
+
+    ``stop_reason`` is ``"end"`` when the model had finished, ``"length"`` when it hit the
+    output limit, None when the server did not say. Other values are the provider's own.
     """
 
     kind: Literal["text", "thinking", "text_was_thinking", "usage", "done"]
@@ -123,26 +132,56 @@ class ModelInfo:
 
 
 class ILanguageModel(ABC):
-    """Contract for a text-generation backend (streaming and synchronous)."""
+    """Contract for a text-generation backend. It fails with ``DevtoolError``s only."""
+
+    info: ModelInfo
 
     @abstractmethod
+    def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
+        """Answer step by step, as the model writes. The last event is ``done``."""
+        ...
+
+    def complete(self, request: ChatRequest) -> Completion:
+        """Answer in one piece."""
+        return Completion.from_events(self.stream_events(request))
+
+    # String-based API from before RFC 028, kept for one release.
+
     def generate(self, prompt: str, system: str) -> Optional[str]:
-        """Synchronous, non-streaming text generation. Returns full response or None."""
-        ...
+        """Return the answer without its reasoning, or None if it is empty."""
+        return self.complete(_single_turn(prompt, system)).text.strip() or None
 
-    @abstractmethod
     def stream(self, prompt: str, system: str) -> Iterator[str]:
-        """Streaming text generation. Yields string chunks."""
-        ...
+        """Yield the answer in chunks, with its reasoning between ``<think>`` tags."""
+        thinking = False
+        for event in self.stream_events(_single_turn(prompt, system)):
+            if event.kind == "text_was_thinking":
+                thinking = False
+                yield "</think>"
+            elif event.text:
+                if thinking != (event.kind == "thinking"):
+                    thinking = not thinking
+                    yield "<think>" if thinking else "</think>"
+                yield event.text
+
+
+def _single_turn(prompt: str, system: str) -> ChatRequest:
+    return ChatRequest(system=system, messages=(Message("user", prompt),))
 
 
 class IEmbeddingModel(ABC):
-    """Contract for a text-embedding backend."""
+    """Contract for a text-embedding backend. It fails with ``DevtoolError``s only."""
+
+    info: ModelInfo
 
     @abstractmethod
     def embed(self, text: str) -> list[float]:
         """Return a vector embedding for *text*."""
         ...
+
+    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one vector per text, in the same order."""
+        return [self.embed(text) for text in texts]
 
 
 class IIndexStore(ABC):

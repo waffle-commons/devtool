@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import io
-import json
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
-from typing import Any
 
 import pytest
 import requests
 import urllib3
-from requests.adapters import BaseAdapter
 
 from devtool.errors import (
     AuthenticationError,
@@ -32,77 +28,9 @@ from devtool.utils.http_transport import (
     redact_headers,
 )
 
+from .http_fakes import Raw, make, refused, reply
+
 KEY = "sk-very-secret"
-
-
-class Raw(io.BytesIO):
-    """A response body that can fail partway, like a dropped connection."""
-
-    def __init__(self, body: bytes, error: Exception | None = None):
-        super().__init__(body)
-        self._error = error
-
-    def stream(self, amount: int, decode_content: bool = False):
-        while chunk := self.read(amount):
-            yield chunk
-        if self._error:
-            raise self._error
-
-
-def reply(
-    status: int = 200,
-    body: Any = b"{}",
-    headers: dict[str, str] | None = None,
-    error: Exception | None = None,
-) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status
-    response.headers.update(headers or {})
-    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
-    response.raw = Raw(raw, error)
-    return response
-
-
-class ScriptedAdapter(BaseAdapter):
-    """Plays back replies in order, recording what would have been sent."""
-
-    def __init__(self, *script: requests.Response | Exception):
-        super().__init__()
-        self.script = list(script)
-        self.sent: list[tuple[requests.PreparedRequest, dict[str, Any]]] = []
-
-    def send(self, request, **kwargs):
-        self.sent.append((request, kwargs))
-        step = self.script.pop(0)
-        if isinstance(step, Exception):
-            raise step
-        step.request, step.url = request, request.url
-        return step
-
-    def close(self):
-        pass
-
-
-def make(*script: Any, url: str = "http://localhost:11434", **kwargs: Any):
-    """Return (transport, adapter, list of waits)."""
-    adapter = ScriptedAdapter(*script)
-    session = requests.Session()
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
-    waits: list[float] = []
-    transport = HttpTransport(
-        url,
-        provider_name="work",
-        model="m1",
-        session=session,
-        sleep=waits.append,
-        **kwargs,
-    )
-    return transport, adapter, waits
-
-
-def refused() -> Exception:
-    return requests.ConnectionError("refused")
 
 
 class TestClassifyHost:
@@ -288,6 +216,7 @@ class TestStatusMapping:
             (404, b"404 page not found", InvalidRequestError),
             (413, {}, ContextLengthExceededError),
             (429, {"error": {"code": "insufficient_quota"}}, QuotaExceededError),
+            (500, {"error": "the input length exceeds the context length"}, ContextLengthExceededError),
         ],
     )  # fmt: skip
     def test_final_errors_are_not_retried(self, status, body, expected):
@@ -318,6 +247,12 @@ class TestStatusMapping:
             transport.request_json("POST", "x", {})
         assert (len(adapter.sent), len(waits)) == (3, 2)
         assert 0 < waits[0] <= 0.5 <= waits[1] <= 1.0
+
+    def test_a_server_short_of_memory_does_not_blame_the_input(self):
+        body = {"error": "failed to allocate memory for context size 131072"}
+        transport, _, _ = make(*(reply(500, body) for _ in range(3)))
+        with pytest.raises(ProviderResponseError):
+            transport.request_json("POST", "x", {})
 
     @pytest.mark.parametrize(
         "body",
@@ -371,10 +306,35 @@ class TestStatusMapping:
             transport.request_json("POST", "x", {"code": "private"})
         assert len(adapter.sent) == 1
 
-    def test_an_answer_that_is_not_json(self):
-        transport, _, _ = make(reply(200, b"<html>"))
-        with pytest.raises(ProviderResponseError):
+    @pytest.mark.parametrize("body", [b"<html>", b"", [1, 2], "text", None])
+    def test_an_answer_that_is_not_a_json_object(self, body):
+        transport, _, _ = make(reply(200, body))
+        with pytest.raises(ProviderResponseError, match="unexpected format"):
             transport.request_json("GET", "x")
+
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            ({"message": f"upstream refused {KEY}"}, ProviderResponseError),
+            ("model runner crashed", ProviderResponseError),
+            ({"message": "Maximum context length is 4096"}, ContextLengthExceededError),
+        ],
+    )
+    def test_a_failure_reported_with_http_200(self, error, expected):
+        headers = {"Authorization": f"Bearer {KEY}"}
+        transport, adapter, _ = make(reply(200, {"error": error}), headers=headers)
+        with pytest.raises(expected) as caught:
+            transport.request_json("POST", "x", {})
+        said = error if isinstance(error, str) else error["message"]
+        assert said.replace(KEY, "[redacted]") in str(caught.value)
+        assert (caught.value.provider_name, caught.value.model) == ("work", "m1")
+        assert caught.value.hint
+        assert len(adapter.sent) == 1
+
+    @pytest.mark.parametrize("nothing", [None, "", {}, False])
+    def test_an_empty_error_field_is_not_a_failure(self, nothing):
+        transport, _, _ = make(reply(200, {"error": nothing, "ok": 1}))
+        assert transport.request_json("GET", "x")["ok"] == 1
 
 
 class TestRetries:

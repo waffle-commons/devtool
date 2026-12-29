@@ -66,6 +66,11 @@ _CONTEXT_MARKERS = (
     "context size",
     "prompt is too long",
 )
+# Ollama reports an embedding input that is too long as HTTP 500. Any other 5xx answer
+# that mentions the context may be about the memory of the server.
+_INPUT_TOO_LONG = "exceeds the context length"
+_CONTEXT_HINT = "Send less code, or use a model with a larger context window."
+_SERVER_HINT = "The server failed. Check its logs, or try again later."
 
 
 def classify_host(host: str) -> Locality:
@@ -148,6 +153,12 @@ def _parse_retry_after(value: str | None) -> float | None:
     return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
+def _mentions_context(body: str) -> bool:
+    """Tell whether an error body blames the length of the input."""
+    lowered = body.lower()
+    return any(marker in lowered for marker in _CONTEXT_MARKERS)
+
+
 def _error_detail(body: str) -> str:
     """Find the message in an error body, whatever shape the server uses.
 
@@ -178,7 +189,7 @@ class HttpTransport:
     Args:
         base_url: Endpoint root; request paths are appended to it. Credentials in the
             URL are used for basic auth and never appear in errors.
-        provider_name: Name used in errors.
+        provider_name: Name used in errors, as given in the config.
         model: Model used in errors.
         headers: Sent with every request, typically the credentials.
         read_timeout: Seconds to wait for data. While streaming, this is the longest
@@ -208,7 +219,7 @@ class HttpTransport:
         session: requests.Session | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._provider_name = provider_name
+        self.provider_name = provider_name
         self._model = model
         self._headers = dict(headers or {})
         self._timeout = (connect_timeout, read_timeout)
@@ -234,8 +245,8 @@ class HttpTransport:
 
     def request_json(
         self, method: str, path: str, payload: Mapping[str, Any] | None = None
-    ) -> Any:
-        """Send a request and return the decoded JSON answer.
+    ) -> dict[str, Any]:
+        """Send a request and return the JSON object it answers with.
 
         Args:
             method: HTTP method.
@@ -243,7 +254,7 @@ class HttpTransport:
             payload: JSON body, if any.
 
         Returns:
-            The decoded JSON value.
+            The decoded JSON object.
 
         Raises:
             ProviderError: The matching subclass, once retries are exhausted.
@@ -257,14 +268,10 @@ class HttpTransport:
                 self._wait_or_raise(failure, attempt)
                 attempt += 1
         try:
-            return response.json()
+            answer = response.json()
         except ValueError as exc:
-            raise self._error(
-                ProviderResponseError,
-                f"{self.host} did not answer with valid JSON.",
-                "Check that the endpoint is an LLM API.",
-                status_code=response.status_code,
-            ) from exc
+            raise self.malformed_answer() from exc
+        return self.check_answer(answer)
 
     def stream_lines(
         self, method: str, path: str, payload: Mapping[str, Any] | None = None
@@ -306,6 +313,37 @@ class HttpTransport:
                     raise failure.error from failure.__cause__
                 self._wait_or_raise(failure, attempt)
                 attempt += 1
+
+    def check_answer(self, answer: Any) -> dict[str, Any]:
+        """Return *answer* if it is usable. HTTP 200 does not prove that.
+
+        Args:
+            answer: A decoded JSON value: a whole answer, or one part of a stream.
+
+        Returns:
+            The same value, known to be a JSON object that reports no error.
+
+        Raises:
+            ProviderError: If it is not an object, or if it describes a failure.
+        """
+        if not isinstance(answer, dict):
+            raise self.malformed_answer()
+        if not answer.get("error"):
+            return answer
+        body = json.dumps(answer)
+        detail = self._quote(body)
+        message = f"{self.host} failed to answer" + (f": {detail}" if detail else ".")
+        if _mentions_context(body):
+            raise self._error(ContextLengthExceededError, message, _CONTEXT_HINT)
+        raise self._error(ProviderResponseError, message, _SERVER_HINT)
+
+    def malformed_answer(self) -> ProviderError:
+        """Return the error for an answer that is not in the provider's format."""
+        return self._error(
+            ProviderResponseError,
+            f"{self.host} answered in an unexpected format.",
+            "Check that the endpoint is an LLM API, and of the configured type.",
+        )
 
     def close(self) -> None:
         """Release the pooled connections."""
@@ -412,7 +450,7 @@ class HttpTransport:
         """Map an HTTP error status."""
         status = response.status_code
         body = self._read_error_body(response)
-        detail = self._redact(_error_detail(body))[:_MAX_ERROR_DETAIL]
+        detail = self._quote(body)
         message = f"{self.host} answered HTTP {status}" + (
             f": {detail}" if detail else "."
         )
@@ -433,7 +471,7 @@ class HttpTransport:
             retry_after = _parse_retry_after(response.headers.get("Retry-After"))
             limited = RateLimitedError(
                 message,
-                provider_name=self._provider_name,
+                provider_name=self.provider_name,
                 model=self._model,
                 hint="Wait before trying again.",
                 status_code=status,
@@ -443,20 +481,23 @@ class HttpTransport:
         elif status == 408:
             kind = ProviderTimeout
             hint = "The server gave up waiting. Try again."
-        elif status == 413 or (
-            status < 500 and any(marker in lowered for marker in _CONTEXT_MARKERS)
+        elif (
+            status == 413
+            or _INPUT_TOO_LONG in lowered
+            or (status < 500 and _mentions_context(body))
         ):
             kind = ContextLengthExceededError
-            hint = "Send less code, or use a model with a larger context window."
+            hint = _CONTEXT_HINT
         elif status == 404 and "model" in lowered:
             kind = ModelNotFoundError
             hint = "Check the model name in .devtool.toml."
         elif status >= 500:
             kind = ProviderResponseError
-            hint = "The server failed. Check its logs, or try again later."
+            hint = _SERVER_HINT
         return _AttemptFailed(
             self._error(kind, message, hint, status_code=status),
-            retryable=status in _RETRYABLE_STATUS and kind is not QuotaExceededError,
+            retryable=status in _RETRYABLE_STATUS
+            and kind not in (QuotaExceededError, ContextLengthExceededError),
         )
 
     def _read_error_body(self, response: requests.Response) -> str:
@@ -471,11 +512,15 @@ class HttpTransport:
             pass
         return body.decode("utf-8", errors="replace")
 
-    def _redact(self, text: str) -> str:
-        """Remove our credentials from server text: some APIs echo the key back."""
+    def _quote(self, body: str) -> str:
+        """Extract what an error body says, without our credentials.
+
+        Some APIs echo the key back.
+        """
+        text = _error_detail(body)
         for secret in self._secrets:
             text = text.replace(secret, _REDACTED)
-        return text
+        return text[:_MAX_ERROR_DETAIL]
 
     def _error(
         self,
@@ -487,7 +532,7 @@ class HttpTransport:
     ) -> ProviderError:
         return kind(
             message,
-            provider_name=self._provider_name,
+            provider_name=self.provider_name,
             model=self._model,
             hint=hint,
             status_code=status_code,
