@@ -6,8 +6,10 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
-from devtool.stream import ReviewState
+
+from .llm_fakes import answer, failing
 
 runner = CliRunner()
 
@@ -22,30 +24,13 @@ def _make_config() -> Config:
     )
 
 
-def _make_gen_service_mock() -> MagicMock:
-    """Create a mock GenerationService with testgen_stream."""
+def _make_gen_service_mock(
+    tests: str = "def test_example():\n    assert True",
+) -> MagicMock:
+    """Create a mock GenerationService that answers every request with *tests*."""
     mock_svc = MagicMock()
-    mock_svc.testgen_stream.return_value = iter(
-        ["def test_example():\n    assert True"]
-    )
+    mock_svc.testgen_stream.side_effect = lambda **_: answer(tests)
     return mock_svc
-
-
-def _make_view_mock(mocker, final_text: str) -> MagicMock:
-    """Create a mock ReviewRenderer that returns a given final state.
-
-    Args:
-        mocker: pytest-mock fixture.
-        final_text: The final content to return from render_live_stream.
-
-    Returns:
-        The mocked ReviewRenderer class.
-    """
-    fake_state = ReviewState(final=final_text, thinking="")
-    mock_renderer_cls = mocker.patch("devtool.commands.testgen.ReviewRenderer")
-    mock_renderer_inst = mock_renderer_cls.return_value
-    mock_renderer_inst.render_live_stream.return_value = fake_state
-    return mock_renderer_cls
 
 
 class TestTestgenCommand:
@@ -66,45 +51,37 @@ class TestTestgenCommand:
         assert result.exit_code == 1
         assert "does not exist" in result.output.lower()
 
-    def test_valid_python_file_generates_tests(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_valid_python_file_generates_tests(self, tmp_path: Path) -> None:
         """Test: valid Python file → generates tests, detects language/framework."""
         src = tmp_path / "example.py"
         src.write_text("def add(a, b):\n    return a + b\n")
-
-        _make_view_mock(mocker, "def test_add():\n    assert add(1, 2) == 3")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_add():\n    assert add(1, 2) == 3"
+                ),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(src)], input="N\n")
 
-        # Should detect Python + pytest and display processing message
         assert result.exit_code == 0
-        assert "Processing" in result.output or "Requesting AI" in result.output
+        assert "using Python and pytest" in result.output
+        assert "assert add(1, 2) == 3" in result.output
 
-    def test_save_accepted_writes_to_destination(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_save_accepted_writes_to_destination(self, tmp_path: Path) -> None:
         """Test: save accepted → writes to destination path."""
         src = tmp_path / "example.py"
         src.write_text("def foo():\n    pass\n")
         dest = tmp_path / "test_example.py"
 
-        _make_view_mock(mocker, "def test_foo():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock("def test_foo():\n    assert True"),
             ),
         ):
             # User accepts save and uses default destination
@@ -114,9 +91,7 @@ class TestTestgenCommand:
         assert "Successfully saved" in result.output
         assert dest.exists()
 
-    def test_existing_test_file_triggers_update_mode(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_existing_test_file_triggers_update_mode(self, tmp_path: Path) -> None:
         """Test: existing test file found → triggers UPDATE mode, shows message."""
         src = tmp_path / "example.py"
         src.write_text("def bar():\n    pass\n")
@@ -124,14 +99,13 @@ class TestTestgenCommand:
         test_dest = tmp_path / "test_example.py"
         test_dest.write_text("def test_bar():\n    assert True\n")
 
-        _make_view_mock(mocker, "def test_bar_updated():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_bar_updated():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(src)], input="N\n")
@@ -158,7 +132,7 @@ class TestTestgenCommand:
         assert "No modified files" in result.output
 
     def test_batch_mode_with_mappable_files(
-        self, mock_git: MagicMock, mocker: MagicMock, tmp_path: Path
+        self, mock_git: MagicMock, tmp_path: Path
     ) -> None:
         """Test: modified files exist, some are mappable → generates tests for each."""
         py_file = tmp_path / "service.py"
@@ -166,15 +140,14 @@ class TestTestgenCommand:
 
         mock_git.get_modified_files.return_value = [str(py_file)]
 
-        _make_view_mock(mocker, "def test_service_method():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_service_method():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(app, ["testgen"], input="N\n")
@@ -202,21 +175,16 @@ class TestTestgenCommand:
 
     # ── Framework detection ──────────────────────────────────────────────
 
-    def test_framework_detection_from_language_mapping(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_framework_detection_from_language_mapping(self, tmp_path: Path) -> None:
         """Test: no --framework flag → detects from language mapping."""
         py_file = tmp_path / "script.py"
         py_file.write_text("x = 1\n")
-
-        _make_view_mock(mocker, "def test_x():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock("def test_x():\n    assert True"),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(py_file)], input="N\n")
@@ -225,21 +193,16 @@ class TestTestgenCommand:
         assert result.exit_code == 0
         assert "pytest" in result.output
 
-    def test_framework_flag_overrides_language_mapping(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_framework_flag_overrides_language_mapping(self, tmp_path: Path) -> None:
         """Test: --framework flag provided → overrides language mapping default."""
         py_file = tmp_path / "script.py"
         py_file.write_text("x = 1\n")
-
-        _make_view_mock(mocker, "def test_x():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock("def test_x():\n    assert True"),
             ),
         ):
             result = runner.invoke(
@@ -261,9 +224,6 @@ class TestTestgenCommand:
         py_file = tmp_path / "example.py"
         py_file.write_text("def example():\n    pass\n")
 
-        _make_view_mock(mocker, "def test_example():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         mock_fetch_rag = mocker.patch(
             "devtool.commands.testgen.fetch_rag_context",
             return_value="dependency context here",
@@ -273,7 +233,9 @@ class TestTestgenCommand:
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_example():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(
@@ -290,16 +252,15 @@ class TestTestgenCommand:
         py_file = tmp_path / "example.py"
         py_file.write_text("def example():\n    pass\n")
 
-        _make_view_mock(mocker, "def test_example():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         mock_fetch_rag = mocker.patch("devtool.commands.testgen.fetch_rag_context")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_example():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(py_file)], input="N\n")
@@ -309,36 +270,90 @@ class TestTestgenCommand:
 
     # ── Error handling ───────────────────────────────────────────────────
 
-    def test_empty_llm_response_does_not_crash(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
-        """Test: empty LLM response → does not crash, continues gracefully."""
-        py_file = tmp_path / "example.py"
-        py_file.write_text("def example():\n    pass\n")
-
-        # Mock ReviewState with empty final and thinking content
-        fake_state = ReviewState(final="", thinking="")
-        mock_renderer_cls = mocker.patch("devtool.commands.testgen.ReviewRenderer")
-        mock_renderer_inst = mock_renderer_cls.return_value
-        mock_renderer_inst.render_live_stream.return_value = fake_state
-
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
+    @staticmethod
+    def _run_batch(
+        mock_git: MagicMock, tmp_path: Path, *streams, answers: str, a: bytes = b"x = 1"
+    ):
+        """Run on a.py then b.py. Each of *streams* answers one request, in order."""
+        (tmp_path / "a.py").write_bytes(a)
+        (tmp_path / "b.py").write_text("x = 1\n")
+        mock_git.get_modified_files.return_value = [
+            str(tmp_path / "a.py"),
+            str(tmp_path / "b.py"),
+        ]
+        mock_svc = MagicMock()
+        mock_svc.testgen_stream.side_effect = streams
         with (
+            patch("devtool.commands.testgen.git_utils", mock_git),
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=mock_svc,
             ),
         ):
-            result = runner.invoke(app, ["testgen", str(py_file)], input="N\n")
+            return runner.invoke(app, ["testgen"], input=answers), mock_svc
 
-        # Should not crash; should display error and continue
-        assert result.exit_code == 0
-        assert "Failed to generate" in result.output or "Error" in result.output
+    def test_a_failure_about_one_file_does_not_stop_the_others(
+        self, mock_git: MagicMock, tmp_path: Path
+    ) -> None:
+        """Test: a.py gets an empty answer → b.py is still done, and the exit code tells."""
+        result, _ = self._run_batch(
+            mock_git,
+            tmp_path,
+            failing(EmptyAnswerError("No text.")),
+            answer("def test_b(): ..."),
+            answers="y\n\n",
+        )
+        assert result.exit_code == 1
+        assert "Empty answer" in result.output
+        assert not (tmp_path / "test_a.py").exists()
+        assert (tmp_path / "test_b.py").read_text() == "def test_b(): ..."
+
+    def test_an_unreadable_file_does_not_stop_the_others(
+        self, mock_git: MagicMock, tmp_path: Path
+    ) -> None:
+        """Test: a.py is not text → b.py is still done, and the exit code tells."""
+        result, mock_svc = self._run_batch(
+            mock_git, tmp_path, answer("def test_b(): ..."), answers="y\n\n", a=b"\xff"
+        )
+        assert result.exit_code == 1
+        assert "Error reading" in result.output
+        assert mock_svc.testgen_stream.call_count == 1
+        assert (tmp_path / "test_b.py").exists()
+
+    def test_a_file_that_cannot_be_saved_does_not_stop_the_others(
+        self, mock_git: MagicMock, tmp_path: Path
+    ) -> None:
+        """Test: the first destination is impossible → the second one is saved."""
+        impossible = tmp_path / "a.py" / "test_a.py"
+        result, _ = self._run_batch(
+            mock_git,
+            tmp_path,
+            answer("def test_a(): ..."),
+            answer("def test_b(): ..."),
+            answers=f"y\n{impossible}\ny\n\n",
+        )
+        assert result.exit_code == 1
+        assert "Error saving file" in result.output
+        assert (tmp_path / "test_b.py").exists()
+
+    def test_a_failure_that_every_file_would_have_stops_the_batch(
+        self, mock_git: MagicMock, tmp_path: Path
+    ) -> None:
+        """Test: the server is down → one error, and no request for b.py."""
+        result, mock_svc = self._run_batch(
+            mock_git,
+            tmp_path,
+            failing(ProviderUnavailable("Nobody is listening.")),
+            answer("def test_b(): ..."),
+            answers="",
+        )
+        assert result.exit_code == 1
+        assert result.output.count("Provider unavailable") == 1
+        assert mock_svc.testgen_stream.call_count == 1
 
     def test_file_read_error_continues_to_next(
-        self, mocker: MagicMock, tmp_path: Path, mock_git: MagicMock
+        self, tmp_path: Path, mock_git: MagicMock
     ) -> None:
         """Test: file read error in batch mode → continues to next file gracefully."""
         py_file = tmp_path / "readable.py"
@@ -352,15 +367,12 @@ class TestTestgenCommand:
             str(py_file),
         ]
 
-        _make_view_mock(mocker, "def test_foo():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock("def test_foo():\n    assert True"),
             ),
         ):
             result = runner.invoke(app, ["testgen"], input="N\n")
@@ -368,19 +380,18 @@ class TestTestgenCommand:
         # Should gracefully skip the unreadable file and continue
         assert result.exit_code == 0
 
-    def test_user_rejects_save(self, mocker: MagicMock, tmp_path: Path) -> None:
+    def test_user_rejects_save(self, tmp_path: Path) -> None:
         """Test: user rejects save → outputs 'Discarded' and continues."""
         py_file = tmp_path / "example.py"
         py_file.write_text("def example():\n    pass\n")
-
-        _make_view_mock(mocker, "def test_example():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_example():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(py_file)], input="N\n")
@@ -388,22 +399,19 @@ class TestTestgenCommand:
         assert result.exit_code == 0
         assert "Discarded" in result.output
 
-    def test_user_overrides_destination_path(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_user_overrides_destination_path(self, tmp_path: Path) -> None:
         """Test: user provides custom destination path → saves to that location."""
         src = tmp_path / "example.py"
         src.write_text("def example():\n    pass\n")
         custom_dest = tmp_path / "custom_test_path.py"
 
-        _make_view_mock(mocker, "def test_example():\n    assert True")
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
-
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(
+                    "def test_example():\n    assert True"
+                ),
             ),
         ):
             result = runner.invoke(
@@ -414,9 +422,7 @@ class TestTestgenCommand:
         assert "Successfully saved" in result.output
         assert custom_dest.exists()
 
-    def test_code_fence_stripping_from_response(
-        self, mocker: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_code_fence_stripping_from_response(self, tmp_path: Path) -> None:
         """Test: LLM response with code fences → strips them before saving."""
         src = tmp_path / "example.py"
         src.write_text("def example():\n    pass\n")
@@ -424,14 +430,12 @@ class TestTestgenCommand:
 
         # Response with code fences (common from LLM)
         response_with_fences = "```python\ndef test_example():\n    assert True\n```"
-        _make_view_mock(mocker, response_with_fences)
-        mocker.patch("devtool.commands.testgen.OllamaStreamProcessor")
 
         with (
             patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
-                return_value=_make_gen_service_mock(),
+                return_value=_make_gen_service_mock(response_with_fences),
             ),
         ):
             result = runner.invoke(app, ["testgen", str(src)], input="y\n\n")

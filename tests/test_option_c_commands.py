@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from devtool.errors import ProviderUnavailable
 from devtool.main import app
 
 # Mark entire module as slow tests
@@ -150,13 +151,13 @@ class TestMockDataCommand:
         schema_file.write_text("CREATE TABLE users (id INT);")
 
         mock_service = MagicMock()
-        mock_service.generate_text.return_value = None  # Simulate failure
+        mock_service.generate_text.side_effect = ProviderUnavailable("No server.")
         mock_gen_service.return_value = mock_service
 
         result = runner.invoke(app, ["mock-data", str(schema_file)])
 
         assert result.exit_code == 1
-        assert "failed" in result.stdout.lower()
+        assert "No server." in result.stderr
 
 
 class TestSecretsMiddleware:

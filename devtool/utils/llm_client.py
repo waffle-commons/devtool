@@ -1,8 +1,7 @@
-"""LLM entry points from before RFC 028, kept while the commands migrate.
+"""LLM entry points from before RFC 028, kept until config v2 (P2).
 
-The adapters live in ``devtool/utils/providers``. This module builds them from the config,
-and keeps the failure behavior that the commands still expect: the error is printed here
-and the answer is empty. Commands that handle typed errors will not need it.
+The adapters live in ``devtool/utils/providers``. This module builds them from the config.
+Every failure is a ``DevtoolError``, and nothing is printed here.
 
 All prompt engineering lives in devtool/prompts.py.
 All orchestration lives in devtool/services/generation_service.py.
@@ -11,11 +10,7 @@ All orchestration lives in devtool/services/generation_service.py.
 from functools import cached_property
 from typing import Any, Callable, Iterator, Optional
 
-from rich.console import Console
-from rich.markup import escape
-
 from ..config import Config
-from ..errors import DevtoolError
 from ..interfaces import (
     ChatRequest,
     Completion,
@@ -34,15 +29,6 @@ from .providers.openai_compat import (
 )
 
 _LIST_MODELS_TIMEOUT = 10
-
-_err_console = Console(stderr=True)
-
-
-def _print_error(error: DevtoolError) -> None:
-    hint = f"\n  → {escape(error.hint)}" if error.hint else ""
-    _err_console.print(
-        f"[bold red]✗ {error.title}:[/bold red] {escape(error.message)}{hint}"
-    )
 
 
 def _ollama_transport(
@@ -70,11 +56,11 @@ def _openai_transport(
     )
 
 
-class _LegacyLanguageModel(ILanguageModel):
-    """An adapter whose string-based methods print errors instead of raising them.
+class _LazyLanguageModel(ILanguageModel):
+    """Builds its adapter on first use.
 
-    The adapter is built on first use: a bad endpoint or key must only fail the commands
-    that need it, and the container builds the models of every purpose at once.
+    A bad endpoint or key must only fail the commands that need it, and the container
+    creates the models of every purpose at once.
     """
 
     def __init__(self, build: Callable[[], ILanguageModel]) -> None:
@@ -94,22 +80,9 @@ class _LegacyLanguageModel(ILanguageModel):
     def complete(self, request: ChatRequest) -> Completion:
         return self._adapter.complete(request)
 
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        try:
-            return super().generate(prompt, system)
-        except DevtoolError as error:
-            _print_error(error)
-            return None
 
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        try:
-            yield from super().stream(prompt, system)
-        except DevtoolError as error:
-            _print_error(error)
-
-
-class _LegacyEmbeddingModel(IEmbeddingModel):
-    """An adapter, built on first use, that prints its errors before raising them."""
+class _LazyEmbeddingModel(IEmbeddingModel):
+    """Builds its adapter on first use, for the same reason."""
 
     def __init__(self, build: Callable[[], IEmbeddingModel]) -> None:
         self._build = build
@@ -123,14 +96,10 @@ class _LegacyEmbeddingModel(IEmbeddingModel):
         return self._adapter.info
 
     def embed(self, text: str) -> list[float]:
-        try:
-            return self._adapter.embed(text)
-        except DevtoolError as error:
-            _print_error(error)
-            raise
+        return self._adapter.embed(text)
 
 
-class OllamaLanguageModel(_LegacyLanguageModel):
+class OllamaLanguageModel(_LazyLanguageModel):
     """The Ollama model that the config assigns to *purpose* (RFC 012)."""
 
     def __init__(self, config: Config, *, purpose: str = "default") -> None:
@@ -149,7 +118,7 @@ class OllamaLanguageModel(_LegacyLanguageModel):
         )
 
 
-class OllamaEmbeddingModel(_LegacyEmbeddingModel):
+class OllamaEmbeddingModel(_LazyEmbeddingModel):
     """The Ollama embedding model named in the config."""
 
     def __init__(self, config: Config) -> None:
@@ -161,7 +130,7 @@ class OllamaEmbeddingModel(_LegacyEmbeddingModel):
         )
 
 
-class OpenAIProvider(_LegacyLanguageModel):
+class OpenAIProvider(_LazyLanguageModel):
     """A model behind an OpenAI-compatible endpoint (RFC 017)."""
 
     def __init__(
@@ -178,7 +147,7 @@ class OpenAIProvider(_LegacyLanguageModel):
         )
 
 
-class OpenAIEmbeddingProvider(_LegacyEmbeddingModel):
+class OpenAIEmbeddingProvider(_LazyEmbeddingModel):
     """An embedding model behind an OpenAI-compatible endpoint (RFC 017)."""
 
     def __init__(
@@ -198,15 +167,10 @@ class OpenAIEmbeddingProvider(_LegacyEmbeddingModel):
 # ── Module-level functions, removed in P2 ────────────────────────────────────
 
 
-def list_models(config: Config) -> Optional[list[dict[str, Any]]]:
-    """List the models installed in Ollama, or print why it failed and return None."""
-    model = config.ollama_model
-    try:
-        http = _ollama_transport(config, model, _LIST_MODELS_TIMEOUT)
-        return OllamaAdapter(http, model).list_models()
-    except DevtoolError as error:
-        _print_error(error)
-        return None
+def list_models(config: Config) -> list[dict[str, Any]]:
+    """List the models installed in Ollama."""
+    http = _ollama_transport(config, "", _LIST_MODELS_TIMEOUT)
+    return OllamaAdapter(http, "").list_models()
 
 
 def generate_commit_message(diff: str, config: Config) -> Optional[str]:
@@ -249,7 +213,7 @@ def docgen_stream(
     config: Config,
     context_hint: str = "",
     existing_doc: Optional[str] = None,
-) -> Iterator[str]:
+) -> Iterator[StreamEvent]:
     from ..prompts import docgen_prompt
 
     system, user = docgen_prompt(
@@ -259,7 +223,8 @@ def docgen_stream(
         context_hint=context_hint,
         existing_doc=existing_doc,
     )
-    yield from OllamaLanguageModel(config, purpose="coding").stream(user, system)
+    model = OllamaLanguageModel(config, purpose="coding")
+    return model.stream_events(ChatRequest.single_turn(system, user))
 
 
 def testgen_code_stream(

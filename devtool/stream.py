@@ -125,9 +125,9 @@ class StreamProcessor:
 
 
 class OllamaStreamProcessor:
-    """Processes incoming stream chunks, parsing out <think> boundaries."""
+    """Deprecated: reads text chunks. Use ``StreamProcessor``, which reads events."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.state = ReviewState()
 
     def process(self, stream: Iterator[str]) -> Iterator[ReviewState]:

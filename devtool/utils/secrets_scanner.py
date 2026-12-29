@@ -7,10 +7,6 @@ import math
 import re
 from typing import NamedTuple
 
-from rich.console import Console
-
-console = Console()
-
 
 class SecretMatch(NamedTuple):
     """Represents a detected secret match."""

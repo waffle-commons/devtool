@@ -1,96 +1,114 @@
 """Tests for devtool.services.generation_service — GenerationService."""
 
-from unittest.mock import MagicMock
+import pytest
 
+from devtool.errors import EmptyAnswerError, ProviderUnavailable
+from devtool.interfaces import Completion, StreamEvent
 from devtool.services.generation_service import GenerationService
 
+from .llm_fakes import FakeLanguageModel
 
-def _make_mock_models():
-    """Create mock language models for GenerationService."""
-    return {
-        "fast_model": MagicMock(),
-        "coding_model": MagicMock(),
-        "review_model": MagicMock(),
-        "default_model": MagicMock(),
+PURPOSES = ("fast", "coding", "review", "default")
+
+# method, arguments, purpose of the model that must answer
+WHOLE = [
+    ("generate_commit_message", ("diff",), "fast"),
+    ("summarize_file", ("code",), "fast"),
+    ("generate_text", ("prompt", "system"), "default"),
+    ("generate_text", ("prompt", "system", "coding"), "coding"),
+    ("generate_text", ("prompt", "system", "unknown"), "default"),
+]
+STREAMED = [
+    ("pre_review_stream", ("diff",), "review"),
+    ("sec_audit_stream", ("code",), "review"),
+    ("docgen_stream", ("code", "tutorial", "Python"), "coding"),
+    ("testgen_stream", ("code", "Python", "pytest"), "coding"),
+    ("repo_architect_stream", ("tree", "summaries"), "default"),
+    ("rag_ask_stream", ("question", "context"), "default"),
+]
+
+
+def _service(text: str = "ok", **how: str) -> tuple[GenerationService, dict]:
+    """Return a service, and its four models by purpose."""
+    models = {
+        purpose: FakeLanguageModel(f"m-{purpose}", text, **how) for purpose in PURPOSES
     }
+    return GenerationService(**{f"{p}_model": m for p, m in models.items()}), models
+
+
+def _run(service: GenerationService, method: str, args: tuple) -> str:
+    """Call *method* and return the answer, whichever way it comes."""
+    result = getattr(service, method)(*args)
+    return result if isinstance(result, str) else Completion.from_events(result).text
+
+
+@pytest.mark.parametrize(("method", "args", "purpose"), WHOLE + STREAMED)
+class TestEveryTask:
+    def test_asks_the_model_of_its_purpose_once(self, method, args, purpose):
+        service, models = _service("an answer")
+        assert _run(service, method, args) == "an answer"
+        assert {p: len(m.requests) for p, m in models.items()} == {
+            p: int(p == purpose) for p in PURPOSES
+        }
+        [message] = models[purpose].requests[0].messages
+        assert message.role == "user" and message.content
+        assert models[purpose].requests[0].system
+
+    @pytest.mark.parametrize("text", ["", " \n"])
+    def test_an_answer_without_text_is_an_error(self, method, args, purpose, text):
+        service, _ = _service(text, thinking="hmm")
+        with pytest.raises(EmptyAnswerError) as caught:
+            _run(service, method, args)
+        error = caught.value
+        assert (error.provider_name, error.model) == ("fake", f"m-{purpose}")
+        assert "another model" in error.hint
+
+    def test_a_spent_limit_names_the_setting_to_raise(self, method, args, purpose):
+        service, _ = _service("", thinking="hmm", stop_reason="length")
+        with pytest.raises(EmptyAnswerError, match="output limit") as caught:
+            _run(service, method, args)
+        assert f"num_predict_{purpose} " in caught.value.hint
+
+
+def test_a_truncated_answer_is_still_an_answer():
+    service, _ = _service("feat: x", stop_reason="length")
+    assert service.generate_commit_message("diff") == "feat: x"
+
+
+def test_whole_answers_are_stripped():
+    service, _ = _service("\n feat: x \n", thinking="hmm")
+    assert service.generate_commit_message("diff") == "feat: x"
+
+
+def test_a_stream_is_live_and_its_errors_reach_the_reader(monkeypatch):
+    def _cut_off(_request):
+        yield StreamEvent("text", "Half an ans")
+        raise ProviderUnavailable("The connection was lost.")
+
+    service, models = _service()
+    monkeypatch.setattr(models["review"], "stream_events", _cut_off)
+    stream = service.pre_review_stream("diff")
+    assert next(stream).text == "Half an ans"
+    with pytest.raises(ProviderUnavailable):
+        next(stream)
 
 
 class TestIdentifyExternalCalls:
-    def test_identify_external_calls_parses_list(self):
-        """Test: identify_external_calls parses LLM response into a list."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = (
-            "sanitize_input\nvalidate_token\nlog_action"
-        )
+    @pytest.mark.parametrize(
+        ("text", "names"),
+        [
+            ("sanitize\nvalidate\nlog", ["sanitize", "validate", "log"]),
+            ("  sanitize  \n\n \r\n validate", ["sanitize", "validate"]),
+            ("NONE", []),
+            ("none\n", []),
+        ],
+    )
+    def test_reads_one_name_per_line(self, text, names):
+        service, models = _service(text)
+        assert service.identify_external_calls("code") == names
+        assert len(models["fast"].requests) == 1
 
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == ["sanitize_input", "validate_token", "log_action"]
-        models["fast_model"].generate.assert_called_once()
-
-    def test_identify_external_calls_filters_none_sentinel(self):
-        """Test: identify_external_calls filters out 'NONE' sentinel."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = "NONE"
-
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == []
-
-    def test_identify_external_calls_strips_whitespace(self):
-        """Test: identify_external_calls strips whitespace from each line."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = (
-            "  sanitize_input  \n  validate_token  \n  log_action  "
-        )
-
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == ["sanitize_input", "validate_token", "log_action"]
-
-    def test_identify_external_calls_filters_blank_lines(self):
-        """Test: identify_external_calls filters out blank lines."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = (
-            "sanitize_input\n\nvalidate_token\n   \nlog_action"
-        )
-
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == ["sanitize_input", "validate_token", "log_action"]
-
-    def test_identify_external_calls_returns_empty_on_none_response(self):
-        """Test: identify_external_calls returns empty list on None response."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = None
-
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == []
-
-    def test_identify_external_calls_returns_empty_on_blank_response(self):
-        """Test: identify_external_calls returns empty list on blank response."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = ""
-
-        svc = GenerationService(**models)
-        result = svc.identify_external_calls("code snippet")
-
-        assert result == []
-
-    def test_identify_external_calls_calls_fast_model(self):
-        """Test: identify_external_calls uses the fast model (not review/coding)."""
-        models = _make_mock_models()
-        models["fast_model"].generate.return_value = "fn1\nfn2"
-
-        svc = GenerationService(**models)
-        svc.identify_external_calls("code snippet")
-
-        # Verify fast_model was called, not review_model
-        models["fast_model"].generate.assert_called_once()
-        models["review_model"].stream.assert_not_called()
+    def test_a_failure_is_not_mistaken_for_no_calls(self):
+        service, _ = _service("")
+        with pytest.raises(EmptyAnswerError):
+            service.identify_external_calls("code")

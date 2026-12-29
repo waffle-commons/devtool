@@ -5,8 +5,10 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import EmptyAnswerError
 from devtool.main import app
-from devtool.stream import ReviewState
+
+from .llm_fakes import answer, failing
 
 runner = CliRunner()
 
@@ -20,19 +22,10 @@ def _make_config():
     )
 
 
-def _make_gen_service_mock():
+def _make_gen_service_mock(review="Review: looks good"):
     mock_svc = MagicMock()
-    mock_svc.pre_review_stream.return_value = iter(["Review: ", "looks good"])
+    mock_svc.pre_review_stream.return_value = answer(review)
     return mock_svc
-
-
-def _make_view_mock(mocker, final_text: str):
-    """Create a mock ReviewRenderer that returns a given final state."""
-    fake_state = ReviewState(final=final_text, thinking="some thinking")
-    mock_renderer_cls = mocker.patch("devtool.commands.pre_review.ReviewRenderer")
-    mock_renderer_inst = mock_renderer_cls.return_value
-    mock_renderer_inst.render_live_stream.return_value = fake_state
-    return mock_renderer_cls
 
 
 class TestPreReviewCommand:
@@ -50,10 +43,8 @@ class TestPreReviewCommand:
         assert result.exit_code == 0
         assert "No differences" in result.output
 
-    def test_successful_review(self, mock_git, mocker):
-        _make_view_mock(mocker, "## Review\nLooks good, minor SOLID issue.")
-        mocker.patch("devtool.commands.pre_review.OllamaStreamProcessor")
-        mock_svc = _make_gen_service_mock()
+    def test_successful_review(self, mock_git):
+        mock_svc = _make_gen_service_mock("## Review\nLooks good, minor SOLID issue.")
 
         with (
             patch("devtool.commands.pre_review.git_utils", mock_git),
@@ -68,12 +59,11 @@ class TestPreReviewCommand:
             result = runner.invoke(app, ["review"])
 
         assert result.exit_code == 0
+        assert "Looks good, minor SOLID issue." in result.output
         assert "Review Complete" in result.output
 
-    def test_compare_flag(self, mock_git, mocker):
-        _make_view_mock(mocker, "Review done")
-        mocker.patch("devtool.commands.pre_review.OllamaStreamProcessor")
-        mock_svc = _make_gen_service_mock()
+    def test_compare_flag(self, mock_git):
+        mock_svc = _make_gen_service_mock("Review done")
 
         with (
             patch("devtool.commands.pre_review.git_utils", mock_git),
@@ -90,13 +80,9 @@ class TestPreReviewCommand:
         assert result.exit_code == 0
         mock_git.get_branch_diff.assert_called_with("develop")
 
-    def test_empty_response_exits_1(self, mock_git, mocker):
-        # The state has empty final AND empty thinking
-        fake_state = ReviewState(final="", thinking="")
-        mock_renderer_cls = mocker.patch("devtool.commands.pre_review.ReviewRenderer")
-        mock_renderer_cls.return_value.render_live_stream.return_value = fake_state
-        mocker.patch("devtool.commands.pre_review.OllamaStreamProcessor")
+    def test_empty_response_exits_1(self, mock_git):
         mock_svc = _make_gen_service_mock()
+        mock_svc.pre_review_stream.return_value = failing(EmptyAnswerError("No text."))
 
         with (
             patch("devtool.commands.pre_review.git_utils", mock_git),
@@ -111,3 +97,25 @@ class TestPreReviewCommand:
             result = runner.invoke(app, ["review"])
 
         assert result.exit_code == 1
+        assert "Empty answer" in result.output
+        assert "Review Complete" not in result.output
+
+    def test_fix_offers_the_patches_of_the_review(self, mock_git):
+        mock_svc = _make_gen_service_mock("A patch")
+
+        with (
+            patch("devtool.commands.pre_review.git_utils", mock_git),
+            patch(
+                "devtool.commands.pre_review.get_generation_service",
+                return_value=mock_svc,
+            ),
+            patch(
+                "devtool.commands.pre_review.get_config", return_value=_make_config()
+            ),
+            patch("devtool.fix_ui.review_and_apply_patches") as offer,
+        ):
+            result = runner.invoke(app, ["review", "--fix"])
+
+        assert result.exit_code == 0
+        assert mock_svc.pre_review_stream.call_args.kwargs["fix_mode"] is True
+        assert offer.call_args.args[0] == "A patch"

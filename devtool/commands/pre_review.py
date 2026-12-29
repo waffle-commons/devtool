@@ -6,14 +6,15 @@ import typer
 from rich.console import Console
 
 from ..container import get_config, get_generation_service
-from ..stream import OllamaStreamProcessor
 from ..utils import git_utils
-from ..view import ReviewRenderer
+from ._errors import handle_errors
+from ._llm_helpers import render_answer
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
 
 
+@handle_errors
 def pre_review_cmd(
     target_branch: Optional[str] = typer.Option(
         None,
@@ -91,26 +92,17 @@ def pre_review_cmd(
 
     console.print("\n[bold magenta]Code Review Results:[/bold magenta]\n")
 
-    raw_stream = gen_service.pre_review_stream(
+    events = gen_service.pre_review_stream(
         diff,
         rag_context=rag_context,
         fix_mode=fix,
     )
-    state_generator = OllamaStreamProcessor().process(raw_stream)
-
-    view = ReviewRenderer(config, console)
-    final_state = view.render_live_stream(state_generator)
-
-    if not final_state.final and not final_state.thinking:
-        console.print(
-            "[red]Error: Failed to generate code review or returned empty.[/red]"
-        )
-        raise typer.Exit(code=1)
+    review = render_answer(events, config, console)
 
     console.print("\n[bold green]Review Complete![/bold green]")
 
     # ── Auto-Fix patch application (RFC 011) ─────────────────────────────
-    if fix and final_state.final:
+    if fix:
         from ..fix_ui import review_and_apply_patches
 
-        review_and_apply_patches(final_state.final, console)
+        review_and_apply_patches(review, console)

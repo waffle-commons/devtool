@@ -14,8 +14,8 @@ from rich.progress import (
 )
 
 from ..container import get_config, get_generation_service, get_rag_service
-from ..stream import OllamaStreamProcessor
-from ..view import ReviewRenderer
+from ._errors import handle_errors
+from ._llm_helpers import render_answer
 
 console = Console()
 
@@ -46,6 +46,7 @@ def _check_index_staleness(target: str, stale_hours: int = 24) -> None:
         )
 
 
+@handle_errors
 def index_cmd(
     target: str = typer.Argument(
         default=".",
@@ -147,6 +148,7 @@ def index_cmd(
     )
 
 
+@handle_errors
 def ask_cmd(
     question: str = typer.Argument(
         ...,
@@ -232,17 +234,10 @@ def ask_cmd(
         f"[blue]Generating answer from Ollama ({config.ollama_model})...[/blue]\n"
     )
 
-    raw_stream = gen_service.rag_ask_stream(
+    events = gen_service.rag_ask_stream(
         question=question,
         context_block=context_block,
     )
-    state_generator = OllamaStreamProcessor().process(raw_stream)
-
-    view = ReviewRenderer(config, console)
-    final_state = view.render_live_stream(state_generator)
-
-    if not final_state.final and not final_state.thinking:
-        console.print("[red]Error: Failed to generate an answer.[/red]")
-        raise typer.Exit(code=1)
+    render_answer(events, config, console)
 
     console.print("\n[bold green]Done.[/bold green]")

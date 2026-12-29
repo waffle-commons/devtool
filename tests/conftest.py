@@ -6,21 +6,25 @@ so tests never hit the network or filesystem.
 
 from __future__ import annotations
 
+import os
 import socket
-from typing import Iterator
 
 import pytest
 
 from devtool.config import Config
-from devtool.interfaces import (
-    ChatRequest,
-    Completion,
-    IEmbeddingModel,
-    IIndexStore,
-    ILanguageModel,
-    ModelInfo,
-    StreamEvent,
-)
+from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+
+from .llm_fakes import FakeLanguageModel
+
+
+def pytest_sessionstart() -> None:
+    """Keep the output of the commands plain, whatever colors the shell or CI forces.
+
+    Rich reads these variables when a console is created: when a command is imported.
+    """
+    for name in ("FORCE_COLOR", "TTY_COMPATIBLE"):
+        os.environ.pop(name, None)
+
 
 # ── Config fixture ───────────────────────────────────────────────────────────
 
@@ -48,43 +52,9 @@ FAKE_MODEL_INFO = ModelInfo(
 )
 
 
-class FakeLanguageModel(ILanguageModel):
-    """In-memory language model that returns canned responses."""
-
-    info = FAKE_MODEL_INFO
-
-    def __init__(
-        self,
-        generate_response: str = "fake response",
-        stream_chunks: list[str] | None = None,
-    ):
-        self._generate_response = generate_response
-        self._stream_chunks = stream_chunks or ["chunk1 ", "chunk2"]
-
-    def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
-        for chunk in self._stream_chunks:
-            yield StreamEvent("text", chunk)
-        yield StreamEvent("done", stop_reason="end")
-
-    def complete(self, request: ChatRequest) -> Completion:
-        return Completion(self._generate_response, stop_reason="end")
-
-
 @pytest.fixture
 def fake_llm() -> FakeLanguageModel:
-    return FakeLanguageModel()
-
-
-@pytest.fixture
-def fake_llm_factory():
-    """Factory to create FakeLanguageModel with custom responses."""
-
-    def _create(
-        generate_response: str = "fake response", stream_chunks: list[str] | None = None
-    ):
-        return FakeLanguageModel(generate_response, stream_chunks)
-
-    return _create
+    return FakeLanguageModel("fake-model", "fake response")
 
 
 # ── Mock IEmbeddingModel ────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ from devtool.errors import (
     ProviderUnavailable,
     QuotaExceededError,
     RateLimitedError,
+    RequestRefusedError,
 )
 from devtool.utils.http_transport import (
     HttpTransport,
@@ -207,7 +208,8 @@ class TestStatusMapping:
     @pytest.mark.parametrize(
         ("status", "body", "expected"),
         [
-            (400, {"error": "bad field"}, InvalidRequestError),
+            (400, {"error": "bad field"}, RequestRefusedError),
+            (422, {"error": "bad field"}, RequestRefusedError),
             (400, {"error": {"code": "context_length_exceeded"}}, ContextLengthExceededError),
             (401, {}, AuthenticationError),
             (402, {}, QuotaExceededError),
@@ -223,6 +225,7 @@ class TestStatusMapping:
         transport, adapter, waits = make(reply(status, body))
         with pytest.raises(expected) as caught:
             transport.request_json("POST", "x", {})
+        assert type(caught.value) is expected
         error = caught.value
         assert (error.provider_name, error.model) == ("work", "m1")
         assert error.status_code == status
@@ -291,6 +294,15 @@ class TestStatusMapping:
         assert KEY not in str(caught.value)
         assert caught.value.__cause__ is None
         assert len(adapter.sent) == 1
+
+    def test_server_text_cannot_control_the_terminal(self):
+        text = "bad\x1b[2J \x9b8m \x1b]0;title\x07 \u202eti\nsecond line, é"
+        transport, _, _ = make(reply(400, {"error": text}))
+        with pytest.raises(RequestRefusedError) as caught:
+            transport.request_json("POST", "x", {})
+        shown = caught.value.message
+        assert all(c.isprintable() or c == "\n" for c in shown)
+        assert "bad" in shown and "\nsecond line, é" in shown
 
     def test_a_huge_error_body_is_cut(self):
         transport, _, _ = make(reply(400, b"x" * 1_000_000))
@@ -361,6 +373,14 @@ class TestRetries:
         transport, adapter, _ = make(failure)
         with pytest.raises(expected):
             transport.request_json("POST", "x", {})
+        assert len(adapter.sent) == 1
+
+    def test_a_missing_certificate_file_is_explained(self):
+        """requests raises a bare OSError for it."""
+        transport, adapter, _ = make(OSError("invalid path: /missing/ca.pem"))
+        with pytest.raises(InvalidRequestError, match="/missing/ca.pem") as caught:
+            transport.request_json("POST", "x", {})
+        assert "REQUESTS_CA_BUNDLE" in caught.value.hint
         assert len(adapter.sent) == 1
 
     def test_retry_after_in_seconds_is_honored(self):
@@ -439,12 +459,16 @@ class TestStreaming:
         assert list(transport.stream_lines("POST", "x", {})) == ["a"]
         assert len(adapter.sent) == 3
 
-    def test_never_retries_after_the_first_line(self):
-        dropped = reply(200, b"a\nb", error=urllib3.exceptions.ProtocolError("reset"))
+    @pytest.mark.parametrize(
+        "cut", [urllib3.exceptions.ProtocolError, urllib3.exceptions.SSLError]
+    )
+    def test_never_retries_after_the_first_line(self, cut):
+        dropped = reply(200, b"a\nb", error=cut("unexpected end"))
         transport, adapter, waits = make(dropped, reply(200, b"a\nb\n"))
         lines = transport.stream_lines("POST", "x", {})
         assert next(lines) == "a"
-        with pytest.raises(ProviderUnavailable):
+        # Not "unavailable": the server works, and the next request may succeed.
+        with pytest.raises(ProviderResponseError, match="in the middle of the answer"):
             next(lines)
         assert (len(adapter.sent), waits) == (1, [])
 

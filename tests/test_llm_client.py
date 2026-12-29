@@ -2,7 +2,7 @@
 
 Tests cover:
   - Building the adapters from the config (purpose, options, endpoint, key)
-  - Printing errors instead of raising them, until the commands handle typed errors
+  - Typed errors, and nothing printed
   - Config-based provider routing via ModelRoute (RFC 017)
 
 The adapters have their own tests: test_provider_ollama.py, test_provider_openai_compat.py.
@@ -34,12 +34,6 @@ def server(monkeypatch) -> ScriptedAdapter:
     monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
     monkeypatch.setattr("devtool.utils.http_transport.MAX_ATTEMPTS", 1)
     return adapter
-
-
-@pytest.fixture
-def printed(capsys):
-    """Return what was printed on stderr since the last call, whatever the line width."""
-    return lambda: " ".join(capsys.readouterr().err.split())
 
 
 # ── Building the adapters ────────────────────────────────────────────────────
@@ -131,52 +125,50 @@ class TestOpenAI:
 # ── Failures ─────────────────────────────────────────────────────────────────
 
 
-class TestFailuresArePrinted:
-    def test_generate_returns_none(self, server, printed):
-        server.script = [refused()]
-        assert OllamaLanguageModel(Config()).generate("p", "s") is None
-        shown = printed()
-        assert "Provider unavailable" in shown
-        assert "Is the server running?" in shown
+class TestFailuresAreTypedAndSilent:
+    """The commands decide what to show: nothing in utils/ prints."""
 
-    def test_stream_keeps_what_was_received(self, server, printed):
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: OllamaLanguageModel(Config()).generate("p", "s"),
+            lambda: list(OllamaLanguageModel(Config()).stream("p", "s")),
+            lambda: OllamaEmbeddingModel(Config()).embed("text"),
+            lambda: OpenAIProvider("http://openai.test", "gpt").generate("p", "s"),
+            lambda: OpenAIEmbeddingProvider("http://openai.test", "e").embed("text"),
+            lambda: llm_client.list_models(Config()),
+        ],
+    )
+    def test_no_server(self, server, capsys, call):
+        server.script = [refused()]
+        with pytest.raises(ProviderUnavailable) as caught:
+            call()
+        assert "Is the server running?" in caught.value.hint
+        assert capsys.readouterr() == ("", "")
+
+    def test_a_stream_yields_what_it_received_first(self, server):
         lost = requests.exceptions.ChunkedEncodingError("cut")
         server.script = [reply(body=b'{"response":"Hel"}\n', error=lost)]
-        assert list(OllamaLanguageModel(Config()).stream("p", "s")) == ["Hel"]
-        assert "connection was lost" in printed()
-
-    def test_embed_still_raises(self, server, printed):
-        server.script = [refused()]
-        with pytest.raises(ProviderUnavailable):
-            OllamaEmbeddingModel(Config()).embed("text")
-        assert "Provider unavailable" in printed()
-
-    def test_list_models_returns_none(self, server, printed):
-        server.script = [refused()]
-        assert llm_client.list_models(Config()) is None
-        assert "Provider unavailable" in printed()
-
-    def test_server_text_is_not_read_as_markup(self, server, printed):
-        server.script = [reply(400, {"error": "unexpected [/INST] in [red]template"})]
-        assert OllamaLanguageModel(Config()).generate("p", "s") is None
-        assert "unexpected [/INST] in [red]template" in printed()
+        stream = OllamaLanguageModel(Config()).stream("p", "s")
+        assert next(stream) == "Hel"
+        with pytest.raises(ProviderError, match="in the middle of the answer"):
+            next(stream)
 
 
 class TestBadSettingsOnlyFailWhenUsed:
     """The container builds the models of every purpose, even those a command ignores."""
 
-    def test_endpoint(self, server, printed):
+    def test_endpoint(self, server):
         llm = OllamaLanguageModel(Config(ollama_endpoint="localhost:11434"))
-        assert llm.generate("p", "s") is None
-        assert "not a valid http:// or https:// URL" in printed()
+        with pytest.raises(ProviderError, match="not a valid http:// or https:// URL"):
+            llm.generate("p", "s")
         assert server.sent == []
 
-    def test_key(self, server, printed):
+    def test_key(self, server):
         llm = OpenAIProvider("http://openai.test", "gpt", "secret\nkey")
-        assert list(llm.stream("p", "s")) == []
-        shown = printed()
-        assert "Authorization contains a character" in shown
-        assert "secret" not in shown
+        with pytest.raises(ProviderError, match="contains a character") as caught:
+            list(llm.stream("p", "s"))
+        assert "secret" not in str(caught.value)
 
     def test_embedding_endpoint(self, server):
         embedder = OpenAIEmbeddingProvider("nowhere", "embed")

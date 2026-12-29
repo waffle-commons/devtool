@@ -9,21 +9,18 @@ from rich.panel import Panel
 from rich.table import Table
 
 from ..container import get_config
-from ..stream import OllamaStreamProcessor
 from ..utils import git_utils, llm_client
-from ..utils.docgen_utils import (
-    ALL_DOC_TYPES,
-    DOC_TYPE_LABELS,
-    DocType,
-    run_single_docgen,
-)
+from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
 from ..utils.path_utils import collect_source_files
-from ..view import ReviewRenderer
+from ._docgen_helpers import run_single_docgen
+from ._errors import handle_errors
+from ._llm_helpers import render_answer
 
 console = Console()
 
 
+@handle_errors
 def docgen_cmd(
     target: Optional[Path] = typer.Argument(
         None, help="File or directory to document (default: current directory)"
@@ -115,7 +112,7 @@ def docgen_cmd(
         )
         console.print(f"[bold magenta]{doc_label} Output:[/bold magenta]\n")
 
-        raw_stream = llm_client.docgen_stream(
+        events = llm_client.docgen_stream(
             source_code=source_code,
             doc_type=type_key,
             language=language,
@@ -123,10 +120,7 @@ def docgen_cmd(
             context_hint=context_hint,
             existing_doc=existing_doc,
         )
-        state_generator = OllamaStreamProcessor().process(raw_stream)
-        view = ReviewRenderer(config, console)
-        final_state = view.render_live_stream(state_generator)
-        doc_content = final_state.final.strip()
+        doc_content = render_answer(events, config, console).strip()
 
         if not doc_content:
             console.print(
@@ -184,3 +178,5 @@ def docgen_cmd(
         for r in results:
             summary.add_row(r["type"], r["status"], r["path"])
         console.print(summary)
+        if any(r["status"] not in ("created", "updated") for r in results):
+            raise typer.Exit(code=1)

@@ -32,6 +32,7 @@ from ..errors import (
     ProviderUnavailable,
     QuotaExceededError,
     RateLimitedError,
+    RequestRefusedError,
 )
 from ..interfaces import Locality
 from .sse import iter_lines
@@ -306,7 +307,7 @@ class HttpTransport:
                             started = True
                             yield line
                     except requests.RequestException as exc:
-                        raise self._connection_failure(exc) from exc
+                        raise self._connection_failure(exc, started=started) from exc
                 return
             except _AttemptFailed as failure:
                 if started:
@@ -386,6 +387,14 @@ class HttpTransport:
             )
         except requests.RequestException as exc:
             raise self._connection_failure(exc) from exc
+        except OSError as exc:
+            # Raised unwrapped by requests when a certificate file does not exist.
+            error = self._error(
+                InvalidRequestError,
+                f"The request to {self.host} could not be sent: {exc}",
+                "Check REQUESTS_CA_BUNDLE and CURL_CA_BUNDLE.",
+            )
+            raise _AttemptFailed(error, retryable=False) from exc
         except ValueError:
             # Raised unwrapped by requests and urllib3, for example on a malformed
             # Location header. Not chained: such errors can quote our headers.
@@ -411,16 +420,30 @@ class HttpTransport:
 
     # ── Error mapping ────────────────────────────────────────────────────────
 
-    def _connection_failure(self, exc: requests.RequestException) -> _AttemptFailed:
-        """Map a failure to connect, or to keep the connection."""
+    def _connection_failure(
+        self, exc: requests.RequestException, *, started: bool = False
+    ) -> _AttemptFailed:
+        """Map a failure to connect, or to keep the connection.
+
+        Args:
+            exc: What requests raised.
+            started: Whether a part of the answer had already arrived.
+        """
         # requests reports a silent stream as ConnectionError(ReadTimeoutError(...)).
         cause = type(exc.args[0]).__name__ if exc.args else ""
         if isinstance(exc, requests.ReadTimeout) or cause == "ReadTimeoutError":
             error = self._error(
                 ProviderTimeout,
                 f"{self.host} sent nothing for {self._timeout[1]:g} seconds.",
-                "The model may still be loading, or the input is too large. "
+                "The model may still be loading or reasoning, or the input is too large. "
                 "Raise request_timeout in .devtool.toml.",
+            )
+            return _AttemptFailed(error, retryable=False)
+        if started:  # the server works, and so does TLS: only this answer is lost
+            error = self._error(
+                ProviderResponseError,
+                f"The connection to {self.host} was lost in the middle of the answer.",
+                "Try again. If it keeps happening, check the logs of the server.",
             )
             return _AttemptFailed(error, retryable=False)
         if isinstance(exc, requests.exceptions.SSLError):
@@ -491,6 +514,12 @@ class HttpTransport:
         elif status == 404 and "model" in lowered:
             kind = ModelNotFoundError
             hint = "Check the model name in .devtool.toml."
+        elif status in (400, 422):
+            kind = RequestRefusedError
+            hint = (
+                "Check the model in .devtool.toml, or leave out the content that "
+                "the server refuses."
+            )
         elif status >= 500:
             kind = ProviderResponseError
             hint = _SERVER_HINT
@@ -513,13 +542,14 @@ class HttpTransport:
         return body.decode("utf-8", errors="replace")
 
     def _quote(self, body: str) -> str:
-        """Extract what an error body says, without our credentials.
+        """Extract what an error body says, safe to print.
 
-        Some APIs echo the key back.
+        Some APIs echo the key back, and control codes could clear the user's screen.
         """
         text = _error_detail(body)
         for secret in self._secrets:
             text = text.replace(secret, _REDACTED)
+        text = "".join(c if c.isprintable() or c == "\n" else " " for c in text)
         return text[:_MAX_ERROR_DETAIL]
 
     def _error(

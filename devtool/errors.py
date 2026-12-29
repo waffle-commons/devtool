@@ -123,10 +123,32 @@ class InvalidRequestError(ProviderError):
     title = "Invalid request"
 
 
+class RequestRefusedError(InvalidRequestError):
+    """The provider works, but does not accept what this request contains."""
+
+    title = "Request refused"
+
+
 class ProviderResponseError(ProviderError):
     """The answer is unusable: malformed, cut off, or a server error after retries."""
 
     title = "Unusable provider response"
+
+
+class EmptyAnswerError(ProviderResponseError):
+    """The model stopped without writing an answer, reasoning aside."""
+
+    title = "Empty answer"
+
+
+# These depend on what was sent, so the next request may still work. After any other
+# error, every request would fail the same way.
+REQUEST_SPECIFIC_ERRORS = (
+    ContextLengthExceededError,
+    ProviderResponseError,
+    ProviderTimeout,
+    RequestRefusedError,
+)
 
 
 # ── Policy errors: devtool refused to send the request ───────────────────────

@@ -7,7 +7,7 @@ Strategy:
 - Mock all external dependencies (git, Ollama, FAISS via container DI)
 - Use CliRunner to invoke actual Typer commands (end-to-end UI tests)
 - Patch container functions (get_config, get_rag_service, get_generation_service)
-- Mock ReviewRenderer to avoid streaming/Live context complexities
+- Mock the generation service with real stream events
 - Use tmp_path fixture for temporary directories
 - Leverage fake_embedder, fake_store from conftest.py
 
@@ -23,8 +23,10 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
-from devtool.stream import ReviewState
+
+from .llm_fakes import answer, failing
 
 runner = CliRunner()
 
@@ -70,22 +72,11 @@ def _make_rag_service_mock(
     return mock_svc
 
 
-def _make_gen_service_mock() -> MagicMock:
+def _make_gen_service_mock(text: str = "The codebase does X and Y.") -> MagicMock:
     """Create a mock GenerationService."""
     mock_svc = MagicMock()
-    mock_svc.rag_ask_stream.return_value = iter(
-        ["The answer is: ", "The codebase does X and Y."]
-    )
+    mock_svc.rag_ask_stream.return_value = answer(text)
     return mock_svc
-
-
-def _make_view_mock(mocker, final_text: str) -> MagicMock:
-    """Create a mock ReviewRenderer that returns a given final state."""
-    fake_state = ReviewState(final=final_text, thinking="")
-    mock_renderer_cls = mocker.patch("devtool.commands.rag.ReviewRenderer")
-    mock_renderer_inst = mock_renderer_cls.return_value
-    mock_renderer_inst.render_live_stream.return_value = fake_state
-    return mock_renderer_cls
 
 
 class TestIndexCommand:
@@ -213,10 +204,8 @@ class TestIndexCommand:
 class TestAskCommand:
     """Tests for the `devtool ask` command."""
 
-    def test_ask_searches_and_answers(self, mocker):
+    def test_ask_searches_and_answers(self):
         """Test end-to-end: search + generate answer."""
-        _make_view_mock(mocker, "The answer is that the code does X.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock(
             search_ret=[
@@ -228,7 +217,7 @@ class TestAskCommand:
                 }
             ]
         )
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("The answer is that the code does X.")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),
@@ -240,6 +229,7 @@ class TestAskCommand:
         assert result.exit_code == 0
         assert "Searching index" in result.output
         assert "Generating answer" in result.output
+        assert "The answer is that the code does X." in result.output
         assert "Done" in result.output
         mock_rag.search.assert_called_once()
         mock_gen.rag_ask_stream.assert_called_once()
@@ -260,13 +250,11 @@ class TestAskCommand:
         assert result.exit_code == 1
         assert "No vector index found" in result.output
 
-    def test_ask_with_stale_index_warns(self, tmp_path, mocker):
+    def test_ask_with_stale_index_warns(self, tmp_path):
         """Test that a warning is emitted for stale index (>24 hours old)."""
-        _make_view_mock(mocker, "The answer is here.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("The answer is here.")
 
         # Create a fake old metadata file
         devtool_dir = tmp_path / ".devtool" / "vectorstore"
@@ -292,13 +280,11 @@ class TestAskCommand:
         assert result.exit_code == 0
         assert "stale" in result.output.lower()
 
-    def test_ask_with_recent_index_no_warning(self, tmp_path, mocker):
+    def test_ask_with_recent_index_no_warning(self, tmp_path):
         """Test that no warning is shown for recent index (<24 hours)."""
-        _make_view_mock(mocker, "The answer is here.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("The answer is here.")
 
         # Create a fake recent metadata file
         devtool_dir = tmp_path / ".devtool" / "vectorstore"
@@ -325,13 +311,11 @@ class TestAskCommand:
         # Stale warning should NOT appear
         assert "stale" not in result.output.lower()
 
-    def test_ask_respects_top_k_argument(self, mocker):
+    def test_ask_respects_top_k_argument(self):
         """Test that --top-k parameter is passed to search."""
-        _make_view_mock(mocker, "Answer.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("Answer.")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),
@@ -345,13 +329,11 @@ class TestAskCommand:
         call_kwargs = mock_rag.search.call_args[1]
         assert call_kwargs.get("top_k") == 10
 
-    def test_ask_respects_target_directory(self, mocker):
+    def test_ask_respects_target_directory(self):
         """Test that --dir parameter is used."""
-        _make_view_mock(mocker, "Answer.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("Answer.")
 
         target_dir = "/some/custom/path"
 
@@ -384,16 +366,11 @@ class TestAskCommand:
         # Generation service should NOT be called
         mock_gen.rag_ask_stream.assert_not_called()
 
-    def test_ask_empty_response_exits_1(self, mocker):
-        """Test that empty response (no final or thinking) exits with code 1."""
-        # Return empty ReviewState
-        fake_state = ReviewState(final="", thinking="")
-        mock_renderer_cls = mocker.patch("devtool.commands.rag.ReviewRenderer")
-        mock_renderer_cls.return_value.render_live_stream.return_value = fake_state
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
-
+    def test_ask_empty_response_exits_1(self):
+        """Test that an empty answer exits with code 1."""
         mock_rag = _make_rag_service_mock()
         mock_gen = _make_gen_service_mock()
+        mock_gen.rag_ask_stream.return_value = failing(EmptyAnswerError("No text."))
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),
@@ -403,12 +380,11 @@ class TestAskCommand:
             result = runner.invoke(app, ["ask", "Question?"])
 
         assert result.exit_code == 1
-        assert "Failed to generate an answer" in result.output
+        assert "Empty answer" in result.output
+        assert "Done." not in result.output
 
-    def test_ask_with_multiple_results(self, mocker):
+    def test_ask_with_multiple_results(self):
         """Test that ask formats multiple search results correctly."""
-        _make_view_mock(mocker, "The answer uses functions from both files.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock(
             search_ret=[
@@ -432,7 +408,7 @@ class TestAskCommand:
                 },
             ]
         )
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("The answer uses functions from both files.")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),
@@ -455,8 +431,6 @@ class TestAskCommandErrorHandling:
 
     def test_ask_embedding_error_handling(self):
         """Test that a failing embedding provider makes the command fail."""
-        from devtool.errors import ProviderUnavailable
-
         mock_rag = MagicMock()
         mock_rag.search.side_effect = ProviderUnavailable("Connection failed")
 
@@ -466,14 +440,12 @@ class TestAskCommandErrorHandling:
         ):
             result = runner.invoke(app, ["ask", "Question?"])
 
-        # The error should be caught and handled (may vary based on implementation)
-        # For now, verify it exits with an error
-        assert result.exit_code != 0
+        assert result.exit_code == 1
+        assert "Provider unavailable" in result.output
+        assert "Connection failed" in result.output
 
-    def test_ask_builds_context_from_results(self, mocker):
+    def test_ask_builds_context_from_results(self):
         """Test that context_block is properly constructed from search results."""
-        _make_view_mock(mocker, "Answer.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock(
             search_ret=[
@@ -485,7 +457,7 @@ class TestAskCommandErrorHandling:
                 }
             ]
         )
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("Answer.")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),
@@ -502,10 +474,8 @@ class TestAskCommandErrorHandling:
         assert "utils.py" in context
         assert "def helper" in context
 
-    def test_ask_with_threshold_filters_results(self, mocker):
+    def test_ask_with_threshold_filters_results(self):
         """Test: --threshold flag filters results by max_distance (RFC 016)."""
-        _make_view_mock(mocker, "Answer.")
-        mocker.patch("devtool.commands.rag.OllamaStreamProcessor")
 
         mock_rag = _make_rag_service_mock(
             search_ret=[
@@ -518,7 +488,7 @@ class TestAskCommandErrorHandling:
                 }
             ]
         )
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("Answer.")
 
         with (
             patch("devtool.commands.rag.get_config", return_value=_make_config()),

@@ -47,6 +47,11 @@ class ChatRequest:
     messages: tuple[Message, ...]
     options: GenerationOptions = field(default_factory=GenerationOptions)
 
+    @classmethod
+    def single_turn(cls, system: str, prompt: str) -> "ChatRequest":
+        """Ask one question, without a conversation before it."""
+        return cls(system=system, messages=(Message("user", prompt),))
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -149,12 +154,14 @@ class ILanguageModel(ABC):
 
     def generate(self, prompt: str, system: str) -> Optional[str]:
         """Return the answer without its reasoning, or None if it is empty."""
-        return self.complete(_single_turn(prompt, system)).text.strip() or None
+        return (
+            self.complete(ChatRequest.single_turn(system, prompt)).text.strip() or None
+        )
 
     def stream(self, prompt: str, system: str) -> Iterator[str]:
         """Yield the answer in chunks, with its reasoning between ``<think>`` tags."""
         thinking = False
-        for event in self.stream_events(_single_turn(prompt, system)):
+        for event in self.stream_events(ChatRequest.single_turn(system, prompt)):
             if event.kind == "text_was_thinking":
                 thinking = False
                 yield "</think>"
@@ -163,10 +170,6 @@ class ILanguageModel(ABC):
                     thinking = not thinking
                     yield "<think>" if thinking else "</think>"
                 yield event.text
-
-
-def _single_turn(prompt: str, system: str) -> ChatRequest:
-    return ChatRequest(system=system, messages=(Message("user", prompt),))
 
 
 class IEmbeddingModel(ABC):

@@ -7,10 +7,6 @@ import re
 from pathlib import Path
 from typing import Dict
 
-from rich.console import Console
-
-console = Console()
-
 
 class AnonymizationDictionary:
     """Manages consistent entity mapping for anonymization."""

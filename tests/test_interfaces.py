@@ -35,7 +35,7 @@ class TestFakeImplementationsFromFixtures:
     def test_fake_llm_implements_interface(self, fake_llm):
         assert isinstance(fake_llm, ILanguageModel)
         assert fake_llm.generate("p", "s") == "fake response"
-        assert list(fake_llm.stream("p", "s")) == ["chunk1 ", "chunk2"]
+        assert "".join(fake_llm.stream("p", "s")) == "fake response"
 
     def test_fake_embedder_implements_interface(self, fake_embedder):
         assert isinstance(fake_embedder, IEmbeddingModel)

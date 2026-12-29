@@ -1,5 +1,6 @@
 """sec-audit command — OWASP-focused security audit."""
 
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -7,16 +8,40 @@ import typer
 from rich.console import Console
 
 from ..container import get_config, get_generation_service
-from ..stream import OllamaStreamProcessor
+from ..errors import DevtoolError
 from ..utils import git_utils
 from ..utils.path_utils import collect_source_files
 from ..utils.secrets_scanner import SecretsScanner
-from ..view import ReviewRenderer
+from ._errors import handle_errors, show_error
+from ._llm_helpers import render_answer
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
 
+# The prompt asks for NO_VULNERABILITIES_FOUND. Some small models misspell it.
+_CLEAN_MARKER = re.compile(r"NO_VULN\w*_FOUND")
+# The prompt asks for one finding per line: "[High] - file:line - description - fix".
+_FINDING = re.compile(
+    r"""
+    ^ (?:[^\w\n]|\d)*                            # "- ", "1. **", "["
+    (?:severity[^\w\n]*)?
+    (?:critical|high|medium|low) \b (?!-)       # not "High-level overview"
+    (?=[^\w\n]*[]:|–—-]) [^\w\n]*              # "] - ", "**: ", " | "
+    (?!(?:0|none|n/a)\b(?![./-]\w)) \w         # not "High: 0", but 0.0.0.0 is a place
+    """,
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
 
+
+def _is_clean(report: str) -> bool:
+    """Tell whether the audit found nothing.
+
+    A finding wins over the marker, because it can quote the marker from the audited code.
+    """
+    return bool(_CLEAN_MARKER.search(report)) and not _FINDING.search(report)
+
+
+@handle_errors
 def sec_audit_cmd(
     path: Optional[Path] = typer.Argument(
         None, help="File or directory to audit (default: current directory)"
@@ -113,7 +138,13 @@ def sec_audit_cmd(
         console.print(
             "[dim cyan]Pass 1: Identifying external function calls...[/dim cyan]"
         )
-        external_calls = gen_service.identify_external_calls(code)
+        reason = "No external function calls identified."
+        try:
+            external_calls = gen_service.identify_external_calls(code)
+        except DevtoolError as error:  # the audit is still worth running without it
+            show_error(error)
+            external_calls = []
+            reason = "External function calls could not be identified."
 
         if external_calls:
             # Cap at 5 function names to avoid context explosion
@@ -148,30 +179,20 @@ def sec_audit_cmd(
                 )
         else:
             console.print(
-                "[dim cyan]No external function calls identified. Skipping RAG context injection.[/dim cyan]"
+                f"[dim cyan]{reason} Skipping RAG context injection.[/dim cyan]"
             )
 
     console.print("[bold magenta]Security Audit Results:[/bold magenta]\n")
 
-    raw_stream = gen_service.sec_audit_stream(
+    events = gen_service.sec_audit_stream(
         code,
         rag_context=rag_context,
         fix_mode=fix,
     )
-    state_generator = OllamaStreamProcessor().process(raw_stream)
-    view = ReviewRenderer(config, console)
-    final_state = view.render_live_stream(state_generator)
-
-    full_output = (final_state.final + final_state.thinking).strip()
-
-    if not full_output:
-        console.print(
-            "[red]Error: Audit returned an empty response. Check your Ollama connection.[/red]"
-        )
-        raise typer.Exit(code=1)
+    report = render_answer(events, config, console)
 
     # ── 4. Exit-code logic ───────────────────────────────────────────────────
-    if "NO_VULNERABILITIES_FOUND" in full_output:
+    if _is_clean(report):
         console.print(
             "\n[bold green]Code is secure. No vulnerabilities detected.[/bold green]"
         )
@@ -185,9 +206,9 @@ def sec_audit_cmd(
         )
 
         # ── Auto-Fix patch application (RFC 011) ─────────────────────────
-        if fix and final_state.final:
+        if fix:
             from ..fix_ui import review_and_apply_patches
 
-            review_and_apply_patches(final_state.final, console)
+            review_and_apply_patches(report, console)
 
         raise typer.Exit(code=1)

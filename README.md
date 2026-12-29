@@ -26,6 +26,9 @@
 ```
 devtool/
 ├── commands/               # Typer CLI controllers (thin layer, no business logic)
+│   ├── _errors.py          # Shows every expected failure the same way, and exits with 1
+│   ├── _llm_helpers.py     # Shows an answer while it streams
+│   ├── _docgen_helpers.py  # Diataxis docgen orchestration
 │   └── _rag_helpers.py     # Shared RAG context injection helper (DRY)
 ├── services/               # Domain logic
 │   ├── generation_service.py  # Orchestrates prompts + LLM (SRP)
@@ -33,13 +36,16 @@ devtool/
 │   ├── patch_service.py       # SEARCH/REPLACE patch parsing and application
 │   └── faiss_store.py         # IIndexStore implementation
 ├── utils/                  # Infrastructure adapters
-│   ├── ollama_client.py       # Pure HTTP transport (ILanguageModel, IEmbeddingModel)
+│   ├── providers/             # One adapter per LLM API (ILanguageModel, IEmbeddingModel)
+│   ├── http_transport.py      # Timeouts, retries and typed errors for every adapter
+│   ├── llm_client.py          # Builds the adapter that the config asks for
 │   ├── git_utils.py           # Git subprocess operations
 │   ├── language_utils.py      # Language detection and framework mapping
 │   ├── path_utils.py          # File collection and filtering
-│   └── docgen_utils.py        # Diataxis docgen orchestration
+│   └── docgen_utils.py        # Diataxis document types
 ├── prompts.py              # ALL prompt templates (single responsibility)
 ├── interfaces.py           # Abstract contracts (ILanguageModel, IEmbeddingModel, IIndexStore)
+├── errors.py               # Typed errors, each with a hint for the user
 ├── container.py            # Dependency injection wiring
 ├── config.py               # TOML configuration with per-purpose resolution
 ├── stream.py               # Token streaming engine (<think> tag parsing)
@@ -49,7 +55,7 @@ devtool/
 
 **Design principles enforced:**
 
-- **Single Responsibility** — Prompt engineering lives in `prompts.py`, HTTP transport in `ollama_client.py`, orchestration in `generation_service.py`. No module does two jobs.
+- **Single Responsibility** — Prompt engineering lives in `prompts.py`, HTTP transport in `http_transport.py`, orchestration in `generation_service.py`. No module does two jobs.
 - **Dependency Inversion** — All commands resolve services through `container.py`. Concrete implementations are injected, never imported directly.
 - **DRY** — Repeated patterns (RAG injection, stream rendering) are extracted into shared helpers.
 
@@ -241,6 +247,8 @@ devtool testgen --use-rag
 | `--framework` | Test framework to target (e.g., `pytest`, `jest`, `phpunit`) |
 | `--use-rag` | Use RAG context for better dependency mocking |
 
+In batch mode, a file that fails does not stop the others, but the exit code is then `1`. A failure that every file would have, such as a server that is down, stops the batch at once.
+
 ---
 
 ### `devtool docgen`
@@ -260,7 +268,7 @@ devtool docgen src/  # Complete Mode: generates all 4 quadrants
 | `--output-dir` | Output directory (default: `./docs`) |
 | `--context` | Additional context to guide generation |
 
-Omit `--type` to run **Complete Mode** (all four quadrants generated sequentially).
+Omit `--type` to run **Complete Mode** (all four quadrants generated sequentially). A quadrant that fails does not stop the others, but the exit code is then `1`. A failure that all of them would have, such as a server that is down, stops the run at once.
 
 ---
 
