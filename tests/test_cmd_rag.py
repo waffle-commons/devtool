@@ -35,6 +35,7 @@ from devtool.utils.index_files import (
 
 from .http_fakes import ScriptedAdapter, reply
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -440,7 +441,7 @@ class TestAskCommandErrorHandling:
             result = runner.invoke(app, ["ask", "Question?", "--threshold", "0.3"])
 
         assert result.exit_code == 0
-        output = " ".join(result.output.split())
+        output = flat(result.output)
         assert "(max distance: 0.3). Best match distance: 0.8500." in output
         assert "To accept it, raise the limit: --threshold 0.86" in output
 
@@ -461,7 +462,7 @@ class TestAskCommandErrorHandling:
             ]
             assert runner.invoke(app, ["index"]).exit_code == 0
             command = ["ask", "?", "--threshold", "0.5"]
-            advice = " ".join(runner.invoke(app, command).output.split())
+            advice = flat(runner.invoke(app, command).output)
             assert f"Best match distance: {distance}" in advice
             better = advice.partition("raise the limit: --threshold ")[2]
             assert better.startswith(limit)

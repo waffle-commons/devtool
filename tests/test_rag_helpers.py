@@ -11,6 +11,8 @@ from devtool import container
 from devtool.commands._rag_helpers import fetch_rag_context, warn_about_outdated
 from devtool.utils.index_files import StoredIndex
 
+from .terminal import flat
+
 INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
 
 
@@ -129,7 +131,7 @@ def test_what_is_left_out_is_said_once(
 ) -> None:
     service = MagicMock(outdated=set(files))
     warn_about_outdated(service, ".")
-    warning = " ".join(capsys.readouterr().err.split())
+    warning = flat(capsys.readouterr().err)
     assert shown in warning
     assert warning.endswith("run `devtool index --update`.")
     assert service.outdated == set()
@@ -143,4 +145,4 @@ def test_the_advice_to_update_is_for_this_index(
     container.apply_overrides(models=["embedding=bge"])
     warn_about_outdated(MagicMock(outdated={"a.py"}), "my app")
     command = "`devtool index 'my app' --update -m embedding=ollama/bge`"
-    assert command in " ".join(capsys.readouterr().err.split())
+    assert command in flat(capsys.readouterr().err)

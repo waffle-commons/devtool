@@ -8,6 +8,8 @@ from devtool.commands._errors import handle_errors, show_error, show_warning
 from devtool.errors import DevtoolError, ModelNotFoundError
 from devtool.main import app
 
+from .terminal import flat
+
 
 @pytest.fixture
 def printed(capsys):
@@ -15,7 +17,7 @@ def printed(capsys):
 
     def _read() -> tuple[str, str]:
         out, err = capsys.readouterr()
-        return out, " ".join(err.translate({ord(c): " " for c in "│─╭╮╰╯"}).split())
+        return out, flat(err)
 
     return _read
 

@@ -10,6 +10,7 @@ from devtool.config.model import GENERATION_PURPOSES
 from devtool.main import app
 
 from .http_fakes import ScriptedAdapter, reply
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -328,7 +329,7 @@ def test_a_broken_choice_does_not_prevent_another_one(user_file: Path) -> None:
     result = _use("fast=ollama/y")
     assert result.exit_code == 0
     assert _table(result)["coding"] == ("claude/x", "☁ cloud, refused", GLOBAL)
-    warning = " ".join(result.stderr.split())
+    warning = flat(result.stderr)
     assert warning.count("⚠") == 1
     assert "~/.devtool.toml allows only models on this machine" in warning
     assert "or `devtool use coding=ollama/<model>`." in warning

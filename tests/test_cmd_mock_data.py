@@ -9,6 +9,8 @@ from devtool.errors import ProviderUnavailable
 from devtool.interfaces import Completion
 from devtool.main import app
 
+from .terminal import flat
+
 runner = CliRunner()
 
 
@@ -172,7 +174,7 @@ class TestMockDataCommand:
         assert "INSERT INTO test VAL" in result.stdout  # it took minutes: show it
         assert "[options.default]" in result.stderr
         assert "Generated 50 rows" not in result.stdout
-        assert ("was not written" in result.stdout) is save
+        assert ("was not written" in flat(result.stdout)) is save
         assert output.read_text() == "from an earlier run"
 
     def test_mock_data_is_printed_verbatim(self, tmp_path):

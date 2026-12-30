@@ -12,6 +12,7 @@ from devtool.main import app
 from devtool.utils.index_files import StoredIndex
 
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 runner = CliRunner()
 INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
@@ -324,7 +325,7 @@ class TestFailedSummaries:
         whole, cut = Completion("a"), Completion("b", stop_reason="length")
         result, mock_gen = self._analyze(tmp_path, whole, cut)
         assert result.exit_code == 0
-        warning = " ".join(result.stderr.split())
+        warning = flat(result.stderr)
         assert "1 of 2 summaries end too early" in warning
         assert "[options.fast]" in warning
         summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]

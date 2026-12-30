@@ -23,9 +23,11 @@ from .llm_fakes import FakeLanguageModel
 def pytest_sessionstart() -> None:
     """Keep the output of the commands plain, whatever colors the shell or CI forces.
 
-    Rich reads these variables when a console is created: when a command is imported.
+    The width of the screen is the usual one, too. Rich reads these variables when a
+    console is created: when a command is imported. Typer has its own for help pages.
     """
-    for name in ("FORCE_COLOR", "TTY_COMPATIBLE"):
+    colors = ("FORCE_COLOR", "TTY_COMPATIBLE", "GITHUB_ACTIONS", "PY_COLORS")
+    for name in (*colors, "COLUMNS", "TERMINAL_WIDTH"):
         os.environ.pop(name, None)
 
 

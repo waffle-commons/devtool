@@ -16,6 +16,7 @@ from devtool.main import WITHOUT_MODELS, app
 from devtool.utils.index_files import list_indexes
 
 from .http_fakes import ScriptedAdapter, reply
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -271,7 +272,7 @@ base_url = "http://10.0.0.5:11434"
     places = {"CODE": str(client / "app.py"), "FOLDER": str(client)}
     result = _run(*(places.get(argument, argument) for argument in command))
     assert result.exit_code == 1
-    assert "allows only models on this machine" in " ".join(result.stderr.split())
+    assert "allows only models on this machine" in flat(result.stderr)
     assert server.sent == []
 
 
@@ -419,7 +420,7 @@ def test_hints_about_an_index_work_when_they_are_followed(
     (project / "my code/a.py").write_text("x = 1")
 
     def _hint(*command: str) -> str:
-        shown = " ".join(_run(*command, *options).output.split())
+        shown = flat(_run(*command, *options).output)
         [hint] = re.findall("(devtool index .*?)[`.]", shown)
         return hint
 
