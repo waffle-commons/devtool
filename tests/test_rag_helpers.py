@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from rich.console import Console
 
-from devtool.commands._rag_helpers import fetch_rag_context
+from devtool import container
+from devtool.commands._rag_helpers import fetch_rag_context, warn_about_outdated
 from devtool.utils.index_files import StoredIndex
 
 INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
@@ -112,3 +114,33 @@ class TestFetchRagContext:
         # Verify search was called with target_dir
         call_kwargs = mock_rag_svc.search.call_args[1]
         assert call_kwargs["target_dir"] == "/custom/path"
+
+
+@pytest.mark.parametrize(
+    ("files", "shown"),
+    [
+        ({"b.py", "a.py"}, "send it: a.py, b.py. To"),
+        ({"c.py", "b.py", "a.py"}, "send it: a.py, b.py, c.py. To"),
+        ({*"edcba"}, "send it: a, b, c and 2 more. To"),
+    ],
+)
+def test_what_is_left_out_is_said_once(
+    capsys: pytest.CaptureFixture[str], files: set[str], shown: str
+) -> None:
+    service = MagicMock(outdated=set(files))
+    warn_about_outdated(service, ".")
+    warning = " ".join(capsys.readouterr().err.split())
+    assert shown in warning
+    assert warning.endswith("run `devtool index --update`.")
+    assert service.outdated == set()
+    warn_about_outdated(service, ".")
+    assert capsys.readouterr().err == ""
+
+
+def test_the_advice_to_update_is_for_this_index(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    container.apply_overrides(models=["embedding=bge"])
+    warn_about_outdated(MagicMock(outdated={"a.py"}), "my app")
+    command = "`devtool index 'my app' --update -m embedding=ollama/bge`"
+    assert command in " ".join(capsys.readouterr().err.split())

@@ -56,6 +56,7 @@ Node = Value | Table | Named
 
 
 _VARIABLE = re.compile(r"ENV:[A-Za-z_][A-Za-z0-9_]*")
+_HOST = re.compile(r"[\w.-]+|[\da-f:.]+(%[\w.-]+)?", re.ASCII | re.IGNORECASE)
 # In seconds: 24 days. The system counts the milliseconds, with 31 bits.
 _LONGEST_WAIT = 2**31 // 1000
 
@@ -92,7 +93,8 @@ def is_address(value: Any) -> bool:
     """Tell whether *value* is an HTTP address, or a reference to one.
 
     In a host, only plain letters are accepted: others can look just like them, and lead
-    to another place. A host with such letters has a form that starts with ``xn--``.
+    to another place. A host with such letters has a form that starts with ``xn--``. With
+    a backslash, not all programs find the same host in an address.
     """
     if not is_text(value):
         return False
@@ -103,8 +105,8 @@ def is_address(value: Any) -> bool:
         parts.port  # noqa: B018  # raises ValueError if it is not a port
     except ValueError:
         return False
-    host = parts.hostname or ""
-    return parts.scheme in ("http", "https") and bool(host) and host.isascii()
+    is_clear = bool(_HOST.fullmatch(parts.hostname or "")) and "\\" not in value
+    return parts.scheme in ("http", "https") and is_clear
 
 
 def _is_key(value: Any) -> bool:

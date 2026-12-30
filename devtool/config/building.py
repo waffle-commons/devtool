@@ -41,19 +41,21 @@ class Merged:
         file: ConfigFile,
         data: Mapping[str, Any],
         *,
-        whole_providers: bool = False,
+        whole: bool = False,
     ) -> None:
         """Add the settings of a file. They win over those already there.
 
         Args:
             file: Where they come from.
             data: The settings, in the current format.
-            whole_providers: Replace the providers of the same name instead of completing
-                them, so that the keys in *data* only go to the addresses it means.
+            whole: Replace the providers and profiles of the same name instead of
+                completing them, so that they mean what *data* alone means. The keys in
+                *data* then only go to its own addresses.
         """
-        if whole_providers:
-            for name in data.get("providers", {}):
-                self.forget(("providers", name))
+        if whole:
+            for section in ("providers", "profiles"):
+                for name in data.get(section, {}):
+                    self.forget((section, name))
         self._merge(self.data, data, file, ())
 
     def locate(self, path: KeyPath) -> str:
@@ -71,15 +73,12 @@ class Merged:
         file: ConfigFile,
         path: KeyPath,
     ) -> None:
-        is_provider = len(path) == 2 and path[0] == "providers"
-        if is_provider and any(
-            extra.get(setting) not in (None, base.get(setting))
-            for setting in ("base_url", "preset", "type")
-        ):
-            # The key and the locality belong to the address they were declared with. They
-            # must not apply to another one because a second file changes the address.
-            self.forget((*path, "api_key"))
-            self.forget((*path, "locality"))
+        if len(path) == 2 and path[0] == "providers":
+            if _is_moved(path[1], base, {**base, **extra}):
+                # The key and the locality belong to the address they were declared with.
+                # They must not apply to another one because a second file changes it.
+                self.forget((*path, "api_key"))
+                self.forget((*path, "locality"))
         for key, value in extra.items():
             here = (*path, key)
             if isinstance(value, dict) and not _is_inline_ref(here, value):
@@ -98,6 +97,15 @@ class Merged:
         table.pop(path[-1], None)
         for known in [k for k in self.origins if k[: len(path)] == path]:
             del self.origins[known]
+
+
+def _is_moved(name: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """Tell whether a provider is not the same server anymore, or may not be."""
+    try:
+        old, new = build_provider(name, before), build_provider(name, after)
+    except Misfit:
+        return True
+    return not old.is_same_server(new)
 
 
 def build(merged: Merged) -> Config:

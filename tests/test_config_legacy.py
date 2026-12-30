@@ -35,6 +35,7 @@ def _routes(config: Config) -> dict[str, str]:
         ("[models]\nfast = {endpoint = 'http://h', model = 'x'}", True),
         ("[models]\nfast = {model = 'x'}", True),
         ("[models]\nfast = 'mistral'", True),
+        ("[models]\nfast = {provider = 'ollama', model = 'ENV:M'}", True),
         ("[models]\nfast = ''", True),
         # These mean the same in both formats, or make sense only in the new one.
         ("[models]\nfast = 'x'", False),
@@ -285,6 +286,92 @@ embedding = "e"
     assert {provider.base_url for provider, _, _ in found.values()} == {
         "http://localhost:11434"
     }
+
+
+def test_a_model_in_a_variable_of_a_file_that_only_has_models(
+    user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("M", "real")
+    user_file.write_text("[models]\nfast = { provider = 'ollama', model = 'ENV:M' }")
+    config = load_config()
+    assert _routes(config)["fast"] == "ollama http://localhost:11434 real"
+    assert config.warnings == (f"~/.devtool.toml {OLD}",)
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai"])
+@pytest.mark.parametrize("table", ["inference.default", "models.fast"])
+@pytest.mark.parametrize("address", ["gpu:80", "http://[::1", "http://h:x", " ", "/v1"])
+def test_a_variable_that_does_not_hold_an_address(
+    user_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    table: str,
+    address: str,
+) -> None:
+    monkeypatch.setenv("GPU_URL", address)
+    user_file.write_text(
+        f"[models]\ndefault = 'x'\n[{table}]\nprovider = '{provider}'\n"
+        "endpoint = 'ENV:GPU_URL'\n"
+        + ("model = 'x'\n" if table == "models.fast" else "")
+    )
+    with pytest.raises(ConfigError, match="GPU_URL does not hold an address") as caught:
+        load_config()
+    assert f"line 5, {table}.endpoint" in caught.value.message
+
+
+@pytest.mark.parametrize(
+    ("text", "allowed"),
+    [
+        ("fast = 'kimi:cloud'", True),
+        ("fast = { model = 'gpt-oss:120b-cloud' }", True),
+        ("embedding = 'vectors:cloud'", False),  # never allowed, so no reason to
+        ("fast = 'kimi:7b'", False),
+    ],
+)
+def test_the_cloud_of_ollama_still_works(
+    user_file: Path, text: str, allowed: bool
+) -> None:
+    """Whoever wrote that name chose it, and there was no other question."""
+    user_file.write_text(f"[ollama]\n[models]\n{text}")
+    assert load_config().privacy.allow_cloud is allowed
+
+
+def test_the_names_of_servers_tell_them_apart(user_file: Path) -> None:
+    servers = {
+        "http://10.0.0.5:11434": "ollama-10-0-0-5",
+        "http://10.0.0.5:8080": "ollama-10-0-0-5-8080",
+        "http://10.0.0.5": "ollama-10-0-0-5-2",
+        "ENV:OLLAMA": "ollama-ollama",  # not the one of this machine
+    }
+    for number, (url, name) in enumerate(servers.items()):
+        purposes = ("default", "fast", "coding", "review")
+        routes = "".join(
+            f"{purpose} = {{ endpoint = '{other}', model = 'x' }}\n"
+            for purpose, other in zip(purposes, servers)
+        )
+        user_file.write_text(f"[models]\n{routes}")
+        config = load_config()
+        provider, _, _ = config_route(purposes[number], config)
+        assert (provider.name, provider.base_url) == (name, url)
+
+
+@pytest.mark.parametrize("host", ["ollama", "openai", "vllm", "groq", "box"])
+def test_a_host_with_the_name_of_a_preset(user_file: Path, host: str) -> None:
+    """In Docker, servers often have such names. It is not that vendor, or that server."""
+    user_file.write_text(f"""
+[inference.default]
+provider = "openai"
+endpoint = "http://{host}/v1"
+[models]
+fast = "a"
+""")
+    config = load_config()
+    [name] = config.providers
+    assert name == (host if host == "box" else f"openai-{host}")
+    routes = _routes(config)
+    assert routes["fast"] == f"openai_compat http://{host}/v1 a"
+    assert routes["review"] == f"openai_compat http://{host}/v1 gemma4"
+    assert routes["embedding"] == "ollama http://localhost:11434 nomic-embed-text"
 
 
 def test_a_server_that_people_run_themselves_is_not_the_cloud(user_file: Path) -> None:
@@ -546,6 +633,66 @@ def test_an_old_project_file_still_chooses_all_models(
         "embedding": "ollama http://localhost:11434 mine",
     }
     assert config.warnings == (f".devtool.toml {OLD}",)
+
+
+def test_an_old_project_file_without_a_model_for_embeddings(
+    project: Path, user_file: Path
+) -> None:
+    """A chat server seldom has one, so they do not move there."""
+    text = """
+[inference.default]
+provider = "openai"
+endpoint = "http://localhost:8000"
+[models]
+default = "chat"
+"""
+    user_file.write_text(text)
+    alone = _routes(load_config())
+    (project / ".devtool.toml").write_text(text)
+    assert _routes(load_config()) == alone
+    assert alone["embedding"] == "ollama http://localhost:11434 nomic-embed-text"
+
+
+@pytest.mark.parametrize(
+    ("general", "special", "kept", "is_reported"),
+    [
+        ("", "24h", "10m", True),
+        ("[ollama]\nkeep_alive = '5m'", "24h", "5m", True),
+        ("[inference.default]\nkeep_alive = '5m'", "24h", "5m", True),
+        ("[ollama]\nkeep_alive = '5m'", "5m", "5m", False),
+    ],
+)
+def test_a_duration_for_embeddings_in_a_project(
+    project: Path, general: str, special: str, kept: str, is_reported: bool
+) -> None:
+    """It must not keep a large model in memory for a day."""
+    (project / ".devtool.toml").write_text(
+        f"{general}\n[inference.embedding]\nkeep_alive = '{special}'\n"
+        "[models]\ndefault = 'big'\n"
+    )
+    config = load_config()
+    provider, model, _ = config_route("review", config)
+    assert (provider.name, provider.keep_alive, model) == ("ollama", kept, "big")
+    reports = [w for w in config.warnings if "inference.embedding.keep_alive" in w]
+    assert bool(reports) is is_reported
+    if reports:
+        assert "all models have the same: set it under [ollama]" in reports[0]
+
+
+def test_an_old_project_file_with_another_server_on_my_host(
+    project: Path, user_file: Path
+) -> None:
+    """Its model is not asked of mine."""
+    mine = "[models]\nreview = { endpoint = 'http://127.0.0.1:1234', model = 'mine' }"
+    user_file.write_text(mine)
+    before = _routes(load_config())
+    (project / ".devtool.toml").write_text(
+        mine.replace("1234", "1235").replace("mine", "theirs")
+    )
+    config = load_config()
+    assert _routes(config) == before
+    [refusal] = [w for w in config.warnings if "not trusted" in w]
+    assert "(the project defines ollama-127-0-0-1-1235 itself)" in refusal
 
 
 def test_the_usual_address_in_a_project_means_my_ollama(

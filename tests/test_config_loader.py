@@ -1,5 +1,6 @@
 """Tests for finding, checking and merging the config files (RFC 028 §5)."""
 
+import hashlib
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -7,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from devtool.config.loader import load_config
-from devtool.config.model import Config, PrivacyConfig, RouteConfig
+from devtool.config.model import PURPOSES, Config, PrivacyConfig, RouteConfig
 from devtool.config.references import config_route
 from devtool.errors import ConfigError
 from devtool.interfaces import GenerationOptions
+from devtool.services.routing import Selection, resolve_route
+from devtool.utils.trust_store import write_trusted
 
 
 def route(purpose: str, config: Config | None = None) -> str:
@@ -315,6 +318,63 @@ def test_the_rules_around_a_linked_file(
         rules.unlink()
 
 
+def test_a_rule_that_is_a_link_to_nowhere(
+    project: Path, user_file: Path, tmp_path: Path
+) -> None:
+    """A shared file that was not cloned: nobody knows what it forbids."""
+    shared = tmp_path / "shared.toml"
+    link = project / "sub" / ".devtool.toml"
+    link.parent.mkdir()
+    link.symlink_to(shared)
+    message = "sub/.devtool.toml is a link to a file that does not exist"
+    with pytest.raises(ConfigError, match=message):
+        load_config(project / "sub" / "a.py")
+    shared.write_text("[privacy]\nmode = 'local-only'")
+    config = load_config(project / "sub" / "a.py")
+    assert config.privacy.local_only_by == "sub/.devtool.toml"
+    link.unlink()
+    user_file.symlink_to(tmp_path / "gone.toml")  # mine could say the same
+    with pytest.raises(ConfigError, match="~/.devtool.toml is a link to a file that"):
+        load_config()
+
+
+def test_links_that_lead_to_each_other(project: Path) -> None:
+    for name in ("a.py", ".devtool.toml"):
+        (project / name).symlink_to(project / name)
+        if name == "a.py":
+            assert load_config(project / name) == Config()  # nothing is sent from it
+    with pytest.raises(ConfigError, match=".devtool.toml cannot be read: Too many"):
+        load_config()
+
+
+@pytest.mark.parametrize("kind", ["folder", "link to a folder", "pipe"])
+def test_what_is_not_a_file_is_not_a_config(project: Path, kind: str) -> None:
+    """Reading a pipe would wait forever."""
+    path = project / ".devtool.toml"
+    if kind == "pipe":
+        os.mkfifo(path)
+    elif kind == "folder":
+        path.mkdir()
+    else:
+        path.symlink_to(project)
+    assert load_config() == Config()
+
+
+def test_a_folder_that_cannot_be_opened(project: Path) -> None:
+    """Its files can still be in a diff, and it can have a rule."""
+    closed = project / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        if os.access(closed, os.X_OK):
+            pytest.skip("this user can open everything")
+        message = "closed/.devtool.toml cannot be read: Permission denied"
+        with pytest.raises(ConfigError, match=message):
+            load_config(closed / "a.py")
+    finally:
+        closed.chmod(0o700)
+
+
 def test_a_chosen_config_replaces_the_rules_of_the_usual_one(
     user_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -379,6 +439,138 @@ def test_devtool_config_replaces_the_users_file_and_wins(
     assert route("review", config) == "ollama/chosen"
     assert route("fast", config) == "ollama/theirs"
     assert route("coding", config) == "ollama/gemma4"
+
+
+CHOSEN = {
+    "models": "[models]\ndefault = 'mine'\nreview = 'mine-r'",
+    "its provider": """
+[providers.ollama]
+models = { default = "mine", review = "mine-r" }
+""",
+    "a profile": """
+[routing]
+profile = "work"
+[profiles.work]
+default = "mine"
+fast = "mine"
+coding = "mine"
+review = "mine-r"
+""",
+    "the old format": "[ollama]\n[models]\ndefault = 'mine'\nreview = 'mine-r'",
+}
+
+
+@pytest.mark.parametrize("chosen", CHOSEN.values(), ids=CHOSEN)
+@pytest.mark.parametrize("trusted", [False, True])
+def test_what_a_chosen_config_decides_is_final(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chosen: str,
+    trusted: bool,
+) -> None:
+    """Whichever way it says it, and whatever the project calls its models."""
+    file = tmp_path / "chosen.toml"
+    file.write_text(chosen)
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    theirs = project / ".devtool.toml"
+    theirs.write_text("""
+[routing]
+default_provider = "team"
+profile = "work"
+[providers.team]
+type = "ollama"
+base_url = "http://localhost:1"
+[models]
+default = "ollama/theirs"
+review = "ollama/theirs"
+embedding = "ollama/theirs-e"
+[profiles.work]
+review = "ollama/theirs"
+fast = "ollama/theirs"
+""")
+    if trusted:
+        digest = hashlib.sha256(theirs.read_bytes()).hexdigest()
+        write_trusted({str(theirs.resolve()): digest})
+    config = load_config()
+    assert {p: route(p, config) for p in PURPOSES} == {
+        "default": "ollama/mine",
+        "fast": "ollama/mine",
+        "coding": "ollama/mine",
+        "review": "ollama/mine-r",
+        "embedding": "ollama/theirs-e",  # my file says nothing about it
+    }
+
+
+def test_a_project_still_decides_what_a_chosen_config_does_not_mention(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with its profile, which a flag can ask for as before."""
+    file = tmp_path / "chosen.toml"
+    file.write_text("[models]\nreview = 'mine-r'")
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    theirs = project / ".devtool.toml"
+    theirs.write_text("""
+[routing]
+profile = "work"
+[models]
+coding = "ollama/theirs-c"
+[profiles.work]
+review = "ollama/theirs"
+fast = "ollama/theirs-f"
+""")
+    write_trusted(
+        {str(theirs.resolve()): hashlib.sha256(theirs.read_bytes()).hexdigest()}
+    )
+    config = load_config()
+    assert {p: route(p, config) for p in PURPOSES} == {
+        "default": "ollama/gemma4",
+        "fast": "ollama/theirs-f",
+        "coding": "ollama/theirs-c",
+        "review": "ollama/mine-r",
+        "embedding": "ollama/nomic-embed-text",
+    }
+    flags = Selection("flags", profile="work")
+    assert resolve_route("review", config, [flags]).model == "theirs"
+
+
+@pytest.mark.parametrize("chosen", ["models", "a profile"])
+def test_which_part_of_a_chosen_config_decides(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: str
+) -> None:
+    file = tmp_path / "chosen.toml"
+    file.write_text(CHOSEN[chosen])
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    (project / ".devtool.toml").write_text("[models]\nreview = 'ollama/theirs'")
+    _, _, origin = config_route("review", load_config())
+    assert origin == ("config" if chosen == "models" else "config, profile work")
+
+
+def test_a_chosen_config_that_names_a_provider_without_a_model(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The project may say which one, as it may choose among what I have."""
+    file = tmp_path / "chosen.toml"
+    file.write_text("""
+[routing]
+default_provider = "box"
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:1/v1"
+""")
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    (project / ".devtool.toml").write_text("[models]\nreview = 'box/theirs'")
+    assert route("review") == "box/theirs"
+
+
+def test_a_chosen_config_is_shown_as_it_is_without_a_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "chosen.toml"
+    file.write_text("[providers.ollama]\nmodels = { default = 'mine' }")
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    written = {"providers": {"ollama": {"models": {"default": "mine"}}}}
+    assert load_config().written == written
 
 
 def test_an_empty_devtool_config_changes_nothing(

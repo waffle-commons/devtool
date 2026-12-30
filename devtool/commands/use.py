@@ -125,12 +125,12 @@ def _confirm_cloud(routes: list[Route], before: Selection, config: Config) -> No
     new = [
         route
         for route in routes
-        if route.provider.locality == "cloud" and not _is_chosen(route, before, config)
+        if route.locality == "cloud" and not _is_chosen(route, before, config)
     ]
     if not new:
         return
     purposes = ", ".join(route.purpose for route in new)
-    hosts = " and ".join(dict.fromkeys(route.provider.host for route in new))
+    hosts = " and ".join(dict.fromkeys(route.host for route in new))
     show_warning(f"Your code would leave this machine, for {hosts} ({purposes}).")
     if refusal:
         show_warning(f"Until you allow it, devtool refuses to send it. {refusal}")
@@ -171,7 +171,7 @@ def _show_routes(config: Config) -> dict[str, str]:
             table.add_row(purpose, "none")
             continue
         origins[purpose] = route.origin
-        where = _PLACES[route.provider.locality]
+        where = _PLACES[route.locality]
         try:
             check_route(route, config)
         except DevtoolError as error:  # the first one of a provider explains the others

@@ -118,6 +118,23 @@ profile = "mixed"
     assert state_file.parent.stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.parametrize("repo", [None, REPO])
+def test_what_could_not_be_read_again_is_not_written(
+    state_file: Path, repo: Path | None
+) -> None:
+    """Otherwise every command would stop, in every folder."""
+    write_selection(Selection("global", model="a"))
+    before = state_file.read_text()
+    for choice in (
+        Selection("global", model=RouteConfig("gpu", " m")),
+        Selection("global", {"fast": RouteConfig("gpu", "m\n")}),
+        Selection("global", profile=" "),
+    ):
+        with pytest.raises(ConfigError, match="This choice cannot be saved: "):
+            write_selection(choice, repo)
+    assert state_file.read_text() == before
+
+
 def test_clearing_one_keeps_the_others(state_file: Path) -> None:
     write_selection(Selection("global", model="a"))
     write_selection(Selection("repo", model="b"), REPO)

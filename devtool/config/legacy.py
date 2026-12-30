@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from ..utils.toml_writer import Inline
 from .model import BUILTIN_PROVIDER, GENERATION_PURPOSES, PURPOSES
-from .providers import PRESETS, ProviderConfig, api_root, expand
+from .providers import PRESETS, ProviderConfig, api_root, expand, is_cloud_model
 from .schema import (
     ADDRESS,
     DURATION,
@@ -25,6 +25,7 @@ from .schema import (
     Table,
     Value,
     find_problems,
+    is_address,
     is_duration,
     one_of,
 )
@@ -32,6 +33,7 @@ from .schema import (
 _OLD_ONLY = {"inference", "ollama"}
 _BOTH = {"models", "privacy", "schema_version"}
 _BUILTIN = PRESETS[BUILTIN_PROVIDER]
+_USUAL_PORT = urlsplit(_BUILTIN.base_url).port
 _VERSION_SEGMENT = re.compile(r"/v\d+\w*(/openai)?$")
 
 
@@ -53,7 +55,9 @@ def is_legacy(data: Mapping[str, Any]) -> bool:
 
 def _is_old_route(value: Any) -> bool:
     if isinstance(value, dict):
-        return set(value) != {"provider", "model"}
+        if set(value) != {"provider", "model"}:
+            return True
+        return str(value["model"]).startswith("ENV:")  # models have no variables now
     # A model of Ollama then, and a provider now. An empty text meant the default model.
     return value in ("mistral", "")
 
@@ -123,14 +127,17 @@ _TOKEN_SETTINGS = {
 }
 
 
-def find_legacy_problems(data: Mapping[str, Any]) -> list[Problem]:
+def find_legacy_problems(
+    data: Mapping[str, Any], *, of_project: bool = False
+) -> list[Problem]:
     """Check a file in the old format, which may only have a ``[privacy]`` table more."""
     newer = sorted(set(SCHEMA.keys) & set(data) - _BOTH)
     if newer:
         older = " and ".join(f"[{name}]" for name in sorted(_OLD_ONLY & set(data)))
         message = (
             f"{older or 'This file'} is in the old format, and [{newer[0]}] in the new "
-            "one. Set this part aside, run `devtool config migrate`, then put it back."
+            "one. Set this part aside, run `devtool config migrate`, then add its "
+            "settings to the new file."
         )
         return [Problem((newer[0],), message)]
 
@@ -164,6 +171,10 @@ def find_legacy_problems(data: Mapping[str, Any]) -> list[Problem]:
     problems = list(find_problems(checked, schema))
     if all(problem.unknown for problem in problems):
         problems += _find_mismatches(data)
+        if of_project and _Routes(data, of_project).has_two_durations:
+            path = ("inference", "embedding", "keep_alive")
+            message = "In a project, all models have the same: set it under [ollama]."
+            problems.append(Problem(path, message, unknown=True))
     return problems
 
 
@@ -188,8 +199,14 @@ def _find_mismatches(data: Mapping[str, Any]) -> list[Problem]:
         if expand(model).startswith("ENV:"):
             message = f"The variable {model.removeprefix('ENV:')} is not set."
             problems.append(Problem((*path, "model"), message))
-        if _kind(table) == "ollama":
-            if expand(table.get("endpoint", "")).rstrip("/").endswith("/v1"):
+        url = table.get("endpoint", "")
+        if url and not is_address(expand(url)):
+            message = (
+                f"The variable {url.removeprefix('ENV:')} does not hold an address."
+            )
+            problems.append(Problem((*path, "endpoint"), message))
+        elif _kind(table) == "ollama":
+            if expand(url).rstrip("/").endswith("/v1"):
                 message = (
                     "The address of an Ollama server does not end in /v1. Leave that "
                     'out, or set provider = "openai".'
@@ -290,6 +307,7 @@ class _Routes:
         self.providers: dict[str, dict[str, Any]] = {}
         self.models: dict[str, Inline] = {}
         self.reaches_cloud = False
+        self.has_two_durations = False  # for the Ollama server of each reader
         self._of_project = of_project
         self._names: dict[tuple[Any, ...], str] = {}
 
@@ -330,9 +348,6 @@ class _Routes:
         # What is not listed used the built-in model, and not one of those that are.
         if self.main != BUILTIN_PROVIDER:
             targets.setdefault("default", (self.main, _BUILTIN.models["default"]))
-            if self._of_project:
-                model = _BUILTIN.models["embedding"]
-                targets.setdefault("embedding", (self.main, model))
         # The file of a project used to replace the user's file. Now both are merged, and
         # the user's own choices must not take the place of the project's default.
         if self._of_project and "default" in targets:
@@ -341,6 +356,8 @@ class _Routes:
         return {p: targets[p] for p in PURPOSES if p in targets}
 
     def _route(self, purpose: str, name: str, model: str) -> None:
+        if purpose != "embedding" and is_cloud_model(model):
+            self.reaches_cloud = True
         if self._of_project or name != self.main:
             self.models[purpose] = Inline(provider=name, model=model)
         if self._of_project:
@@ -376,8 +393,10 @@ class _Routes:
 
     def _define(self, kind: str, url: str, key: str, keep_alive: Any) -> str:
         if self._of_project and (kind, url) == ("ollama", _BUILTIN.base_url):
-            if keep_alive is not None:
-                self.providers.setdefault(BUILTIN_PROVIDER, {"keep_alive": keep_alive})
+            for_all = self._keep_alive(self._default)
+            if for_all is not None:
+                self.providers[BUILTIN_PROVIDER] = {"keep_alive": for_all}
+            self.has_two_durations = self.has_two_durations or keep_alive != for_all
             return BUILTIN_PROVIDER
 
         definition: dict[str, Any] = {
@@ -407,17 +426,24 @@ class _Routes:
         return name
 
     def _name(self, kind: str, url: str) -> str:
-        """Name a provider after its host."""
+        """Name a provider after its host, but never like a preset that it is not."""
         parts = urlsplit(url)
-        if url.startswith("ENV:"):
+        vendors = [
+            preset.name
+            for preset in PRESETS.values()
+            if kind == "openai" and preset.host == parts.hostname != "localhost"
+        ]
+        if vendors:
+            name = vendors[-1]
+        elif url.startswith("ENV:"):
             name = _slug(url.removeprefix("ENV:"))
         else:
-            port = f"-{parts.port}" if parts.port else ""
-            host = parts.hostname or "server"
-            name = _slug(f"{kind}-{host}" if kind == "ollama" else f"{host}{port}")
-            for preset in PRESETS.values():
-                if kind == "openai" and preset.host == parts.hostname != "localhost":
-                    name = preset.name
+            is_usual = kind == "ollama" and parts.port == _USUAL_PORT
+            port = f"-{parts.port}" if parts.port and not is_usual else ""
+            name = _slug(f"{parts.hostname or 'server'}{port}")
+            name = f"ollama-{name}" if kind == "ollama" else name
+        if name in PRESETS and name not in vendors:
+            name = f"{kind}-{name}"
         taken, number = name, 2
         while taken in self.providers:
             taken, number = f"{name}-{number}", number + 1

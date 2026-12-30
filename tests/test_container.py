@@ -158,6 +158,37 @@ def test_code_goes_to_the_cloud_only_with_consent(user_file: Path) -> None:
             use("review")
 
 
+@pytest.mark.parametrize(
+    ("used", "expected"),
+    [
+        ([], True),  # nobody knows yet who will read it
+        (["fast"], False),
+        (["review"], True),
+        (["coding"], True),
+        (["fast", "review"], True),
+    ],
+)
+def test_whether_the_text_of_an_index_leaves_this_machine(
+    user_file: Path, used: list[str], expected: bool
+) -> None:
+    """Where its vectors are computed does not matter: that only gets the question."""
+    user_file.write_text("""
+[privacy]
+allow_cloud = true
+[providers.gpu]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+[models]
+review = "gpu/big"
+coding = "ollama/kimi:cloud"
+embedding = "gpu/vectors"
+""")
+    service = container.get_rag_service()
+    for purpose in used:
+        container.get_route(purpose)
+    assert service._is_sent() is expected
+
+
 # ── The command line ─────────────────────────────────────────────────────────
 
 

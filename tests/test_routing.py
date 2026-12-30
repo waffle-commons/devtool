@@ -342,6 +342,41 @@ def test_the_model_for_embeddings_is_kept(name: str, embedding: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("name", "embedding"),
+    [
+        ("x", "gpu/vectors"),
+        ("opus", "gpu/vectors"),
+        ("mixed", "gpu/vectors"),
+        ("other", "ollama/bge"),
+    ],
+)
+def test_so_is_the_one_that_a_profile_chose(name: str, embedding: str) -> None:
+    config = replace(
+        CONFIG, profiles={**CONFIG.profiles, "other": {"embedding": "bge"}}
+    )
+    before = Selection("global", profile="vectors")
+    chosen = amend(before, Selection("global", model=name), config)
+    assert resolve_route("embedding", config, [chosen]).label == embedding
+    chosen = amend(before, Selection("global", {"embedding": "y"}, name), config)
+    assert resolve_route("embedding", config, [chosen]).label == "ollama/y"
+    gone = Selection("global", profile="gone")  # nobody knows what it had
+    assert not amend(gone, Selection("global", model="x"), config).models
+
+
+def test_an_alias_for_embeddings_stays_an_alias() -> None:
+    config = replace(
+        CONFIG,
+        aliases={**CONFIG.aliases, "vec": "gpu/a"},
+        profiles={"p": {"embedding": "vec"}},
+    )
+    asked = Selection("global", model="x")
+    chosen = amend(Selection("global", profile="p"), asked, config)
+    assert chosen.models == {"embedding": "vec"}
+    later = replace(config, aliases={})  # it is not a model of that name now
+    assert amend(chosen, asked, later).models == {"embedding": "vec"}
+
+
+@pytest.mark.parametrize(
     ("asked", "lost"),
     [
         (Selection("global", model="gpu"), "The provider 'gpu' is not defined."),
@@ -447,6 +482,47 @@ def test_a_gateway_may_forward_so_it_counts_as_cloud() -> None:
         "privaite/x may be in the cloud, because privaite is a gateway."
     )
     assert "If privaite only uses models on your own machines, set" in caught.value.hint
+
+
+@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "gpu"])
+def test_a_model_that_ollama_runs_in_its_cloud(provider: str) -> None:
+    """The server is here, but it passes the work on."""
+    name = f"{provider}/kimi:cloud"
+    config = replace(CONFIG, default_provider="gpu", privacy=PrivacyConfig())
+    route = resolve_route("fast", config, [Selection("flags", model=name)])
+    assert (route.locality, route.host) == ("cloud", "ollama.com")
+    with pytest.raises(CloudConsentRequired) as caught:
+        check_route(route, config)
+    assert caught.value.message == (
+        f"{name} is in the cloud: your code would go to ollama.com."
+    )
+    assert caught.value.hint == (
+        "To allow it, set allow_cloud = true under [privacy] in your own config."
+    )
+    check_route(route, replace(config, privacy=PrivacyConfig(allow_cloud=True)))
+    strict = PrivacyConfig("local-only", True, "client.toml")
+    with pytest.raises(PolicyError, match="client.toml allows only models on this"):
+        check_route(route, replace(config, privacy=strict))
+    allowed = replace(config, privacy=PrivacyConfig(allow_cloud=True))
+    route = resolve_route(
+        "embedding", allowed, [Selection("flags", {"embedding": name})]
+    )
+    with pytest.raises(PolicyError, match="computes embeddings only on this machine"):
+        check_route(route, allowed)
+
+
+def test_a_place_that_only_the_config_knows_is_explained() -> None:
+    tunnel = ProviderConfig(
+        "tunnel", "openai_compat", "http://localhost:1/v1", declared_locality="cloud"
+    )
+    config = Config(providers={"tunnel": tunnel})
+    route = resolve_route("fast", config, [Selection("flags", model="tunnel/x")])
+    with pytest.raises(CloudConsentRequired) as caught:
+        check_route(route, config)
+    assert caught.value.message == (
+        "tunnel/x is in the cloud: your code would go to localhost, which counts as "
+        "cloud in your config."
+    )
 
 
 @pytest.mark.parametrize(

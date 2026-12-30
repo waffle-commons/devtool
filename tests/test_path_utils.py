@@ -9,12 +9,14 @@ the path contained the segment ``var``.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from devtool.utils.path_utils import (
     _IGNORE_DIRS,
     is_ignored_path,
     join_source_files,
     list_source_files,
+    real_path,
 )
 
 # ── is_ignored_path ──────────────────────────────────────────────────────────
@@ -97,3 +99,24 @@ class TestSourceFiles:
         output = join_source_files([tmp_path / "gone.py", tmp_path / "a.py"])
 
         assert output == f"### File: {tmp_path / 'a.py'}\nx = 1"
+
+
+# ── real_path ────────────────────────────────────────────────────────────────
+
+
+def test_links_are_followed(tmp_path: Path) -> None:
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "folder")
+    for name in ("a.py", "new/b.py"):  # they do not have to exist
+        assert real_path(tmp_path / "link" / name) == tmp_path / "folder" / name
+
+
+def test_links_that_lead_to_each_other(tmp_path: Path) -> None:
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    assert real_path(tmp_path / "a").parent == tmp_path
+
+
+def test_an_older_python_refuses_such_links(tmp_path: Path, mocker: Any) -> None:
+    mocker.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop"))
+    assert real_path(tmp_path / "a") == tmp_path / "a"

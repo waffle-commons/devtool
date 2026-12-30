@@ -42,10 +42,10 @@ def show_routes(console: Console, *purposes: str, scanned: bool = False) -> None
         show_warning(f"{flag} changes nothing here: this command uses {listed}.")
     for route in routes:
         line = Text(f"{route.purpose} → {route.label}", style="cyan")
-        line.append(PLACES[route.provider.locality])
+        line.append(PLACES[route.locality])
         line.append(f" ({route.origin})", style="dim")
         console.print(line)
-    if any(route.provider.locality == "cloud" for route in routes) and not scanned:
+    if any(route.locality == "cloud" for route in routes) and not scanned:
         show_warning(
             "What this command sends leaves your machine, and this version does not look "
             "for secrets in it first."

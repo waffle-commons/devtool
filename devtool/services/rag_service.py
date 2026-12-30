@@ -125,6 +125,12 @@ class RAGService:
         store: Keeps and compares them.
         protect: Called with the files whose content or name is about to be used. It
             raises an error if their privacy rules forbid that.
+        is_sent: Tells whether what a search finds goes to another machine. Then only
+            what the files still say counts: the rules around a file are for its content
+            as it is now, and those of another branch are not known.
+
+    Attributes:
+        outdated: The files of which something was left out for that reason.
     """
 
     def __init__(
@@ -132,11 +138,14 @@ class RAGService:
         embedder: IEmbeddingModel,
         store: IIndexStore,
         protect: Callable[[Iterable[Path]], None] = lambda files: None,
+        is_sent: Callable[[], bool] = lambda: False,
     ):
         self._embedder = embedder
         self._store = store
         self._protect = protect
+        self._is_sent = is_sent
         self._loaded: dict[Path, tuple[Any, list[dict]]] = {}
+        self.outdated: set[str] = set()
 
     # -- Queries -----------------------------------------------------------
 
@@ -168,12 +177,26 @@ class RAGService:
 
     def indexed_files(self, target_dir: str = ".") -> list[str]:
         """Return the files that are in the index, in alphabetical order."""
+        root = Path(target_dir).resolve()
         _, metadata = self._open(target_dir)
-        self._protect_entries(Path(target_dir).resolve(), metadata)
-        return sorted({entry["file"] for entry in metadata})
+        files = {entry["file"] for entry in metadata}
+        if self._is_sent():
+            gone = {file for file in files if not (root / file).exists()}
+            self.outdated |= gone
+            files -= gone
+        self._protect({root / file for file in files})
+        return sorted(files)
 
     def _protect_entries(self, root: Path, entries: Iterable[dict]) -> None:
         self._protect({root / entry["file"] for entry in entries})
+
+    @staticmethod
+    def _is_current(root: Path, entry: dict) -> bool:
+        """Tell whether a file still contains the chunk that was made from it."""
+        try:
+            return entry["text"] in (root / entry["file"]).read_text(errors="replace")
+        except OSError:
+            return False
 
     @property
     def _label(self) -> str:
@@ -230,6 +253,10 @@ class RAGService:
         chunks at the end, so the last one tells whether another model did that.
         """
         ends = sorted({0, len(metadata) - 1})
+        if self._embedder.info.locality != "local" and not all(
+            self._is_current(root, metadata[number]) for number in ends
+        ):
+            return False
         self._protect_entries(root, [metadata[number] for number in ends])
         for number, before in zip(ends, self._store.reconstruct(vectors, ends)):
             again = self._embedder.embed(metadata[number]["text"])
@@ -466,6 +493,9 @@ class RAGService:
     ) -> list[dict[str, str]]:
         """Search for relevant code chunks by semantic similarity (RFC 016).
 
+        If the results go to another machine, chunks that their files do not contain
+        anymore are left out. See :attr:`outdated`.
+
         Args:
             query: Natural language query or code snippet.
             target_dir: Root directory containing the index (default ".").
@@ -477,24 +507,45 @@ class RAGService:
             List of result dicts with 'file', 'text', 'score', and other metadata.
             Empty list if no chunks meet the threshold.
         """
-        index, metadata = self._open(target_dir)
-        query_vec = self._embedder.embed(query)
-        self._check_dimension(query_vec, index, target_dir)
-        raw_results = self._store.search(index, query_vec, top_k)
-
-        # Filter by max_distance (RFC 016: confidence threshold)
-        filtered_results = [
-            (dist, idx) for dist, idx in raw_results if dist <= max_distance
+        results: list[dict[str, str]] = [
+            {**entry, "score": f"{distance:.4f}"}
+            for distance, entry in self._rank(query, target_dir, top_k, max_distance)
         ]
-
-        results: list[dict[str, str]] = []
-        for dist, idx in filtered_results:
-            entry = dict(metadata[idx])
-            entry["score"] = f"{dist:.4f}"
-            results.append(entry)
-
         self._protect_entries(Path(target_dir).resolve(), results)
         return results
+
+    def closest_distance(self, query: str, target_dir: str = ".") -> float | None:
+        """Return the distance of the closest chunk, or None if there is none to use."""
+        closest = self._rank(query, target_dir, 1)
+        return closest[0][0] if closest else None
+
+    def _rank(
+        self,
+        query: str,
+        target_dir: str,
+        count: int,
+        max_distance: float = math.inf,
+    ) -> list[tuple[float, dict]]:
+        """Return the closest chunks that may be used, each with its distance."""
+        root = Path(target_dir).resolve()
+        index, metadata = self._open(target_dir)
+        vector = self._embedder.embed(query)
+        self._check_dimension(vector, index, target_dir)
+        is_sent = self._is_sent()
+        # Look at all of them if some may be left out, so that there are still enough.
+        looked_at = len(metadata) if is_sent else count
+        found: list[tuple[float, dict]] = []
+        for distance, number in self._store.search(index, vector, looked_at):
+            if len(found) >= count:
+                break
+            if distance > max_distance:
+                continue
+            entry = metadata[number]
+            if is_sent and not self._is_current(root, entry):
+                self.outdated.add(entry["file"])
+                continue
+            found.append((distance, entry))
+        return found
 
     def search_with_confidence(
         self,
@@ -529,20 +580,17 @@ class RAGService:
         Raises:
             FileNotFoundError: If index doesn't exist.
         """
-        index, metadata = self._open(target_dir)
-        query_vec = self._embedder.embed(query)
-        self._check_dimension(query_vec, index, target_dir)
-        raw_results = self._store.search(index, query_vec, top_k)
+        ranked = self._rank(query, target_dir, top_k)
 
         # Convert distance to confidence (1 - distance, so 1.0 is perfect, 0.0 is terrible)
         results: list[dict[str, str]] = []
         min_score = float("inf")
         max_score = 0.0
 
-        for dist, idx in raw_results:
+        for dist, chunk in ranked:
             confidence = 1.0 - dist  # Convert distance to similarity
             if confidence >= confidence_threshold:
-                entry = dict(metadata[idx])
+                entry = dict(chunk)
                 entry["score"] = f"{confidence:.4f}"
                 entry["distance"] = f"{dist:.4f}"
                 results.append(entry)
@@ -553,7 +601,7 @@ class RAGService:
 
         # Build confidence report
         confidence_report = {
-            "total_evaluated": len(raw_results),
+            "total_evaluated": len(ranked),
             "passed_threshold": len(results),
             "threshold": confidence_threshold,
             "min_score": f"{min_score:.4f}" if min_score != float("inf") else "N/A",

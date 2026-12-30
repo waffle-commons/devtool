@@ -24,6 +24,10 @@ from devtool.utils.git_utils import (  # noqa: E402
     truncate_diff,
 )
 
+# The settings of the user may not change what a diff contains.
+DIFF = ["git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff"]
+
+
 # ── has_staged_changes() ──────────────────────────────────────────────────────
 
 
@@ -80,7 +84,7 @@ class TestGetStagedDiff:
 
         assert result == "diff --git a/foo.py\n+print('hello')"
         mock_run.assert_called_once_with(
-            ["git", "diff", "--staged", "--"],
+            [*DIFF, "--staged", "--"],
             capture_output=True,
             text=True,
             check=True,
@@ -264,7 +268,7 @@ class TestGetBranchDiff:
         assert target == "HEAD"
         assert diff == "diff content"
         mock_run.assert_called_once_with(
-            ["git", "diff", "HEAD", "--"], capture_output=True, text=True, check=True
+            [*DIFF, "HEAD", "--"], capture_output=True, text=True, check=True
         )
 
     def test_uses_head_when_on_master_branch(self, mocker) -> None:
@@ -369,7 +373,7 @@ class TestGetBranchDiff:
         assert target == "HEAD"
         assert diff == "diff content"
         mock_run.assert_called_once_with(
-            ["git", "diff", "HEAD", "--"], capture_output=True, text=True, check=True
+            [*DIFF, "HEAD", "--"], capture_output=True, text=True, check=True
         )
 
     def test_returns_none_diff_on_subprocess_error_during_diff(self, mocker) -> None:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import ConfigError
-from ..utils.path_utils import find_repo_root, short_path
+from ..utils.path_utils import find_repo_root, real_path, short_path
 from .legacy import drop_empty, find_legacy_problems, is_legacy, upgrade
 from .schema import (
     SCHEMA,
@@ -77,7 +77,7 @@ def read_user_file() -> ConfigFile | None:
         ConfigError: If it is not valid, or if DEVTOOL_CONFIG names a missing file.
     """
     path = user_config_path()
-    if path.is_file():
+    if path.is_file() or (path.is_symlink() and not is_config_chosen()):
         return _read(path, of_project=False)
     if is_config_chosen():
         raise ConfigError(
@@ -107,23 +107,45 @@ def find_rules(places: Iterable[Path]) -> list[Path]:
     """
     folders: set[Path] = set()
     for place in places:
-        folders.add(place if place.is_dir() else place.parent)
-        if place.is_symlink():
-            folders.add(place.resolve().parent)
+        try:
+            is_folder, is_link = place.is_dir(), place.is_symlink()
+        except OSError:  # the folder around it cannot be opened, and will say so below
+            is_folder = is_link = False
+        folders.add(place if is_folder else place.parent)
+        if is_link:
+            folders.add(real_path(place).parent)
     around = {
         above
         for folder in folders
-        for path in (folder.absolute(), folder.resolve())
+        for path in (folder.absolute(), real_path(folder))
         for above in (path, *path.parents)
     }
     return _config_files(sorted(around, key=lambda path: (len(path.parts), path)))
 
 
 def _config_files(folders: Iterable[Path]) -> list[Path]:
-    """List the config files in *folders*, except those of the user."""
-    own = {user_config_path().resolve(), (Path.home() / CONFIG_NAME).resolve()}
-    candidates = (folder / CONFIG_NAME for folder in folders)
-    return [path for path in candidates if path.is_file() and path.resolve() not in own]
+    """List the config files in *folders*, except those of the user.
+
+    A link that leads nowhere is one of them. Reading it fails, which must stop devtool:
+    nobody knows the rules that it should contain.
+
+    Raises:
+        ConfigError: If a folder does not tell what it contains.
+    """
+    own = {real_path(user_config_path()), real_path(Path.home() / CONFIG_NAME)}
+    found = []
+    for path in (folder / CONFIG_NAME for folder in folders):
+        try:
+            path.lstat()
+            is_config = path.is_file() or not path.exists()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            label = short_path(path)
+            raise ConfigError(f"{label} cannot be read: {error.strerror}.") from error
+        if is_config and real_path(path) not in own:
+            found.append(path)
+    return found
 
 
 def read_project_file(path: Path) -> ConfigFile:
@@ -141,6 +163,11 @@ def _read(path: Path, *, of_project: bool) -> ConfigFile:
         raw = path.read_bytes()
         text = raw.decode("utf-8-sig")  # some editors of Windows add a mark in front
         data = tomllib.loads(text)
+    except FileNotFoundError as error:
+        raise ConfigError(
+            f"{label} is a link to a file that does not exist.",
+            hint="Correct the link, or remove it. devtool does not guess what it says.",
+        ) from error
     except OSError as error:
         raise ConfigError(f"{label} cannot be read: {error.strerror}.") from error
     except UnicodeDecodeError as error:
@@ -154,7 +181,9 @@ def _read(path: Path, *, of_project: bool) -> ConfigFile:
     legacy = is_legacy(data)
     if legacy:
         data = drop_empty(data)
-    problems = find_legacy_problems(data) if legacy else find_problems(data, SCHEMA)
+        problems = find_legacy_problems(data, of_project=of_project)
+    else:
+        problems = list(find_problems(data, SCHEMA))
     unknown: list[Problem] = []
     wrong: list[Problem] = []
     for problem in problems:

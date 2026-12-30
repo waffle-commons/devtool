@@ -72,7 +72,8 @@ def write_selection(selection: Selection, repo: Path | None = None) -> None:
     An empty one clears it. Clearing the global one also repairs a damaged file.
 
     Raises:
-        ConfigError: If the file cannot be read or written.
+        ConfigError: If the file cannot be read or written, or if the choice makes no
+            sense. The file is then unchanged.
     """
     try:
         state = _read()
@@ -92,6 +93,9 @@ def write_selection(selection: Selection, repo: Path | None = None) -> None:
         state["repos"] = {path: chosen for path, chosen in repos.items() if chosen}
     else:
         state["global"] = stored
+    for problem in find_problems(state, _SCHEMA):  # it could not be read again
+        reason = f"{format_path(problem.path)}: {problem.message}"
+        raise ConfigError(f"This choice cannot be saved: {reason}")
     text = dumps({name: table for name, table in state.items() if table})
     try:
         write_private(_state_file(), _HEADER + text)

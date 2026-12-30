@@ -6,8 +6,9 @@ phase P6 will check it against the real ones.
 """
 
 import os
-from dataclasses import dataclass, field
-from typing import Mapping
+import re
+from dataclasses import dataclass, field, replace
+from typing import Iterable, Mapping, get_args
 from urllib.parse import urlsplit
 
 from ..errors import ConfigError
@@ -27,6 +28,7 @@ PROVIDER_TYPES = (
 
 # As a model name: whatever the server serves. Most local servers run a single model.
 SERVED_MODEL = "default"
+OLLAMA_CLOUD = "ollama.com"
 
 
 @dataclass(frozen=True)
@@ -55,11 +57,43 @@ class ProviderConfig:
         return urlsplit(self.base_url).hostname or ""
 
     @property
+    def address(self) -> tuple[str, str, int | None, str]:
+        """The endpoint in a form that can be compared: many spellings mean the same."""
+        parts = urlsplit(self.base_url)
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+        return parts.scheme, self.host.rstrip("."), port, parts.path.rstrip("/")
+
+    def is_same_server(self, other: "ProviderConfig") -> bool:
+        """Tell whether *other* has the same API at the same address."""
+        return (self.type, self.address) == (other.type, other.address)
+
+    def is_same_place(self, other: "ProviderConfig") -> bool:
+        """Tell whether *other* sends code to the same port of the same machine."""
+        places = []
+        for server in (self, other):
+            _, host, port, _ = server.address
+            is_here = classify_host(host) == "local"
+            places.append(("localhost" if is_here else host, port))
+        return bool(self.host) and places[0] == places[1]
+
+    def as_far_as(self, others: Iterable["ProviderConfig"]) -> "ProviderConfig":
+        """Return this server, no nearer than *others* that are at the same place."""
+        there = [other for other in others if other.is_same_place(self)]
+        place = max([self, *there], key=lambda server: distance(server.locality))
+        if place.locality == self.locality:
+            return self
+        return replace(self, declared_locality=place.locality)
+
+    @property
     def locality(self) -> Locality:
         """Where the code goes. A gateway counts as cloud, because it may forward it."""
         if self.declared_locality:
             return self.declared_locality
         return "cloud" if self.gateway else classify_host(self.host)
+
+    def forwards(self, model: str) -> bool:
+        """Tell whether this server is nearby, and passes the work for *model* on."""
+        return self.locality != "cloud" and is_cloud_model(model)
 
     @property
     def may_be_nearer(self) -> bool:
@@ -103,6 +137,19 @@ class ProviderConfig:
         if not pick and purpose != "embedding":
             pick = self.models.get("default", "")
         return pick
+
+
+def distance(place: Locality) -> int:
+    """Rank the places where code can go: a higher number is farther away."""
+    return get_args(Locality).index(place)
+
+
+def is_cloud_model(model: str) -> bool:
+    """Tell whether an Ollama server sends the work for *model* to Ollama's own cloud.
+
+    The tag of these models is ``cloud`` or ends in ``-cloud``: ``gpt-oss:120b-cloud``.
+    """
+    return bool(re.search(r":([^/]*-)?cloud$", model.lower()))
 
 
 def expand(value: str) -> str:

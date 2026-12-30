@@ -19,7 +19,7 @@ from devtool.errors import (
     DevtoolError,
     IndexMismatchError,
 )
-from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+from devtool.interfaces import IEmbeddingModel, IIndexStore, Locality, ModelInfo
 from devtool.services import rag_service
 from devtool.services.faiss_store import FaissIndexStore
 from devtool.services.linear_store import LinearIndexStore
@@ -125,10 +125,14 @@ class Embedder(IEmbeddingModel):
     """Gives every text its own vector, which is another one for each model."""
 
     def __init__(
-        self, model: str = "nomic", size: int = 8, provider: str = "ollama"
+        self,
+        model: str = "nomic",
+        size: int = 8,
+        provider: str = "ollama",
+        locality: Locality = "local",
     ) -> None:
         kind = "ollama" if provider == "ollama" else "openai_compat"
-        self.info = ModelInfo(provider, kind, model, "local", "local")
+        self.info = ModelInfo(provider, kind, model, locality, "local")
         self.size = size
         self.texts: list[str] = []
 
@@ -243,6 +247,93 @@ def test_progress_is_reported(store, root):
     svc = RAGService(Embedder(), store)
     svc.build_index(str(root), progress_callback=lambda *call: calls.append(call))
     assert calls == [(1, 2, "a.py"), (2, 2, "b.py")]
+
+
+# ── What goes to another machine ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def sent(store, root) -> RAGService:
+    """The index of a project, for a model on another machine."""
+    svc = RAGService(Embedder(), store, is_sent=lambda: True)
+    svc.build_index(str(root))
+    return svc
+
+
+def _files(svc: RAGService, root: Path, **options: Any) -> list[str]:
+    found = svc.search("def a(): return 1", target_dir=str(root), **options)
+    return [chunk["file"] for chunk in found]
+
+
+def test_only_what_the_files_still_say_is_sent(sent, root):
+    """The rules around a file are for what it says now, and not for what it said."""
+    assert _files(sent, root) == ["a.py", "b.py"]
+    _write(root / "a.py", "# new\n\ndef a(): return 1\n", mtime=2000)
+    assert _files(sent, root) == ["a.py", "b.py"]  # it still says that
+    assert sent.outdated == set()
+
+    _write(root / "a.py", "def a(): return 3", mtime=1000)
+    assert _files(sent, root) == ["b.py"]
+    assert sent.outdated == {"a.py"}
+    assert _files(sent, root, top_k=1) == ["b.py"]  # there are as many as before
+    (root / "a.py").unlink()
+    assert _files(sent, root) == ["b.py"]
+    (root / "b.py").unlink()
+    assert _files(sent, root) == []
+    assert sent.outdated == {"a.py", "b.py"}
+
+
+def test_nothing_changes_for_a_model_on_this_machine(store, root):
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root))
+    (root / "a.py").unlink()
+    assert _files(svc, root) == ["a.py", "b.py"]
+    assert svc.indexed_files(str(root)) == ["a.py", "b.py"]
+    assert svc.outdated == set()
+
+
+def test_what_is_too_far_away_is_not_reported(sent, root):
+    (root / "b.py").unlink()
+    assert _files(sent, root, max_distance=1e-4) == ["a.py"]
+    assert sent.outdated == set()
+
+
+def test_the_names_of_files_that_are_gone_are_not_sent(sent, root):
+    (root / "a.py").unlink()
+    _write(root / "b.py", "changed = 1")
+    assert sent.indexed_files(str(root)) == ["b.py"]
+    assert sent.outdated == {"a.py"}
+
+
+def test_the_closest_distance(sent, root):
+    """It is for advice: no rule prevents showing a number."""
+    protected = Mock(side_effect=AssertionError("nothing is sent"))
+    sent._protect = protected
+    folder = str(root)
+    assert sent.closest_distance("def a(): return 1", folder) == pytest.approx(
+        0, abs=1e-4
+    )
+    (root / "a.py").unlink()
+    assert sent.closest_distance("def a(): return 1", folder) > 0.01
+    (root / "b.py").unlink()
+    assert sent.closest_distance("def a(): return 1", folder) is None
+
+
+@pytest.mark.parametrize("locality", ["local", "lan"])
+def test_an_old_index_is_not_checked_with_old_text(store, root, locality):
+    """Finding out who built it would send that text to the server again."""
+    _make_old(store, root, Embedder())
+    _write(root / "b.py", "def b(): return 3")
+    embedder = Embedder(locality=locality)
+    svc = RAGService(embedder, store)
+    if locality == "local":
+        assert svc.search("query", target_dir=str(root))
+        return
+    with pytest.raises(IndexMismatchError, match="did not build this index"):
+        svc.search("query", target_dir=str(root))
+    assert embedder.texts == []
+    _write(root / "b.py", "def b(): return 2")
+    assert svc.search("query", target_dir=str(root))
 
 
 # ── Updating ─────────────────────────────────────────────────────────────────

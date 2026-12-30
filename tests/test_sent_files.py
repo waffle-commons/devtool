@@ -7,12 +7,17 @@ when git decides which files are sent.
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner, Result
 
 from devtool.main import app
-from devtool.utils.git_utils import get_branch_files, get_staged_files
+from devtool.utils.git_utils import (
+    get_branch_files,
+    get_staged_diff,
+    get_staged_files,
+)
 
 from .http_fakes import ScriptedAdapter, reply
 
@@ -145,6 +150,82 @@ def test_the_files_that_a_question_finds(mono: Path, server: ScriptedAdapter) ->
     assert REFUSAL not in result.stderr
 
 
+VECTOR = {"embedding": [1.0, 0.0]}
+
+
+@pytest.fixture
+def indexed(mono: Path, server: ScriptedAdapter) -> Path:
+    """The same repository with an index, where the client only has a branch."""
+    (mono / ".gitignore").write_text(".devtool/\n")
+    _git("checkout", "-b", "client-work")
+    _git("add", ".")
+    _git("commit", "-m", "ignore")
+    server.script = [reply(body=VECTOR) for _ in range(3)]
+    assert _run("index").exit_code == 0
+    _git("checkout", "-b", "without")
+    _git("rm", "-r", "client")
+    _git("commit", "-m", "without the client")
+    _git("checkout", "client-work")
+    server.sent.clear()
+    return mono
+
+
+# What each command asks for before its last question, which has the text of the index.
+ASK = {
+    "ask": (("ask", "What is secret?"), [VECTOR]),
+    "sec-audit": (("sec-audit", "mine.py", "--use-rag"), [ANSWER, VECTOR]),
+    "testgen": (("testgen", "mine.py", "--use-rag"), [VECTOR]),
+    "repo-analysis": (("repo-analysis", ".", "--use-rag"), [VECTOR] * 5),
+}
+
+
+@pytest.mark.parametrize("how", ["another branch", "another name", "another content"])
+@pytest.mark.parametrize(("command", "first"), ASK.values(), ids=ASK)
+def test_text_that_is_not_in_the_files_anymore(
+    indexed: Path,
+    server: ScriptedAdapter,
+    command: tuple[str, ...],
+    first: list[dict[str, Any]],
+    how: str,
+) -> None:
+    """The rule of a folder is gone with it, but the index still has its text."""
+    server.script = [reply(body=body) for body in first]
+    assert REFUSAL in _run(*command).stderr
+    if how == "another branch":
+        _git("checkout", "without")
+    elif how == "another name":
+        _git("mv", "client", "customer")
+    else:
+        (indexed / "client" / ".devtool.toml").unlink()
+        (indexed / "client" / "app.py").write_text("public = 1\n")
+    server.sent.clear()
+    server.script = [reply(body=body) for body in [*first, ANSWER]]
+    result = _run(*command)
+    sent = [body for url, body in _payloads(server) if "claude.example.com" in url]
+    assert len(sent) == first.count(ANSWER) + 1
+    assert not [body for body in sent if "secret = 1" in body or "mode = " in body]
+    assert "text that is not in the files anymore" in result.stderr
+    assert "client/app.py" in result.stderr
+    assert "`devtool index --update`" in result.stderr
+
+
+def _payloads(server: ScriptedAdapter) -> list[tuple[str, str]]:
+    return [
+        (str(request.url), (request.body or b"").decode()) for request, _ in server.sent
+    ]
+
+
+def test_the_advice_about_a_distance_sends_nothing(
+    indexed: Path, server: ScriptedAdapter
+) -> None:
+    """The closest chunk is protected, but only its distance is shown."""
+    server.script = [reply(body={"embedding": [0.0, 1.0]}) for _ in range(2)]
+    result = _run("ask", "What is secret?", "--threshold", "0.1")
+    assert "To accept it, raise the limit" in result.stdout
+    assert REFUSAL not in result.stderr
+    assert all("localhost" in url for url, _ in _payloads(server))
+
+
 def test_only_the_changed_files_of_an_index_are_sent_again(
     mono: Path, server: ScriptedAdapter, user_file: Path
 ) -> None:
@@ -207,6 +288,70 @@ def test_every_file_of_a_diff(mono: Path, monkeypatch: pytest.MonkeyPatch) -> No
     _git("commit", "-m", "both")
     assert get_staged_files() == []
     assert sorted(get_branch_files("main")) == expected
+
+
+@pytest.mark.parametrize("renames", ["true", "copies", "false"])
+@pytest.mark.parametrize("command", ["commit", "review"])
+def test_a_file_that_leaves_a_protected_folder(
+    mono: Path, server: ScriptedAdapter, renames: str, command: str
+) -> None:
+    """Its diff still has lines that were only ever in that folder."""
+    _git("config", "diff.renames", renames)
+    lines = "".join(f"line_{number} = {number}\n" for number in range(20))
+    source = mono / "client" / "app.py"
+    source.write_text(f"secret = 1\n{lines}")
+    _git("add", ".")
+    _git("commit", "-m", "more")
+    _git("branch", "-f", "main")
+    if renames == "copies":
+        source.write_text(source.read_text() + "z = 2\n")
+    else:
+        source.unlink()
+    (mono / "public.py").write_text(lines)
+    _git("add", ".")
+    if command == "review":
+        _git("commit", "-m", "leave")
+    result = _run(command)
+    assert result.exit_code == 1
+    assert REFUSAL in result.stderr
+    assert server.sent == []
+
+
+def test_the_settings_of_git_do_not_hide_a_file(
+    mono: Path, server: ScriptedAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paths from the current folder would be looked for in the root."""
+    _change(mono / "client" / "app.py", staged=True, committed=False)
+    plain = get_staged_diff()
+    _git("config", "diff.relative", "true")
+    monkeypatch.chdir(mono / "client")
+    assert get_staged_files() == [mono / "client" / "app.py"]
+    assert get_staged_diff() == plain
+    result = _run("sec-audit", "--staged")
+    assert "app.py" not in result.stdout
+    assert ".devtool.toml allows only models on this machine" in result.stderr
+    assert server.sent == []
+
+
+def test_the_content_of_a_submodule_is_not_in_a_diff(mono: Path) -> None:
+    """Nobody would look for the rules that it contains."""
+    library = mono.parent / "library"
+    library.mkdir()
+    _git("-C", str(library), "init", "-b", "main")
+    (library / "a.py").write_text("x = 1\n")
+    _git("-C", str(library), "add", ".")
+    _git("-C", str(library), "commit", "-m", "one")
+    _git("-c", "protocol.file.allow=always", "submodule", "add", str(library), "sub")
+    _git("commit", "-m", "submodule")
+    (mono / "sub" / "a.py").write_text("private = 1\n")
+    _git("-C", "sub", "commit", "-a", "-m", "two")
+    _git("add", ".")
+    for setting in ("short", "log", "diff"):
+        _git("config", "diff.submodule", setting)
+        diff = get_staged_diff() or ""
+        assert "+Subproject commit" in diff
+        assert "private" not in diff
+    assert get_staged_files() == [mono / "sub"]
 
 
 def test_without_the_list_of_files_nothing_is_sent(

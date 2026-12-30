@@ -7,7 +7,7 @@ sending code to the cloud, and never allow it.
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, get_args
+from typing import Any
 
 from ..errors import ConfigError
 from ..interfaces import Locality
@@ -16,13 +16,14 @@ from .files import ConfigFile
 from .model import (
     BUILTIN_PROVIDER,
     GENERATION_PURPOSES,
+    PURPOSES,
     Config,
     ModelRef,
     PrivacyConfig,
     RouteConfig,
     to_ref,
 )
-from .providers import PRESETS, ProviderConfig
+from .providers import PRESETS, ProviderConfig, distance
 from .references import config_route, find_names, resolve_reference
 from .schema import Problem, format_path
 from .secrets import is_key_reference
@@ -30,7 +31,11 @@ from .secrets import is_key_reference
 # What an untrusted project may set freely: nothing here decides where code goes.
 _HARMLESS = ("general", "rag", "options")
 _HARMLESS_FOR_PROVIDERS = (*OPTION_NAMES, "keep_alive", "request_timeout")
-_PLACES = {"local": "on this machine", "lan": "on your network"}
+_PLACES = {
+    "local": "on this machine",
+    "lan": "on your network",
+    "cloud": "in the cloud",
+}
 
 
 def is_trusted(file: ConfigFile, trusted: Mapping[str, str]) -> bool:
@@ -60,10 +65,12 @@ def use_own_names(data: Mapping[str, Any], user: Config) -> dict[str, Any]:
             theirs = build_provider(name, declared)
         except Misfit:
             continue
-        own = _find_own_name(theirs, declared.get("api_key", ""), user)
-        if not _has_address(declared) or name in elsewhere or own in ("", name):
+        own = _find_own_names(theirs, declared.get("api_key", ""), user)
+        if not _has_address(declared) or name in elsewhere or name in own:
             continue
-        if _has_address(providers.get(own, {})):  # there, this name means another one
+        # The project may use one of these names for another server.
+        own = [known for known in own if not _has_address(providers.get(known, {}))]
+        if not own:
             continue
         renamed = {}
         for purpose, value in models.items():
@@ -72,13 +79,16 @@ def use_own_names(data: Mapping[str, Any], user: Config) -> dict[str, Any]:
                 provider, _, model = ref.partition("/")
                 ref = RouteConfig(provider, model or theirs.model_for(purpose))
             if ref.provider == name:
-                renamed[purpose] = {"provider": own, "model": ref.model}
+                current = _find_current(purpose, user)
+                mine = current.name if current and current.name in own else own[0]
+                renamed[purpose] = {"provider": mine, "model": ref.model}
         if not all(route["model"] for route in renamed.values()):
             continue  # it relies on a model that the project does not name
         models |= renamed
         limits = _keep_harmless(providers.pop(name))
-        if limits:
-            providers[own] = {**providers.get(own, {}), **limits}
+        used = [route["provider"] for route in renamed.values()] or own[:1]
+        for mine in dict.fromkeys(used if limits else ()):
+            providers[mine] = {**providers.get(mine, {}), **limits}
     renamed_data = {**data, "providers": providers, "models": models}
     return {k: v for k, v in renamed_data.items() if v or k in data}
 
@@ -100,24 +110,17 @@ def _has_address(declared: Mapping[str, Any]) -> bool:
     return "base_url" in declared or "preset" in declared
 
 
-def _find_own_name(server: ProviderConfig, key: str, user: Config) -> str:
-    """Return how the user calls *server*, or an empty string.
+def _find_own_names(server: ProviderConfig, key: str, user: Config) -> list[str]:
+    """List the names that *server* has for the user.
 
     The *key* that the project names for it must be the same too, if there is one.
     """
     mine = {BUILTIN_PROVIDER: PRESETS[BUILTIN_PROVIDER], **user.providers}
-    names = [
+    return [
         name
         for name, known in mine.items()
-        if _is_same_server(server, known) and key in ("", known.api_key)
+        if server.is_same_server(known) and key in ("", known.api_key)
     ]
-    return server.name if server.name in names else "".join(names[:1])
-
-
-def _is_same_server(one: ProviderConfig, other: ProviderConfig) -> bool:
-    return one.type == other.type and (
-        one.base_url.rstrip("/") == other.base_url.rstrip("/")
-    )
 
 
 def _keep_harmless(declared: Mapping[str, Any]) -> dict[str, Any]:
@@ -139,11 +142,16 @@ def restrict(
     """
     allowed: dict[str, Any] = {}
     refused: dict[str, str] = {}
-    theirs = {
-        name
-        for section in ("providers", "aliases", "profiles")
-        for name in data.get(section, {})
+    changes = {
+        name: _find_changes(name, declared, user)
+        for name, declared in data.get("providers", {}).items()
     }
+    # What these names mean for the project is ignored, so they cannot be used either.
+    foreign = {name for name, found in changes.items() if [] in found}
+    foreign |= {*data.get("profiles", {})} - user.names
+    for name, value in data.get("aliases", {}).items():
+        if to_ref(value) != user.aliases.get(name):
+            foreign.add(name)
     for section, content in data.items():
         if section in _HARMLESS:
             allowed[section] = content
@@ -152,7 +160,8 @@ def restrict(
             for purpose, value in content.items():
                 try:
                     ref = to_ref(value)
-                    _check_names(ref, theirs, user)
+                    for name in find_names(ref) & foreign:
+                        raise ConfigError(f"the project defines {name} itself")
                     routes[purpose] = _check_route(ref, purpose, user)
                 except ConfigError as error:
                     refused[f"models.{purpose}"] = error.message.rstrip(".")
@@ -162,21 +171,53 @@ def restrict(
                 del routes["default"]
         elif section == "providers":
             for name, declared in content.items():
-                changes = _find_changes(name, declared, user)
-                refused |= {format_path((section, name, *path)): "" for path in changes}
+                refused |= {
+                    format_path((section, name, *path)): "" for path in changes[name]
+                }
                 limits = _keep_harmless(declared)
                 is_own = name in {BUILTIN_PROVIDER, *user.providers}
-                if limits and is_own and [] not in changes:
+                if limits and is_own and name not in foreign:
                     allowed.setdefault(section, {})[name] = limits
         elif section not in ("privacy", "schema_version"):
-            refused[section] = ""
+            if not _is_in_effect(section, content, user):
+                refused[section] = ""
     return allowed, refused
 
 
-def _check_names(ref: ModelRef, theirs: set[str], user: Config) -> None:
-    """Refuse a name that only the project defines: without it, it means a model."""
-    for name in (find_names(ref) & theirs) - user.names:
-        raise ConfigError(f"the project defines {name} itself")
+def _is_in_effect(section: str, content: Mapping[str, Any], user: Config) -> bool:
+    """Tell whether the user's own config says the same as this section.
+
+    Many projects have a copy of the example. Advice to trust a file that changes nothing
+    would teach people to trust files without reading them.
+    """
+    known: Mapping[str, Any] = user.written.get(section, {})
+    if section == "routing":
+        known = {"default_provider": user.default_provider, "profile": user.profile}
+    return all(known.get(name) == value for name, value in content.items())
+
+
+def find_choices(user: Config) -> dict[str, tuple[ModelRef, str]]:
+    """Return the routes that the user's own file decides, and which part of it does.
+
+    They name both the provider and the model, so that a project cannot change what the
+    names in that file mean. The default provider alone does not decide about
+    embeddings: they only move when their model is named.
+    """
+    choices: dict[str, tuple[ModelRef, str]] = {}
+    for purpose in PURPOSES:
+        picks = ("providers", user.default_provider, "models")
+        paths = {("profiles", user.profile, purpose), ("models", purpose)}
+        paths.add((*picks, purpose))
+        if purpose != "embedding":
+            paths |= {("routing", "default_provider"), ("models", "default")}
+            paths.add((*picks, "default"))
+        if paths & {*user.origins}:
+            try:
+                provider, model, origin = config_route(purpose, user)
+            except ConfigError:  # it says who does this, but not with which model
+                continue
+            choices[purpose] = RouteConfig(provider.name, model), origin
+    return choices
 
 
 def _check_route(ref: ModelRef, purpose: str, user: Config) -> dict[str, str]:
@@ -190,14 +231,21 @@ def _check_route(ref: ModelRef, purpose: str, user: Config) -> dict[str, str]:
         ConfigError: If it may not, with the reason.
     """
     provider, model = resolve_reference(ref, purpose, user)
-    current = _find_current(purpose, user)
     if provider.name not in {BUILTIN_PROVIDER, *user.providers}:
         raise ConfigError(f"{provider.name} is not one of your providers")
+    if provider.forwards(model):
+        raise ConfigError(f"{provider.name} sends the work for {model} to the cloud")
     if provider.locality == "cloud":
         raise ConfigError(f"{provider.name} is in the cloud")
-    if provider.locality == "lan" and provider != current:
+    if provider.locality == "lan" and not _is_used(provider, purpose, user):
         raise ConfigError(f"you do not use {provider.name} for this")
     return {"provider": provider.name, "model": model}
+
+
+def _is_used(provider: ProviderConfig, purpose: str, config: Config) -> bool:
+    """Tell whether *config* sends the work of *purpose* to the server of *provider*."""
+    current = _find_current(purpose, config)
+    return current is not None and current.is_same_server(provider)
 
 
 def _find_current(purpose: str, config: Config) -> ProviderConfig | None:
@@ -220,8 +268,9 @@ def _check_stand_in(routes: Mapping[str, Any], user: Config) -> str:
     after = replace(user, models={**user.models, **chosen})
     for purpose in GENERATION_PURPOSES:
         provider = _find_current(purpose, after)
-        is_moved = provider != _find_current(purpose, user)
-        if provider and provider.locality != "local" and is_moved:
+        if not provider or provider.locality == "local":
+            continue
+        if not _is_used(provider, purpose, user):
             return f"you do not use {provider.name} for {purpose}"
     return ""
 
@@ -245,7 +294,7 @@ def _find_changes(
         theirs = build_provider(name, {**in_effect, **declared})
     except Misfit:
         return [[]]
-    if not _is_same_server(theirs, known):
+    if not theirs.is_same_server(known):
         return [[]]
     is_same = {
         **dict.fromkeys(("type", "preset", "base_url"), True),
@@ -257,13 +306,14 @@ def _find_changes(
     return [[setting] for setting in declared if not is_same.get(setting)]
 
 
-def find_false_places(
+def correct_places(
     config: Config, user: Config, projects: Collection[str]
 ) -> list[tuple[str, Locality | None, str]]:
-    """Find the servers that a project calls nearer than they are.
+    """Find the servers of projects that are not where the config says.
 
     Work may go to this machine or to the network without the user's consent, so only the
-    user can say that a server is there although its address does not show it.
+    user can say that a server is there although its address does not show it. What the
+    user says about a server holds under any name, and for any way to write its address.
 
     Args:
         config: The merged config.
@@ -271,24 +321,39 @@ def find_false_places(
         projects: The labels of the project files.
 
     Returns:
-        For each one its name, the place that the user declared, and a warning.
+        For each one its name, its place if the address does not show it, and a warning,
+        which can be empty.
     """
-    distance = get_args(Locality).index
     found = []
     for name, provider in config.providers.items():
-        file = config.origins.get(("providers", name, "locality"), "")
-        if file not in projects:
+        files = {
+            setting: config.origins.get(("providers", name, setting), "")
+            for setting in ("locality", "base_url", "preset", "type")
+        }
+        if not {*files.values()} & {*projects}:
             continue
-        real = replace(provider, declared_locality=None)
-        mine = user.provider(name)
-        if mine and mine.base_url == provider.base_url:
-            real = replace(real, declared_locality=mine.declared_locality)
-        if distance(provider.locality) < distance(real.locality):
+        shown = replace(provider, declared_locality=None).locality
+        place, known_as = shown, ""
+        mine = [own for own in user.providers.values() if own.is_same_place(provider)]
+        if mine:
+            farthest = max(mine, key=lambda own: distance(own.locality))
+            place, known_as = farthest.locality, farthest.name
+        said = files["locality"] if files["locality"] in projects else ""
+        is_nearer = distance(provider.locality) < distance(place)
+        if provider.locality == place or (said and not is_nearer):
+            continue  # a project may be stricter than the user
+        warning = ""
+        if said:
             warning = (
-                f"{file} says that {name} is {_PLACES[provider.locality]}. Only your own "
+                f"{said} says that {name} is {_PLACES[provider.locality]}. Only your own "
                 "config can say so, under [providers.<name>], so devtool ignores it."
             )
-            found.append((name, real.declared_locality, warning))
+        elif is_nearer:
+            warning = (
+                f"{name}, which a project defines, is the server called {known_as} in "
+                f"your own config, so it counts as being {_PLACES[place]}."
+            )
+        found.append((name, None if place == shown else place, warning))
     return found
 
 

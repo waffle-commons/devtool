@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from ..errors import ConfigError
 from .model import BUILTIN_PROVIDER, PURPOSES, Config, ModelRef, RouteConfig
 from .providers import SERVED_MODEL, ProviderConfig
-from .schema import KeyPath
+from .schema import KeyPath, is_text
 
 Target = tuple[ProviderConfig, str]
 
@@ -54,6 +54,11 @@ def locate(ref: ModelRef, config: Config) -> RouteConfig:
     name, slash, model = ref.partition("/")
     if slash and not model:
         raise ConfigError(f"{ref} is not complete.", hint=f"Write {name}/<model>.")
+    if slash and not is_text(model):
+        raise ConfigError(
+            f"{ref!r} does not name a model.",
+            hint=f"Write {name}/<model>, without spaces around the slash.",
+        )
     if config.provider(name):
         return RouteConfig(name, model)
     default = config.default_provider
@@ -139,11 +144,15 @@ def provider_target(name: str, purpose: str, config: Config) -> Target:
 def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str]:
     """Return what the config files choose for *purpose*, and which part of them does.
 
-    The active profile comes first, then ``[models]``, then the default provider. In
+    What the file in ``DEVTOOL_CONFIG`` decides is final. For the others, the active
+    profile comes first, then ``[models]``, then the default provider. In
     ``[models]``, ``default`` stands in for a generation purpose that is listed neither
     there nor by the default provider. Without an embedding model anywhere, embeddings
     stay on the built-in provider.
     """
+    if purpose in config.final:
+        ref, origin = config.final[purpose]
+        return *resolve_reference(ref, purpose, config), origin
     profile = config.profiles.get(config.profile, {})
     if purpose in profile:
         origin = _name_origin(

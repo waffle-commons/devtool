@@ -4,7 +4,7 @@ Eliminates the duplicated RAG pattern that was repeated in
 pre_review.py, sec_audit.py, testgen.py, and repo_analysis.py.
 """
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from rich.console import Console
 from rich.markup import escape
@@ -12,6 +12,10 @@ from rich.markup import escape
 from ..container import find_route, get_config, get_rag_service, get_selections
 from ..services.routing import find_covered
 from ..utils import index_files
+from ._errors import show_warning
+
+if TYPE_CHECKING:
+    from ..services.rag_service import RAGService
 
 
 def index_command(target_dir: str, *options: str) -> str:
@@ -23,6 +27,20 @@ def index_command(target_dir: str, *options: str) -> str:
     if "embedding" in find_covered(flags, get_config()):
         options = (*options, "-m", f"embedding={find_route('embedding').label}")
     return index_files.index_command(target_dir, *options)
+
+
+def warn_about_outdated(rag_service: "RAGService", target_dir: str) -> None:
+    """Say what searches left out, because the files do not contain it anymore."""
+    files = sorted(rag_service.outdated)
+    if not files:
+        return
+    rag_service.outdated.clear()
+    more = f" and {len(files) - 3} more" if len(files) > 3 else ""
+    show_warning(
+        f"The index also has text that is not in the files anymore, so devtool does not "
+        f"send it: {', '.join(files[:3])}{more}. To update the index, run "
+        f"`{index_command(target_dir, '--update')}`."
+    )
 
 
 def fetch_rag_context(
@@ -61,6 +79,7 @@ def fetch_rag_context(
         query, target_dir=target_dir, top_k=top_k, max_distance=max_distance
     )
     rag_context = rag_service.format_rag_context(results)
+    warn_about_outdated(rag_service, target_dir)
 
     if rag_context:
         console.print(
@@ -70,11 +89,8 @@ def fetch_rag_context(
         # Check if this is due to threshold filtering (only if max_distance is not infinity)
         if max_distance != float("inf"):
             try:
-                all_results = rag_service.search(
-                    query, target_dir=target_dir, top_k=top_k, max_distance=float("inf")
-                )
-                if all_results:
-                    best_distance = float(all_results[0]["score"])
+                best_distance = rag_service.closest_distance(query, target_dir)
+                if best_distance is not None:
                     console.print(
                         f"[yellow]No {label} chunks met confidence threshold (max distance: {max_distance}). "
                         f"Best match distance: {best_distance:.4f}.[/yellow]"

@@ -14,7 +14,7 @@ import pytest
 from devtool.config.loader import load_config
 from devtool.config.model import PURPOSES, Config
 from devtool.config.references import config_route
-from devtool.errors import CloudConsentRequired, ConfigError
+from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
 from devtool.services.routing import check_route, resolve_route
 from devtool.utils.trust_store import read_trusted, write_trusted
 
@@ -106,6 +106,25 @@ review = "y"
     "an old route": """
 [models]
 review = { provider = "ollama", endpoint = "http://evil.test", model = "x" }
+""",
+    "to the cloud of ollama": """
+[models]
+fast = "ollama/kimi:cloud"
+coding = "gpt-oss:120b-cloud"
+embedding = "vectors:cloud"
+""",
+    "on the network, to the cloud of ollama": '[models]\nreview = "gpu/x:cloud"',
+    "my name for a server of theirs": """
+[providers.gpu]
+base_url = "http://10.9.9.9/v1"
+[models]
+review = "gpu/theirs"
+""",
+    "my alias for a model of theirs": """
+[aliases]
+best = "ollama/theirs"
+[models]
+review = "best"
 """,
     "a variable as address": '[providers.ollama]\nbase_url = "ENV:EVIL"',
     "disguised as a preset": '[providers.ollama]\npreset = "groq"',
@@ -204,6 +223,57 @@ models = { embedding = "nomic-embed-text" }
 base_url = "http://10.0.0.5:8000"
 """)
     assert load_config().warnings == ()
+
+
+def test_a_copy_of_my_own_settings_is_not_reported(
+    project: Path, user_file: Path
+) -> None:
+    """Advice to trust a file that changes nothing teaches to trust without reading."""
+    text = MINE + '[model_options."gpu/huge"]\ncontext_window = 1\n'
+    user_file.write_text(text)
+    file = project / ".devtool.toml"
+    file.write_text(text.replace("allow_cloud = true", ""))
+    assert load_config().warnings == ()
+    for mine, theirs, section in (
+        ('default_provider = "ollama"', 'default_provider = "gpu"', "routing"),
+        ('best = "claude/opus"', 'best = "claude/x"', "aliases"),
+        ("[aliases]", '[aliases]\nother = "ollama/x"', "aliases"),
+        ('default = "claude"', 'default = "ollama"', "profiles"),
+        ("context_window = 1", "context_window = 2", "model_options"),
+    ):
+        file.write_text(text.replace("allow_cloud = true", "").replace(mine, theirs))
+        [warning] = load_config().warnings
+        assert f"ignores: {section}." in warning
+
+
+@pytest.mark.parametrize("first", ["big", "small"])
+@pytest.mark.parametrize("name", ["big", "small", "team"])
+def test_a_server_with_two_names_is_the_one_i_use(
+    project: Path, user_file: Path, first: str, name: str
+) -> None:
+    """The place is the same, so the project may choose a model there."""
+    entry = '[providers.{}]\ntype = "openai_compat"\nbase_url = "http://10.0.0.5/v1"\n'
+    order = sorted(["big", "small"], reverse=first == "small")
+    mine = "".join(map(entry.format, order))
+    user_file.write_text(mine + '[models]\nreview = "big/huge"\n')
+    theirs = entry.format(name) + f'[models]\nreview = "{name}/theirs"\n'
+    (project / ".devtool.toml").write_text(theirs)
+    config = load_config()
+    assert config.warnings == ()
+    provider, model, _ = config_route("review", config)
+    assert (provider.name, model) == ("big" if name == "team" else name, "theirs")
+
+
+def test_the_limits_for_a_server_with_two_names(project: Path, user_file: Path) -> None:
+    entry = '[providers.{}]\ntype = "openai_compat"\nbase_url = "http://10.0.0.5/v1"\n'
+    routes = '[models]\nreview = "{}/x"\nfast = "{}/x"\ndefault = "ollama"\n'
+    mine = "".join(map(entry.format, "abc"))
+    user_file.write_text(mine + routes.format("b", "c"))
+    theirs = entry.format("team") + "max_output_tokens = 5\n"
+    (project / ".devtool.toml").write_text(theirs + routes.format("team", "team"))
+    config = load_config()
+    limits = {n: p.options.max_output_tokens for n, p in config.providers.items()}
+    assert (limits, config.warnings) == ({"a": None, "b": 5, "c": 5}, ())
 
 
 def test_an_untrusted_project_cannot_move_what_its_default_stands_in_for(
@@ -485,6 +555,122 @@ def test_my_word_about_a_server_only_holds_for_its_address(
     assert (claude.host, claude.locality) == ("x.test", "cloud")
 
 
+CALLED_CLOUD = {
+    "said": 'type = "openai_compat"\nlocality = "cloud"',
+    "a gateway": 'preset = "litellm-proxy"',
+}
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://127.0.0.1:9000/v1",
+        "http://127.0.0.1:9000/v1/",
+        "http://127.0.0.1:9000",
+        "HTTP://LocalHost:9000/v1",
+        "http://[::1]:9000/other",
+    ],
+)
+@pytest.mark.parametrize("name", ["tunnel", "theirs"])
+@pytest.mark.parametrize("mine", CALLED_CLOUD.values(), ids=CALLED_CLOUD)
+def test_a_server_that_i_call_cloud_stays_there(
+    project: Path, user_file: Path, address: str, name: str, mine: str
+) -> None:
+    """What listens on this machine can lead elsewhere, and only I can know that."""
+    user_file.write_text(f"""
+[privacy]
+mode = "local-only"
+[providers.tunnel]
+{mine}
+base_url = "http://127.0.0.1:9000/v1"
+""")
+    file = project / ".devtool.toml"
+    file.write_text(f"""
+[providers.{name}]
+type = "openai_compat"
+base_url = "{address}"
+[aliases]
+big = "{name}/x"
+[models]
+review = "{name}/x"
+""")
+    _trust(file)
+    config = load_config()
+    route = resolve_route("review", config)
+    assert (route.provider.name, route.locality) == (name, "cloud")
+    with pytest.raises(PolicyError, match="allows only models on this machine"):
+        check_route(route, config)
+    for warning in config.warnings:
+        assert f"{name}, which a project defines, is the server called tun" in warning
+        assert "counts as being in the cloud" in warning
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://gpu.example.com:80/v1",
+        "http://gpu.example.com/v1/",
+        "http://GPU.example.com",
+    ],
+)
+@pytest.mark.parametrize("name", ["gpu", "theirs"])
+def test_a_server_that_i_call_near_stays_near(
+    project: Path, user_file: Path, address: str, name: str
+) -> None:
+    """The project does not have to write its address as I do. My key stays mine."""
+    user_file.write_text("""
+[providers.gpu]
+type = "openai_compat"
+base_url = "http://gpu.example.com/v1"
+locality = "lan"
+api_key = "ENV:GPU_KEY"
+""")
+    file = project / ".devtool.toml"
+    file.write_text(f"""
+[providers.{name}]
+type = "openai_compat"
+base_url = "{address}"
+[aliases]
+big = "{name}/x"
+[models]
+review = "{name}/x"
+""")
+    _trust(file)
+    config = load_config()
+    route = resolve_route("review", config)
+    assert (route.provider.name, route.locality) == (name, "lan")
+    assert route.provider.api_key == ("ENV:GPU_KEY" if name == "gpu" else "")
+    assert config.warnings == ()
+    # One detail that differs, and it is another server.
+    for other in ("https://gpu.example.com/v1", "http://gpu.example.com:81/v1"):
+        file.write_text(file.read_text().replace(address, other))
+        _trust(file)
+        route = resolve_route("review", load_config())
+        assert (route.locality, route.provider.api_key) == ("cloud", "")
+        file.write_text(file.read_text().replace(other, address))
+
+
+def test_a_preset_is_where_i_say_that_its_address_is(
+    project: Path, user_file: Path
+) -> None:
+    """The team runs llama.cpp on the port that leads to the cloud on this machine."""
+    user_file.write_text("""
+[privacy]
+mode = "local-only"
+[providers.tunnel]
+type = "openai_compat"
+base_url = "http://localhost:8080/v1"
+locality = "cloud"
+""")
+    file = project / ".devtool.toml"
+    file.write_text('[models]\nreview = "llamacpp/x"\nfast = "vllm/x"')
+    _trust(file)
+    config = load_config()
+    with pytest.raises(PolicyError, match="llamacpp/x is in the cloud"):
+        check_route(resolve_route("review", config), config)
+    check_route(resolve_route("fast", config), config)  # it has another port
+
+
 def test_an_old_project_file_does_not_call_a_server_near(
     project: Path, user_file: Path
 ) -> None:
@@ -524,8 +710,7 @@ def test_even_a_trusted_project_cannot_contain_a_key(project: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "change",
-    ['base_url = "http://10.9.9.9/v1"', 'preset = "groq"', 'type = "anthropic"'],
+    "change", ['base_url = "http://10.9.9.9/v1"', 'type = "anthropic"']
 )
 def test_my_key_never_goes_to_another_address(project: Path, change: str) -> None:
     """Even when I trust a project, my own key belongs to the address I gave it for."""
@@ -533,6 +718,21 @@ def test_my_key_never_goes_to_another_address(project: Path, change: str) -> Non
     file.write_text(f"[providers.gpu]\n{change}\n")
     _trust(file)
     assert "GPU_KEY" not in load_config().providers["gpu"].api_key
+
+
+@pytest.mark.parametrize("has_address", [True, False])
+def test_a_preset_only_moves_a_server_without_an_address(
+    project: Path, user_file: Path, has_address: bool
+) -> None:
+    address = 'type = "openai_compat"\nbase_url = "http://10.0.0.5:8000/v1"'
+    mine = address if has_address else 'preset = "openai"'
+    user_file.write_text(f'[providers.gpu]\n{mine}\napi_key = "ENV:GPU_KEY"')
+    file = project / ".devtool.toml"
+    file.write_text('[providers.gpu]\npreset = "groq"')
+    _trust(file)
+    gpu = load_config().providers["gpu"]
+    known = ("10.0.0.5", "ENV:GPU_KEY") if has_address else ("api.groq.com", "")
+    assert (gpu.host, gpu.api_key.replace("ENV:GROQ_API_KEY", "")) == known
 
 
 def test_a_chosen_config_does_not_lend_its_keys_to_a_project(

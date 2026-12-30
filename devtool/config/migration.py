@@ -60,7 +60,7 @@ def convert(file: ConfigFile, *, hidden: bool = False) -> str:
     raise_problems(
         find_losses(tomllib.loads(file.text)),
         file.locate,
-        hint="Nothing has changed. Correct this, then run the command again.",
+        hint="This file has not changed. Correct it, then run the command again.",
     )
     data = hide_secrets(file.data) if hidden else file.data
     # The file of a project goes to people who do not have the backup.

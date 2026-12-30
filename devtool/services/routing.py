@@ -14,7 +14,7 @@ from ..config.model import (
     Selection,
     Source,
 )
-from ..config.providers import ProviderConfig
+from ..config.providers import OLLAMA_CLOUD, ProviderConfig
 from ..config.references import (
     Target,
     config_route,
@@ -60,6 +60,18 @@ class Route:
     def label(self) -> str:
         """The unambiguous name of the model, which ``-m`` also accepts."""
         return f"{self.provider.name}/{self.model}"
+
+    @property
+    def locality(self) -> Locality:
+        """Where the code goes: a server on this machine may pass it on to a cloud."""
+        is_forwarded = self.provider.forwards(self.model)
+        return "cloud" if is_forwarded else self.provider.locality
+
+    @property
+    def host(self) -> str:
+        """The host where the model runs."""
+        is_forwarded = self.provider.forwards(self.model)
+        return OLLAMA_CLOUD if is_forwarded else self.provider.host
 
 
 def resolve_route(
@@ -113,7 +125,8 @@ def check_route(route: Route, config: Config) -> None:
 def _check_place(route: Route, config: Config) -> None:
     """Apply the privacy rules to the place where the work would go."""
     provider, privacy = route.provider, config.privacy
-    where, details = provider.locality, {"provider_name": provider.name}
+    where, details = route.locality, {"provider_name": provider.name}
+    is_forwarded = provider.forwards(route.model)
     is_open_gateway = provider.gateway and provider.may_be_nearer
     place = "is in the cloud" if where == "cloud" else "is on another machine"
     if is_open_gateway:
@@ -145,12 +158,14 @@ def _check_place(route: Route, config: Config) -> None:
     if not privacy.cloud_allowed:
         hint = "To allow it, set allow_cloud = true under [privacy] in your own config."
         default = config.default_provider
-        if provider.name not in {*config.providers, default}:
+        if provider.name not in {*config.providers, default} and not is_forwarded:
             # Several providers have models such as "openai/gpt-oss-20b".
             hint += (
                 f" If you meant a model of {default}, write {default}/{route.label}."
             )
-        goal = "" if is_open_gateway else f": your code would go to {provider.host}"
+        goal = "" if is_open_gateway else f": your code would go to {route.host}"
+        if provider.declared_locality and not is_forwarded:
+            goal += ", which counts as cloud in your config"
         raise CloudConsentRequired(
             f"{route.label} {place}{goal}.",
             hint=_join(hint, _correct_place(provider, "lan", config)),
@@ -196,8 +211,8 @@ def amend(current: Selection, asked: Selection, config: Config) -> Selection:
     """Return what to remember when the user asks for *asked* from now on.
 
     A name replaces the whole choice, while ``purpose=model`` only changes that purpose.
-    The model for embeddings only changes when it is named: an index does not work with
-    another one.
+    The model for embeddings only changes when it is named, also if a profile chose it: an
+    index does not work with another one.
 
     Raises:
         ConfigError: If a name cannot be that of a model.
@@ -209,8 +224,13 @@ def amend(current: Selection, asked: Selection, config: Config) -> Selection:
         chosen = Selection(asked.source, models, profile=str(asked.model))
     else:
         chosen = Selection(asked.source, models, pin(asked.model, config))
+    before, after = (
+        config.profiles.get(choice.profile, {}) for choice in (current, chosen)
+    )
     kept = current.models.get("embedding")
-    if kept and "embedding" not in config.profiles.get(chosen.profile, {}):
+    if not kept and "embedding" in before:
+        kept = pin(before["embedding"], config)
+    if kept and "embedding" not in after:
         chosen = replace(chosen, models={"embedding": kept, **models})
     return chosen
 

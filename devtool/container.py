@@ -76,6 +76,12 @@ def protect(files: Iterable[Path]) -> None:
         get_route(purpose)
 
 
+def _is_sent() -> bool:
+    """Tell whether what a search finds may go to a model on another machine."""
+    purposes = _used - {"embedding"}
+    return not purposes or any(find_route(p).locality != "local" for p in purposes)
+
+
 def reset() -> None:
     """Forget everything, as if devtool had just started."""
     global _flags, _targets
@@ -184,7 +190,8 @@ def get_rag_service() -> "RAGService":
     """Return the service that indexes and searches a codebase."""
     from .services.rag_service import RAGService
 
-    return RAGService(get_embedding_model(), get_index_store(), protect=protect)
+    embedder, store = get_embedding_model(), get_index_store()
+    return RAGService(embedder, store, protect=protect, is_sent=_is_sent)
 
 
 @lru_cache(maxsize=1)

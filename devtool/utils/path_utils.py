@@ -105,3 +105,11 @@ def join_source_files(files: Iterable[Path]) -> str:
         except OSError:
             continue
     return "\n\n".join(parts)
+
+
+def real_path(path: Path) -> Path:
+    """Return where *path* leads, once all links are followed as far as possible."""
+    try:
+        return path.resolve()
+    except RuntimeError:  # before Python 3.13, links that lead to each other
+        return path.absolute()

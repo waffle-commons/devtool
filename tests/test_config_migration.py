@@ -253,7 +253,7 @@ def test_what_the_new_format_cannot_say(
     with pytest.raises(ConfigError) as caught:
         write_converted(old)
     assert caught.value.message == f"~/.devtool.toml, {expected}"
-    assert "Nothing has changed." in caught.value.hint
+    assert "This file has not changed." in caught.value.hint
     assert user_file.read_text() == text
     assert not (Path.home() / ".devtool").exists()
 

@@ -163,6 +163,15 @@ def test_an_alias_follows_the_config(user_file: Path) -> None:
     assert _models(_use())["fast"] == "ollama/newer"
 
 
+def test_the_embeddings_of_a_profile_stay_with_the_next_model(user_file: Path) -> None:
+    """The index was built with them."""
+    user_file.write_text(MINE + '[profiles.work]\nfast = "a"\nembedding = "box"\n')
+    assert _models(_use("work"))["embedding"] == "box/vectors"
+    models = _models(_use("small"))
+    assert (models["fast"], models["embedding"]) == ("ollama/tiny", "box/vectors")
+    assert _models(_use("--reset"))["embedding"] == "ollama/nomic-embed-text"
+
+
 def test_embeddings_only_move_by_name() -> None:
     assert _models(_use("box"))["embedding"] == "ollama/nomic-embed-text"
     assert _models(_use("embedding=box"))["embedding"] == "box/vectors"
@@ -346,6 +355,22 @@ def test_the_cloud_is_a_question_and_never_a_consent(
     assert user_file.read_text() == MINE
 
 
+def test_a_model_of_ollama_can_be_in_the_cloud(state: Path) -> None:
+    result = _use("review=kimi:cloud", answer="n")
+    assert "Your code would leave this machine, for ollama.com (review)." in (
+        result.stderr
+    )
+    assert QUESTION in result.stdout
+    assert not state.exists()
+    result = _use("review=kimi:cloud", answer="y")
+    assert _table(result)["review"] == (
+        "ollama/kimi:cloud",
+        "☁ cloud, refused",
+        GLOBAL,
+    )
+    assert "set allow_cloud = true under [privacy]" in result.stderr
+
+
 def test_the_question_is_asked_once(user_file: Path) -> None:
     user_file.write_text(MINE + "[privacy]\nallow_cloud = true")
     result = _use("claude", answer="y")
@@ -391,6 +416,9 @@ def test_a_project_that_allows_local_models_only(project: Path) -> None:
         (["review="], "needs the name of a model"),
         (["review"], "review is a purpose, not a model"),
         (["fast=mixed"], "mixed is a profile, not a model"),
+        (["box/ m"], "'box/ m' does not name a model"),
+        (["fast=box/ m"], "'box/ m' does not name a model"),
+        (["embedding=vectors:cloud"], "computes embeddings only on this machine"),
         (["embedding=claude/x"], "devtool computes embeddings only on this machine"),
         (["later"], "no support for the type anthropic"),
         (["openai"], "Name one: openai/<model>"),

@@ -8,6 +8,10 @@ from ..errors import DevtoolError
 # Maximum characters allowed for a diff chunk before we warn the user
 MAX_DIFF_LENGTH = 15000
 
+# Whatever the settings of the user are, a diff and the list of its files say the same:
+# with paths from the root of the repository, and without the content of submodules.
+_DIFF = ("git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff")
+
 
 def has_staged_changes() -> bool:
     """Check if there are any staged files."""
@@ -26,7 +30,7 @@ def get_staged_diff() -> Optional[str]:
     """Retrieve the staged diff."""
     try:
         result = subprocess.run(
-            ["git", "diff", "--staged", "--"],
+            [*_DIFF, "--staged", "--"],
             capture_output=True,
             text=True,
             check=True,
@@ -48,17 +52,17 @@ def get_branch_files(target_branch: str) -> list[Path]:
 
 
 def _list_files(scope: str) -> list[Path]:
-    """Return the files that ``git diff`` compares.
+    """Return the files that ``git diff`` compares, both names for one that has moved.
 
     Raises:
         DevtoolError: If git fails. Without them, nobody knows which privacy rules apply.
     """
     try:
         top, names = (
-            subprocess.run(["git", *command], capture_output=True, check=True).stdout
+            subprocess.run(command, capture_output=True, check=True).stdout
             for command in (
-                ["rev-parse", "--show-toplevel"],
-                ["diff", "--name-only", "-z", scope, "--"],
+                ["git", "rev-parse", "--show-toplevel"],
+                [*_DIFF, "--name-only", "--no-renames", "-z", scope, "--"],
             )
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -131,7 +135,7 @@ def get_branch_diff(
     try:
         if target_branch == "HEAD":
             result = subprocess.run(
-                ["git", "diff", "HEAD", "--"],
+                [*_DIFF, "HEAD", "--"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -145,7 +149,7 @@ def get_branch_diff(
             return None, target_branch
 
         result = subprocess.run(
-            ["git", "diff", f"{target_branch}...HEAD", "--"],
+            [*_DIFF, f"{target_branch}...HEAD", "--"],
             capture_output=True,
             text=True,
             check=True,

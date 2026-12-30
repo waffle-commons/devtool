@@ -90,7 +90,8 @@ class Config:
 
     ``warnings`` are for the user. ``written`` has the settings of all files, merged but
     otherwise as written, ``origins`` maps the path of each one to its file, and
-    ``project_files`` are the files that belong to a project.
+    ``project_files`` are the files that belong to a project. ``final`` has the routes
+    that no other setting can change, each with the part of the file that decides it.
     """
 
     providers: Mapping[str, ProviderConfig] = field(default_factory=dict)
@@ -109,6 +110,7 @@ class Config:
     written: Mapping[str, Any] = field(default_factory=dict, repr=False)
     origins: Mapping[tuple[str, ...], str] = field(default_factory=dict)
     project_files: tuple[str, ...] = ()
+    final: Mapping[str, tuple[ModelRef, str]] = field(default_factory=dict)
 
     @property
     def names(self) -> set[str]:
@@ -116,5 +118,11 @@ class Config:
         return {*self.aliases, *self.profiles, *self.providers, *PRESETS}
 
     def provider(self, name: str) -> ProviderConfig | None:
-        """Return the provider called *name*: a declared one, or else a preset."""
-        return self.providers.get(name) or PRESETS.get(name)
+        """Return the provider called *name*: a declared one, or else a preset.
+
+        A preset can be a server that is declared under another name, for instance as one
+        in the cloud. What is said about it there holds here too.
+        """
+        if name in self.providers or name not in PRESETS:
+            return self.providers.get(name)
+        return PRESETS[name].as_far_as(self.providers.values())

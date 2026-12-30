@@ -1,9 +1,17 @@
 """Tests for turning the name of a model into a provider and a model (RFC 028 §5)."""
 
+from dataclasses import replace
+
 import pytest
 
 from devtool.config.model import PURPOSES, Config, RouteConfig
-from devtool.config.providers import AVAILABLE_TYPES, PRESETS, ProviderConfig, api_root
+from devtool.config.providers import (
+    AVAILABLE_TYPES,
+    PRESETS,
+    ProviderConfig,
+    api_root,
+    is_cloud_model,
+)
 from devtool.config.references import (
     config_route,
     find_provider,
@@ -228,6 +236,84 @@ def test_api_root(url: str, root: str) -> None:
 )
 def test_locality(provider: ProviderConfig, locality: str) -> None:
     assert provider.locality == locality
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("kimi-k2.6:cloud", True),
+        ("gpt-oss:120b-cloud", True),
+        ("user/x:Cloud", True),
+        ("registry:5000/user/x:671b-v3.1-cloud", True),
+        ("cloud", False),
+        ("cloud:7b", False),
+        ("x-cloud", False),
+        ("x:mycloud", False),
+        ("x:cloudy", False),
+        ("registry:5000/my-cloud", False),
+    ],
+)
+def test_models_of_the_cloud_of_ollama(model: str, expected: bool) -> None:
+    """Their work leaves a server on this machine, or on the network."""
+    assert is_cloud_model(model) is expected
+    for near in (PRESETS["ollama"], PRESETS["ollama-openai"], CONFIG.providers["gpu"]):
+        assert near.forwards(model) is expected
+    for far in (PRESETS["openrouter"], PRESETS["litellm-proxy"]):
+        assert not far.forwards(model)  # where that one is says it all
+
+
+SERVER = ProviderConfig("a", "openai_compat", "http://gpu.example.com/v1")
+
+
+@pytest.mark.parametrize(
+    ("type", "url", "same_server", "same_place"),
+    [
+        ("openai_compat", "http://gpu.example.com/v1", True, True),
+        ("openai_compat", "HTTP://GPU.example.com.:80/v1/", True, True),
+        ("openai_compat", "http://gpu.example.com/v2", False, True),
+        ("ollama", "http://gpu.example.com/v1", False, True),
+        ("openai_compat", "http://gpu.example.com:81/v1", False, False),
+        ("openai_compat", "https://gpu.example.com/v1", False, False),
+        ("openai_compat", "http://example.com/v1", False, False),
+        ("openai_compat", "", False, False),
+        ("openai_compat", "ENV:NOT_SET", False, False),
+    ],
+)
+def test_what_is_the_same_server(
+    type: str, url: str, same_server: bool, same_place: bool
+) -> None:
+    other = ProviderConfig("b", type, url)
+    assert SERVER.is_same_server(other) is other.is_same_server(SERVER) is same_server
+    assert SERVER.is_same_place(other) is other.is_same_place(SERVER) is same_place
+
+
+def test_a_server_without_an_address_is_nowhere() -> None:
+    nowhere = ProviderConfig("a", "claude_code")
+    assert not nowhere.is_same_place(ProviderConfig("b", "claude_code"))
+
+
+def test_a_preset_is_as_far_as_what_is_declared_there() -> None:
+    """Except for what has a declaration of its own."""
+    tunnel = ProviderConfig(
+        "tunnel", "openai_compat", "http://127.0.0.1:8080/x", declared_locality="cloud"
+    )
+    config = Config(providers={"tunnel": tunnel})
+    for name, locality in (("llamacpp", "cloud"), ("vllm", "local")):
+        provider = config.provider(name)
+        assert provider and (provider.name, provider.locality) == (name, locality)
+    declared = Config(providers={"tunnel": tunnel, "llamacpp": PRESETS["llamacpp"]})
+    assert declared.provider("llamacpp") == PRESETS["llamacpp"]
+    near = replace(PRESETS["openai"], name="mine", declared_locality="local")
+    config = Config(providers={"mine": near})
+    assert config.provider("openai") == PRESETS["openai"]  # it cannot become nearer
+    assert config.provider("no-such-name") is None
+
+
+@pytest.mark.parametrize("name", ["gpu/ m", "gpu/m ", "gpu/\tm", "gpu/m\x1b[1m"])
+def test_a_model_with_spaces_around_it(name: str) -> None:
+    with pytest.raises(ConfigError, match="does not name a model") as caught:
+        resolve_reference(name, "fast", CONFIG)
+    assert caught.value.message.isprintable()
 
 
 @pytest.mark.parametrize(

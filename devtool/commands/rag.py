@@ -20,7 +20,7 @@ from ..errors import DevtoolError
 from ..utils.index_files import StoredIndex, list_indexes
 from ._llm_helpers import model_label, render_answer, show_routes
 from ._options import uses_models
-from ._rag_helpers import index_command
+from ._rag_helpers import index_command, warn_about_outdated
 
 console = Console()
 
@@ -233,12 +233,12 @@ def ask_cmd(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1)
 
+    warn_about_outdated(rag_svc, target)
     if not results:
-        closest = rag_svc.search(query=question, target_dir=target, top_k=1)
-        if not closest:
+        best_distance = rag_svc.closest_distance(question, target)
+        if best_distance is None:
             console.print("[yellow]No relevant chunks found.[/yellow]")
             raise typer.Exit(code=0)
-        best_distance = float(closest[0]["score"])
         enough = math.floor(best_distance * 100 + 1) / 100
         console.print(
             f"[yellow]No chunks met confidence threshold (max distance: {threshold}). "

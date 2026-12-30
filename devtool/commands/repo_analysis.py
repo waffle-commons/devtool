@@ -21,7 +21,7 @@ from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
 from ._llm_helpers import render_answer, show_routes, warn_about_limit
 from ._options import uses_models
-from ._rag_helpers import index_command
+from ._rag_helpers import index_command, warn_about_outdated
 
 console = Console()
 
@@ -92,6 +92,8 @@ def repo_analysis_cmd(
                         sampled_chunks.append(f"### {r['file']}\n{r['text']}")
                 progress.advance(task)
 
+        tree_structure = "\n".join(rag_svc.indexed_files(target_dir))
+        warn_about_outdated(rag_svc, target_dir)
         if not sampled_chunks:
             console.print(
                 "[red]RAG index returned no chunks. Is the index empty?[/red]"
@@ -99,8 +101,6 @@ def repo_analysis_cmd(
             raise typer.Exit(code=1)
 
         all_summaries = "\n\n".join(sampled_chunks)
-
-        tree_structure = "\n".join(rag_svc.indexed_files(target_dir))
 
     else:
         # ── Brute-force Map-Reduce path ──────────────────────────────────

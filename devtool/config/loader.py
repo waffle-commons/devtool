@@ -16,8 +16,9 @@ from .files import (
 )
 from .model import Config
 from .projects import (
+    correct_places,
     describe_refused,
-    find_false_places,
+    find_choices,
     find_written_keys,
     is_trusted,
     restrict,
@@ -68,23 +69,24 @@ def load_config(*targets: Path) -> Config:
         warnings += [*list_notes(project), *describe_refused(project, refused)]
         merged.add(project, {k: v for k, v in data.items() if k != "privacy"})
     if user_file and is_last:
-        merged.add(user_file, user_file.data, whole_providers=True)
+        merged.add(user_file, user_file.data, whole=True)
 
     watched = [*projects, *map(read_project_file, around)]
     privacy, loosened = tighten(user.privacy, watched)
     config = build(merged)
     labels = tuple(project.label for project in projects)
-    false_places = find_false_places(config, user, labels)
-    for name, place, warning in false_places:
+    corrected = correct_places(config, user, labels)
+    for name, place, warning in corrected:
         merged.forget(("providers", name, "locality"))
         if user_file and place:
             merged.add(user_file, {"providers": {name: {"locality": place}}})
-        warnings.append(warning)
-    if false_places:
+        warnings += [warning] if warning else []
+    if corrected:
         config = build(merged)
     return replace(
         config,
         privacy=privacy,
         warnings=tuple(dict.fromkeys([*warnings, *loosened])),
         project_files=labels,
+        final=find_choices(user) if is_last else {},
     )

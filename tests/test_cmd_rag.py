@@ -281,6 +281,7 @@ class TestAskCommand:
     def test_ask_no_results_found(self, mocker):
         """Test that ask handles empty search results gracefully."""
         mock_rag = _make_rag_service_mock(search_ret=[])
+        mock_rag.closest_distance.return_value = None
         mock_gen = _make_gen_service_mock()
 
         with (
@@ -427,26 +428,13 @@ class TestAskCommandErrorHandling:
 
     def test_ask_below_threshold_shows_smart_message(self, mocker):
         """Test: below-threshold results show helpful message (RFC 016)."""
-        # Mock search to return empty on first call (filtered), then non-empty on second (unfiltered)
         mock_rag = MagicMock()
         mock_rag.find_index.return_value = StoredIndex(
             Path(), datetime.now(timezone.utc), "faiss"
         )
 
-        # First search with threshold: returns empty
-        # Second search without threshold: returns results
-        mock_rag.search.side_effect = [
-            [],  # First call with max_distance=0.3 (very strict)
-            [
-                {
-                    "file": "far.py",
-                    "text": "far match",
-                    "score": "0.8500",
-                    "line_start": 1,
-                    "line_end": 10,
-                }
-            ],  # Second call with max_distance=999 (all results)
-        ]
+        mock_rag.search.return_value = []  # nothing is as close as 0.3
+        mock_rag.closest_distance.return_value = 0.85
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?", "--threshold", "0.3"])
@@ -486,11 +474,12 @@ class TestAskCommandErrorHandling:
 
     def test_a_failure_while_looking_for_advice_is_shown(self) -> None:
         mock_rag = _make_rag_service_mock()
-        mock_rag.search.side_effect = [[], ProviderUnavailable("The server is gone.")]
+        mock_rag.search.return_value = []
+        mock_rag.closest_distance.side_effect = ProviderUnavailable("It is gone.")
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?"])
         assert result.exit_code == 1
-        assert "The server is gone." in result.stderr
+        assert "It is gone." in result.stderr
 
 
 # ── devtool index --list ─────────────────────────────────────────────────────

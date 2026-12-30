@@ -1,8 +1,11 @@
 """Tests for the settings a config file may contain, and for finding a wrong one."""
 
 import tomllib
+from urllib.parse import unquote, urlsplit
 
 import pytest
+import requests
+from urllib3.util import parse_url
 
 from devtool.config.schema import (
     SCHEMA,
@@ -10,6 +13,7 @@ from devtool.config.schema import (
     find_line,
     find_problems,
     format_path,
+    is_address,
 )
 
 LAYOUT = '''\
@@ -166,3 +170,46 @@ context_window = 32768
         "privacy.confirm_above_tokens",
         "options.review.reasoning",
     ]
+
+
+@pytest.mark.parametrize(
+    ("address", "host"),
+    [
+        ("http://localhost:11434", "localhost"),
+        ("HTTP://my_gpu-box.lan./v1/", "my_gpu-box.lan."),
+        ("http://user:p%40ss@10.0.0.5:1/v1", "10.0.0.5"),
+        ("http://evil.com#@localhost/", "evil.com"),
+        ("http://[::1]:11434", "::1"),
+        ("http://[fe80::1%25en0]:1/", "fe80::1%25en0"),
+        ("https://xn--bcher-kva.example/v1", "xn--bcher-kva.example"),
+    ],
+)
+def test_the_host_of_an_address_is_the_one_that_is_called(
+    address: str, host: str
+) -> None:
+    """What an address says about the place must be true for the library that calls it."""
+    assert is_address(address)
+    assert urlsplit(address).hostname == host
+    called = parse_url(requests.Request("POST", address).prepare().url or "").host
+    assert unquote((called or "").strip("[]")) == unquote(host)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://evil.com\\@localhost/",  # this one calls evil.com
+        "http://localhost/\\x",
+        "http://h h/",
+        "http://h%20h/",
+        "http://h;x/",
+        "http://h:1:2/",
+        "http://[::1/",
+        "http://\u2100.com",
+        "http://:80",
+        "http://",
+        "ftp://h",
+        "localhost:11434",
+    ],
+)
+def test_an_address_that_is_not_clear(address: str) -> None:
+    assert not is_address(address)
