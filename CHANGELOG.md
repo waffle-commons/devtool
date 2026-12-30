@@ -11,13 +11,15 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **Switching on demand:** `-m`, `--provider` and `--profile` on every command that asks a model, `DEVTOOL_MODEL`, `DEVTOOL_PROVIDER` and `DEVTOOL_PROFILE`, and `devtool use` for until further notice, everywhere or in one repository (`--here`).
 - **`[aliases]` and `[profiles.<name>]`:** short names for models, and for whole mixes.
 - **`devtool config show`, `migrate` and `trust`:** the settings in effect and their origin, the conversion of old files, and the acceptance of what a project wants to decide.
+- **`DEVTOOL_CONFIG`** names another file to use instead of `~/.devtool.toml`. What it decides comes before the config of a project.
 - Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
 - One index per embedding model (and per `index_backend`). `devtool index --list` shows them.
 
 ### Changed
-- **Your own config and the one of the project are now combined.** Before, the second replaced the first.
+- **Your own config and the one of the project are now combined.** Before, the second replaced the first. So if a project only has a few lines under `[models]`, the other models are now yours, and not the built-in ones.
 - **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`. What a folder forbids counts for all its files, wherever a command is started.
-- **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.
+- **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. The models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`, need it too. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.
+- With a model on another machine, `ask` and `--use-rag` leave out the text of an index that the files do not contain anymore.
 - **A mistake in the config stops devtool** and names the line. Before, the whole file was often ignored, or a wrong model name was used.
 - An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
 - When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore, and `mock-data` fails when its data are incomplete.

@@ -149,7 +149,7 @@ models = { default = "openai/gpt-oss-120b" }
 review = "gpu"                         # reviews run there, the rest stays on Ollama
 ```
 
-**Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file. An index is never made in the cloud.
+**Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file. This includes the models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`. An index is never made in the cloud.
 
 A server that has a name, such as `gpu-box`, counts as cloud too, because a name does not say where it leads. If it is yours, add `locality = "lan"` to its table.
 
@@ -198,6 +198,8 @@ allow_cloud = false
 With `mode = "local-only"` instead, it also forbids the servers of your network. Nothing overrides these two, and they count for every file that devtool sends: the rules of a folder apply to what is in it, wherever you run the command.
 
 Everything else is ignored, with a warning, until you accept it with `devtool config trust`.
+
+If both files decide the same thing, the one of the project wins, unless you named yours with `DEVTOOL_CONFIG`.
 
 ### Files from an older version
 
@@ -330,6 +332,8 @@ devtool index --list
 |---|---|
 | `--update`, `-u` | Incrementally update the existing index (only re-embed changed files) |
 | `--list`, `-l` | List the indexes of this folder, and mark the one in use: there is one for each embedding model (and `index_backend`) |
+
+With a model on another machine, `ask` and `--use-rag` only send text that the files still contain, and say when the index needs an update.
 
 ---
 

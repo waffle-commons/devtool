@@ -2,7 +2,8 @@
 #
 # Copy this file to ~/.devtool.toml, and it applies to all your projects.
 # Everything is optional: without a file, devtool uses Ollama on this machine.
-# The variable DEVTOOL_CONFIG can name another file to use instead.
+# The variable DEVTOOL_CONFIG can name another file to use instead. What that one decides
+# comes before the config of a project.
 #
 # Lines that start with "#" and no space are examples. Remove the "#" to use them.
 #
@@ -113,6 +114,9 @@ allow_cloud = false     # true lets the providers in the cloud see the code you 
 
 # The variable DEVTOOL_LOCAL_ONLY=1 does the same as "local-only", for one shell. A third
 # mode, "cloud-allowed", can replace the line allow_cloud = true.
+
+# Ollama runs some models in its own cloud, such as "gpt-oss:120b-cloud". They need this
+# consent too, although the server that you ask is on your machine.
 
 # Only commit and sec-audit look for secrets in what they send. An index is never made in
 # the cloud, because it would send whole repositories.
