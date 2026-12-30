@@ -108,6 +108,27 @@ class TestLanguageModelDefaults:
         assert chunks == ["plan", "</think>", "answer"]
 
 
+@pytest.mark.parametrize(
+    ("reason", "is_cut"),
+    [
+        ("length", True),
+        ("window", True),
+        ("content_filter", True),
+        ("insufficient_system_resource", True),
+        ("aborted", True),
+        ("error", True),
+        ("end", False),
+        (None, False),
+        ("eos_token", False),  # servers have names of their own for a normal end
+        ("stop_sequence", False),
+    ],
+)
+def test_which_answers_are_not_complete(reason, is_cut):
+    answer = Completion("text", stop_reason=reason)
+    assert answer.is_cut is is_cut
+    assert (answer.cut is not None) is is_cut
+
+
 def test_unset_options_come_from_the_defaults():
     defaults = GenerationOptions(500, 0.7, 4000, "low", {"seed": 1, "top_k": 2})
     options = GenerationOptions(temperature=0.0, extra={"seed": 7})

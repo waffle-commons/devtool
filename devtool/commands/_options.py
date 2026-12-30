@@ -95,10 +95,17 @@ def show_config_warnings() -> None:
         show_warning(warning)
 
 
-def show_timings() -> None:
-    """Show how the last requests went, if ``--verbose`` asks for it."""
-    for route, timing in container.take_timings():
-        parts = [f"{route.purpose} → {route.label} at {route.host}"]
+def show_timings(*, is_over: bool = False) -> None:
+    """Show how the last requests went, if ``--verbose`` asks for it.
+
+    Args:
+        is_over: Whether the command is over. See ``container.take_timings``.
+    """
+    for route, timing in container.take_timings(is_over=is_over):
+        place = f" at {route.host}" if route.host else ""  # devtool runs some itself
+        parts = [f"{route.purpose} → {route.label}{place}"]
+        if timing.requests > 1:
+            parts.append(f"{timing.requests} requests")
         if timing.first_event is not None:
             parts.append(f"first word after {timing.first_event:.1f}s")
         parts.append(f"{timing.seconds:.1f}s in all")
@@ -148,7 +155,7 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
             try:
                 command(*args, **kwargs)
             finally:
-                show_timings()
+                show_timings(is_over=True)
 
         options = [
             inspect.Parameter(

@@ -257,6 +257,7 @@ class TestAskCommand:
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
+            assert runner.invoke(app, ["ask", "?", "--top-k", "0"]).exit_code == 2
             result = runner.invoke(app, ["ask", "Question?", "--top-k", "10"])
 
         assert result.exit_code == 0

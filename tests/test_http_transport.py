@@ -16,6 +16,7 @@ from devtool.errors import (
     InsecureTransportError,
     InvalidRequestError,
     ModelNotFoundError,
+    ProviderError,
     ProviderResponseError,
     ProviderTimeout,
     ProviderUnavailable,
@@ -221,6 +222,8 @@ class TestStatusMapping:
             (422, {"error": "bad field"}, RequestRefusedError),
             (400, {"error": {"code": "context_length_exceeded"}}, ContextLengthExceededError),
             (401, {}, AuthenticationError),
+            (400, [{"error": {"message": "API key not valid. Please pass a valid API key."}}], AuthenticationError),
+            (400, {"error": "Incorrect API key provided: ab***yz."}, AuthenticationError),
             (402, {}, QuotaExceededError),
             (403, {}, AuthenticationError),
             (404, {"error": "model 'x' not found"}, ModelNotFoundError),
@@ -394,6 +397,20 @@ class TestStatusMapping:
                 {"message": "m", "type": "rate_limit_error", "code": 1300},
                 RateLimitedError,
             ),
+            # The names of OpenAI, which come as a code, as a type, or as both.
+            ({"message": "m", "type": "insufficient_quota"}, QuotaExceededError),
+            (
+                {"message": "m", "type": "requests", "code": "rate_limit_exceeded"},
+                RateLimitedError,
+            ),
+            (
+                {
+                    "message": "m",
+                    "type": "invalid_request_error",
+                    "code": "invalid_api_key",
+                },
+                AuthenticationError,
+            ),
         ],
     )
     def test_a_failure_reported_with_http_200(self, error, expected):
@@ -450,8 +467,10 @@ class TestRetries:
         assert "REQUESTS_CA_BUNDLE" in caught.value.hint
         assert len(adapter.sent) == 1
 
-    def test_retry_after_in_seconds_is_honored(self):
-        transport, _, waits = make(reply(429, headers={"Retry-After": "7"}), reply())
+    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504, 529])
+    def test_retry_after_in_seconds_is_honored(self, status):
+        busy = reply(status, headers={"Retry-After": "7"})
+        transport, _, waits = make(busy, reply())
         transport.request_json("POST", "x", {})
         assert waits == [7.0]
 
@@ -479,12 +498,39 @@ class TestRetries:
         transport.request_json("POST", "x", {})
         assert 0 < waits[0] <= 0.5
 
-    def test_a_long_retry_after_is_reported_instead_of_slept(self):
-        transport, adapter, waits = make(reply(429, headers={"Retry-After": "3600"}))
+    @pytest.mark.parametrize("status", [429, 503, 529])
+    @pytest.mark.parametrize(
+        ("seconds", "wait"),
+        [
+            ("61", "2 minutes"),
+            ("1500", "25 minutes"),
+            ("7140", "119 minutes"),
+            ("7201", "3 hours"),
+        ],
+    )
+    def test_a_long_retry_after_is_reported_instead_of_slept(
+        self, status, seconds, wait
+    ):
+        busy = reply(status, headers={"Retry-After": seconds})
+        transport, adapter, waits = make(busy)
+        with pytest.raises(ProviderError) as caught:
+            transport.request_json("POST", "x", {})
+        assert caught.value.hint.endswith(f" The server asks to wait {wait}.")
+        assert (len(adapter.sent), waits) == (1, [])
+
+    def test_the_wait_after_a_rate_limit_can_be_read_from_its_error(self):
+        transport, _, _ = make(reply(429, headers={"Retry-After": "3600"}))
         with pytest.raises(RateLimitedError) as caught:
             transport.request_json("POST", "x", {})
         assert caught.value.retry_after == 3600
-        assert (len(adapter.sent), waits) == (1, [])
+
+    def test_only_a_wait_that_is_too_long_is_part_of_the_hint(self):
+        busy = reply(503, headers={"Retry-After": "60"})
+        transport, adapter, waits = make(busy, busy, busy)
+        with pytest.raises(ProviderResponseError) as caught:
+            transport.request_json("POST", "x", {})
+        assert "asks to wait" not in caught.value.hint
+        assert (len(adapter.sent), waits) == (3, [60.0, 60.0])
 
 
 class TestStreaming:

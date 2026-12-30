@@ -343,15 +343,24 @@ def _choose(
 def _merge_options(
     purpose: str, provider: ProviderConfig, model: str, config: Config
 ) -> GenerationOptions:
-    """Combine the options field by field. The purpose decides first, then the model."""
+    """Combine the options field by field. The purpose decides first, then the model.
+
+    ``[options]`` wins over all others: this is where the messages tell to raise a limit.
+    """
     options = config.options.get(purpose, GenerationOptions())
     builtin = BUILTIN_OPTIONS.get(purpose, GenerationOptions())
     if not provider.takes_window:
         builtin = replace(builtin, context_window=None)
     for weaker in (
+        provider.purpose_options.get(purpose),
         config.model_options.get(f"{provider.name}/{model}"),
         provider.options,
         builtin,
     ):
         options = options.with_defaults(weaker or GenerationOptions())
+    window, limit = options.context_window, options.max_output_tokens
+    if window and limit and limit > window // 2 and not provider.takes_window:
+        # Some servers refuse a text that does not fit together with the longest answer.
+        # The budget leaves half of the window to the answer, so no more is asked for.
+        options = replace(options, max_output_tokens=max(1, window // 2))
     return options

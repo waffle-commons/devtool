@@ -238,6 +238,10 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         declared_locality=declared.get("locality"),
         models={**base.models, **declared.get("models", {})},
         options=_to_options(declared).with_defaults(base.options),
+        purpose_options={
+            purpose: _to_options(settings)
+            for purpose, settings in declared.get("options", {}).items()
+        },
         keep_alive=declared.get("keep_alive", base.keep_alive),
         request_timeout=declared.get("request_timeout"),
         auth_header=declared.get("auth_header", base.auth_header),

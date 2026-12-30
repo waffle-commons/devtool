@@ -18,27 +18,46 @@ from rich.text import Text
 
 from ..container import (
     get_budget,
+    get_egress_guard,
     get_generation_service,
     get_rag_service,
+    get_route,
     protect,
 )
-from ..errors import REQUEST_SPECIFIC_ERRORS
-from ..interfaces import Usage
-from ..services.budget import shorten
+from ..errors import REQUEST_SPECIFIC_ERRORS, DevtoolError, UnreadableFileError
+from ..interfaces import Cut, Usage
+from ..services.budget import estimate_tokens, shorten
 from ..utils.language_utils import LANGUAGE_MAPPING
-from ..utils.path_utils import is_ignored_path
+from ..utils.path_utils import is_ignored_path, short_path
+from ..utils.private_files import write_private
+from ..utils.text_files import read_source
+from ._files import keep_inside
 from ._llm_helpers import (
+    ask_beforehand,
+    explain_window,
     fit,
     preflight,
-    render_answer,
+    show_answer,
     show_routes,
     show_usage,
-    warn_about_limit,
+    warn_about_cut,
 )
 from ._options import uses_models
 from ._rag_helpers import index_command, warn_about_outdated
 
 console = Console()
+
+_SUMMARY = 150  # tokens: about what a model writes about one file
+
+
+def _keep(summaries: str, folder: Path) -> str:
+    """Save the summaries, which can be the work of an hour, and say where they are."""
+    path = folder / ".devtool" / "summaries.md"
+    try:
+        write_private(path, summaries)
+    except (OSError, UnicodeError) as error:
+        return f"The summaries of the files could not be saved: {error}."
+    return f"The summaries of the files are in {short_path(path)}."
 
 
 def _shorten_files(contents: dict[str, str]) -> dict[str, str]:
@@ -48,11 +67,10 @@ def _shorten_files(contents: dict[str, str]) -> dict[str, str]:
     fitting = {name: shorten(text, budget.room) for name, text in contents.items()}
     cut = sum(fitting[name] != text for name, text in contents.items())
     if cut:
+        limit, advice = explain_window(budget, "fast")
         message = (
             f"{cut} of {len(contents)} files take more than {budget.room:,} tokens: "
-            "only their start is read, because of a context window of "
-            f"{budget.window:,} tokens. To send more, raise context_window under "
-            "[options.fast]."
+            f"only their start is read, because of {limit}. To send more, {advice}."
         )
         console.print(Text(message, style="bold yellow"))
     return fitting
@@ -87,6 +105,9 @@ def repo_analysis_cmd(
     show_routes(console, "embedding" if use_rag else "fast", "default")
     gen_service = get_generation_service()
     console.print(f"[bold blue]Starting Repository Analysis on {target}[/bold blue]")
+
+    # The summaries, once they are done. Nobody wants to wait for them twice.
+    finished = ""
 
     # ── RAG-accelerated path ─────────────────────────────────────────────
     if use_rag:
@@ -165,6 +186,7 @@ def repo_analysis_cmd(
             if item.is_file() and item.suffix.lower() in LANGUAGE_MAPPING:
                 if not is_ignored(item):
                     valid_files.append(item)
+        valid_files = keep_inside(valid_files, target)
 
         if not valid_files:
             console.print(
@@ -177,19 +199,26 @@ def repo_analysis_cmd(
         for filepath in valid_files:
             rel_path = filepath.relative_to(target).as_posix()
             try:
-                content = filepath.read_text(errors="replace")
-            except OSError as e:
-                console.print(
-                    f"[yellow]Warning: Could not read {rel_path}: {e}[/yellow]"
-                )
+                content = read_source(filepath)
+            except UnreadableFileError as error:
+                console.print(Text(f"Warning: {error}", style="yellow"))
                 continue
             if content.strip():
                 contents[rel_path] = content
         contents = _shorten_files(contents)
         preflight(console, "fast", contents)
+        tree_structure = "\n".join(
+            file_path.relative_to(target).as_posix() for file_path in valid_files
+        )
+        ask_beforehand(
+            console,
+            "default",
+            f"The report needs the summaries of {len(contents)} files.",
+            estimate_tokens(tree_structure) + _SUMMARY * len(contents),
+        )
 
         file_summaries: list[str] = []
-        cut = 0
+        cuts: list[Cut] = []
         used: list[Usage] = []
         started = time.monotonic()
 
@@ -211,7 +240,7 @@ def repo_analysis_cmd(
                 try:
                     summary = gen_service.summarize_file(content)
                     file_summaries.append(f"### {rel_path}\n{summary.text}")
-                    cut += summary.is_cut
+                    cuts += [summary.cut] if summary.cut else []
                     used += [summary.usage] if summary.usage else []
                 except REQUEST_SPECIFIC_ERRORS as error:
                     file_summaries.append(f"### {rel_path}\n(Failed to summarize)")
@@ -226,43 +255,55 @@ def repo_analysis_cmd(
             sum(usage.output_tokens for usage in used),
         )
         show_usage(console, "fast", total if used else None, time.monotonic() - started)
-        if cut:
-            warn_about_limit(
-                f"{cut} of {len(file_summaries)} summaries end too early: they", "fast"
-            )
+        for cut in dict.fromkeys(cuts):
+            count = f"{cuts.count(cut)} of {len(file_summaries)}"
+            warn_about_cut(f"{count} summaries end too early: they", cut, "fast")
         if not file_summaries:
             console.print("[red]Failed to generate any file summaries.[/red]")
             raise typer.Exit(code=1)
 
-        tree_lines: list[str] = []
-        for file_path in valid_files:
-            tree_lines.append(file_path.relative_to(target).as_posix())
-        tree_structure = "\n".join(tree_lines)
-
         all_summaries = "\n\n".join(file_summaries)
+        if get_route("default").locality != "local":
+            # Nobody needs a secret in them word by word, and the work is done.
+            guard = get_egress_guard()
+            all_summaries = guard.clean(all_summaries)
+            tree_structure = guard.clean(tree_structure)
+        finished = all_summaries
 
     # ── Reduce Phase: Architect Analysis ─────────────────────────────────
     console.print(
         "\n[bold magenta]Generating Global Architecture Report...[/bold magenta]\n"
     )
 
-    all_summaries, tree_structure = fit(
-        console, "default", "The analysis", all_summaries, tree_structure
-    )
-    texts = {"the list of files": tree_structure, "the summaries": all_summaries}
-    preflight(console, "default", texts)
-    events = gen_service.repo_architect_stream(
-        tree=tree_structure,
-        summaries=all_summaries,
-    )
-    report_content = render_answer(events, console, "default").strip()
+    try:
+        all_summaries, tree_structure = fit(
+            console, "default", "The analysis", all_summaries, tree_structure
+        )
+        texts = {"the list of files": tree_structure, "the summaries": all_summaries}
+        preflight(console, "default", texts)
+        events = gen_service.repo_architect_stream(
+            tree=tree_structure,
+            summaries=all_summaries,
+        )
+        report = show_answer(events, console, "default")
+    except DevtoolError as error:
+        if finished:
+            error.message += f" {_keep(finished, target)}"
+        raise
+    except typer.Exit:  # the user does not want to send them
+        if finished:
+            console.print(Text(_keep(finished, target), style="yellow"))
+        raise
 
     console.print("\n[bold green]Report generation complete![/bold green]")
 
-    if typer.confirm("Do you want to save this report as REPO_ANALYSIS.md?"):
+    question = "Do you want to save this report as REPO_ANALYSIS.md?"
+    if report.is_cut:
+        question = f"The report is not complete. {question}"
+    if typer.confirm(question):
         out_path = target / "REPO_ANALYSIS.md"
         try:
-            out_path.write_text(report_content)
+            out_path.write_text(report.text.strip())
             console.print(f"[green]Report saved to {out_path}[/green]")
         except Exception as e:
             console.print(f"[red]Failed to write file: {e}[/red]")

@@ -161,6 +161,25 @@ def test_code_goes_to_the_cloud_only_with_consent(user_file: Path) -> None:
             use("review")
 
 
+def test_nobody_else_is_asked_for_models_if_only_this_machine_is_allowed(
+    server: ScriptedAdapter, user_file: Path
+) -> None:
+    user_file.write_text("""
+[privacy]
+mode = "local-only"
+[providers.gpu]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+""")
+    config = container.get_config()
+    server.script = [reply(body={"models": [{"name": "gemma4"}]})]
+    with pytest.raises(PolicyError, match="gpu is not asked"):
+        container.list_models(config.providers["gpu"])
+    assert server.sent == []
+    [listed] = container.list_models(config.provider("ollama"))
+    assert listed["name"] == "gemma4"
+
+
 @pytest.mark.parametrize(
     ("used", "expected"),
     [
@@ -263,3 +282,56 @@ def test_the_config_is_read_again_for_the_next_command(
     assert container.get_route("review").model == "gemma4"
     apply()
     assert container.get_route("review").model == "other"
+
+
+# ── How much a model can read ────────────────────────────────────────────────
+
+WINDOWS = """
+[privacy]
+allow_cloud = true
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:8000/v1"
+[models]
+default = "openai/gpt-5"
+review = "anthropic/claude-sonnet-5-6"
+coding = "box/m"
+"""
+
+
+@pytest.fixture
+def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(name, "not-a-real-key")
+
+
+@pytest.mark.usefixtures("_keys")
+@pytest.mark.parametrize(
+    ("purpose", "setting", "expected"),
+    [
+        ("default", "", (128_000, "assumption")),
+        ("default", "context_window = 400_000", (400_000, "setting")),
+        ("review", "", (650_000, "model")),
+        ("review", "context_window = 50_000", (50_000, "setting")),
+        ("review", "context_window = 1_000_000", (650_000, "model")),
+    ],
+)
+def test_a_careful_guess_does_not_win_over_the_settings(
+    user_file: Path, purpose: str, setting: str, expected: tuple[int, str]
+) -> None:
+    user_file.write_text(f"{WINDOWS}[options.{purpose}]\n{setting}\n")
+    budget = container.get_budget(purpose, 10**9)
+    assert (budget.window, budget.source) == expected
+
+
+def test_a_small_server_of_ones_own_is_asked_in_time(
+    server: ScriptedAdapter, user_file: Path
+) -> None:
+    """Text that fits into a usual window can be too long for it."""
+    user_file.write_text(WINDOWS)
+    server.script = [reply(body={"data": [{"id": "m", "max_model_len": 4096}]})]
+    assert container.get_budget("coding", 1000).room > 1000
+    assert server.sent == []
+    budget = container.get_budget("coding", 2000)
+    assert (budget.window, budget.source) == (4096, "model")
+    assert budget.room < 2000

@@ -532,6 +532,7 @@ review = { provider = "ollama", endpoint = "http://10.0.0.5:11434", model = "big
     git = "devtool.utils.git_utils"
     mocker.patch(f"{git}.get_branch_diff", return_value=("+x = 1", "main"))
     mocker.patch(f"{git}.get_branch_files", return_value=[project / "a.py"])
+    mocker.patch("devtool.container.read_old_files", return_value=[])
     server.script = [reply(body=b'{"message":{"content":"Fine."},"done":true}\n')]
     result = _run("review", "--compare", "main")
     assert result.exit_code == 0

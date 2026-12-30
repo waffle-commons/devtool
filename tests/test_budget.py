@@ -10,6 +10,7 @@ import pytest
 from devtool.interfaces import GenerationOptions
 from devtool.services.budget import (
     Budget,
+    cut,
     estimate_tokens,
     fit_payload,
     make_budget,
@@ -65,16 +66,17 @@ def test_a_very_long_text_is_only_counted_in_part() -> None:
     ("window", "answer", "limit", "expected"),
     [
         # What the settings say counts, unless the model has a smaller window.
-        (4096, 512, None, Budget(4096, 3072)),
-        (4096, 512, 2048, Budget(2048, 1280)),
-        (4096, 512, 200_000, Budget(4096, 3072)),
+        (4096, 512, None, Budget(4096, 3072, "setting")),
+        (4096, 512, 2048, Budget(2048, 1280, "model")),
+        (4096, 512, 200_000, Budget(4096, 3072, "setting")),
+        (4096, 512, 4096, Budget(4096, 3072, "model")),  # a higher setting is no help
         # Without a setting: what the model has, or a careful guess.
-        (None, 512, 200_000, Budget(200_000, 198_288)),
-        (None, 512, None, Budget(8192, 6656)),
+        (None, 512, 200_000, Budget(200_000, 198_288, "model")),
+        (None, 512, None, Budget(8192, 6656, "assumption")),
         # The answer takes half of the window at most, and a quarter if it has no limit.
-        (4096, 9999, None, Budget(4096, 1536)),
-        (4096, None, None, Budget(4096, 2560)),
-        (4096, -1, None, Budget(4096, 2560)),
+        (4096, 9999, None, Budget(4096, 1536, "setting")),
+        (4096, None, None, Budget(4096, 2560, "setting")),
+        (4096, -1, None, Budget(4096, 2560, "setting")),
     ],
 )
 def test_how_much_fits(
@@ -84,14 +86,35 @@ def test_how_much_fits(
     assert make_budget(options, lambda: limit, LONG) == expected
 
 
-def test_the_server_is_only_asked_about_a_long_text() -> None:
+def test_what_a_model_can_read_at_least_is_no_limit_for_the_settings() -> None:
+    options = GenerationOptions(max_output_tokens=512)
+    guess = make_budget(options, lambda: None, LONG, least=128_000)
+    assert (guess.window, guess.source) == (128_000, "assumption")
+    known = make_budget(options, lambda: 64_000, LONG, least=128_000)
+    assert (known.window, known.source) == (64_000, "model")
+    larger = GenerationOptions(max_output_tokens=512, context_window=400_000)
+    chosen = make_budget(larger, lambda: None, LONG, least=128_000)
+    assert (chosen.window, chosen.source) == (400_000, "setting")
+
+
+@pytest.mark.parametrize(
+    ("window", "own_server", "short"),
+    [
+        (None, False, 6656),
+        (None, True, 3072),  # it may be set up for less than usual
+        (20_000, True, 6656),
+    ],
+)
+def test_the_server_is_only_asked_about_a_long_text(
+    window: int | None, own_server: bool, short: int
+) -> None:
     def ask() -> int:
         raise AssertionError("asked")
 
-    options = GenerationOptions(max_output_tokens=512)
-    assert make_budget(options, ask, 6656).room == 6656
+    options = GenerationOptions(max_output_tokens=512, context_window=window)
+    assert make_budget(options, ask, short, own_server=own_server).room == short
     with pytest.raises(AssertionError):
-        make_budget(options, ask, 6657)
+        make_budget(options, ask, short + 1, own_server=own_server)
 
 
 def test_a_text_is_shortened_with_a_mark() -> None:
@@ -99,6 +122,22 @@ def test_a_text_is_shortened_with_a_mark() -> None:
     short = shorten("word " * 101, 100)
     assert estimate_tokens(short) == 100
     assert short.startswith("word word") and short.endswith(MARK)
+
+
+def test_a_cut_never_goes_through_a_secret() -> None:
+    """The rest of a key would not look like one anymore, so nothing could stop it."""
+    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKE"
+    before = "x = 1\n" * 20
+    text = f"{before}aws_secret_access_key = {secret}\n" + "y = 2\n" * 200
+    for length in range(len(before), len(before) + 100):
+        start = cut(text, length)
+        assert len(start) <= length and text.startswith(start)
+        assert secret in start or "wJalr" not in start
+    for tokens in range(60, 140):
+        start = shorten(text, tokens)
+        assert secret in start or "wJalr" not in start
+        assert start.endswith("it does not fit.]")
+    assert cut(text, len(text)) == text
 
 
 def test_a_dense_start_counts_as_what_it_is() -> None:

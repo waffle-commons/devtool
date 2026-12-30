@@ -7,11 +7,16 @@ import typer
 from rich.console import Console
 
 from ..container import get_generation_service, protect
-from ..errors import REQUEST_SPECIFIC_ERRORS, SecretsDetectedError
+from ..errors import (
+    REQUEST_SPECIFIC_ERRORS,
+    TEXT_SPECIFIC_ERRORS,
+    UnreadableFileError,
+)
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
+from ..utils.text_files import read_document, read_source
 from ._errors import show_error
-from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
+from ._llm_helpers import fit, model_label, preflight, show_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -90,9 +95,9 @@ def testgen_cmd(
                 detected_framework = framework
 
         try:
-            source_code = current_file.read_text()
-        except Exception as e:
-            console.print(f"[red]Error reading {current_file}: {e}[/red]")
+            source_code = read_source(current_file)
+        except UnreadableFileError as error:
+            show_error(error)
             failed = True
             continue
 
@@ -115,15 +120,15 @@ def testgen_cmd(
         if default_dest.exists():
             protect([default_dest])
             try:
-                existing_test_content = default_dest.read_text()
-                is_update = True
-                console.print(
-                    f"[blue]Found existing test file at {default_dest}! Launching in UPDATE mode.[/blue]"
-                )
-            except Exception:
-                # Without its content, this counts as a new file. The old one is only
-                # replaced after a second question.
-                pass
+                existing_test_content = read_document(default_dest)
+            except UnreadableFileError as error:  # as a new file, it would be lost
+                show_error(error)
+                failed = True
+                continue
+            is_update = True
+            console.print(
+                f"[blue]Found existing test file at {default_dest}! Launching in UPDATE mode.[/blue]"
+            )
 
         console.print(
             f"[blue]Requesting tests from {model_label('coding')} "
@@ -150,7 +155,7 @@ def testgen_cmd(
                 str(current_file): source_code,
                 "the context from the index": rag_context,
             }
-            preflight(console, "coding", {**texts, **existing})
+            preflight(console, "coding", texts, documents=existing)
             events = gen_service.testgen_stream(
                 source_code=source_code,
                 language=detected_language,
@@ -158,9 +163,12 @@ def testgen_cmd(
                 existing_test_content=existing_test_content,
                 rag_context=rag_context or None,
             )
-            tests = render_answer(events, console, "coding")
-        except (*REQUEST_SPECIFIC_ERRORS, SecretsDetectedError) as error:
+            answer = show_answer(events, console, "coding")
+        except (*REQUEST_SPECIFIC_ERRORS, *TEXT_SPECIFIC_ERRORS) as error:
             show_error(error)
+            failed = True
+            continue
+        except typer.Exit:  # the user does not want to send this file
             failed = True
             continue
 
@@ -171,6 +179,8 @@ def testgen_cmd(
                 f"Do you want to save this new test file for {current_file.name}?"
             )
 
+        if answer.is_cut:
+            confirm_msg = f"The tests are not complete. {confirm_msg}"
         if typer.confirm(confirm_msg):
             dest_input = typer.prompt(
                 "Enter destination path:", default=str(default_dest)
@@ -186,7 +196,7 @@ def testgen_cmd(
 
             try:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
-                final_content = tests.strip()
+                final_content = answer.text.strip()
                 if final_content.startswith("```"):
                     lines = final_content.splitlines()
                     if len(lines) >= 2 and lines[-1].startswith("```"):

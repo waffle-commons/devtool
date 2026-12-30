@@ -6,8 +6,10 @@ import pytest
 from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError
-from devtool.interfaces import Completion
+from devtool.interfaces import CUTS, Completion
 from devtool.main import app
+
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -59,6 +61,20 @@ class TestCommitCommand:
             result = runner.invoke(app, ["commit"], input="y\n")
         assert result.exit_code == 0
         assert "Commit applied successfully" in result.output
+
+    @pytest.mark.parametrize("reason", ["content_filter", "error", "window"])
+    def test_another_reason_for_a_cut_message_is_named(self, mock_git, reason):
+        mock_svc = _make_gen_service_mock("feat: add a", stop_reason=reason)
+        with (
+            patch("devtool.commands.commit.git_utils", mock_git),
+            patch(
+                "devtool.commands.commit.get_generation_service", return_value=mock_svc
+            ),
+        ):
+            result = runner.invoke(app, ["commit"], input="N\n")
+        cause = CUTS[reason].cause
+        assert f"The message stops here because it {cause}." in flat(result.stderr)
+        assert "[options.fast]" not in result.stderr
 
     @pytest.mark.parametrize(("reason", "warned"), [("length", True), ("end", False)])
     def test_a_message_that_was_cut_is_reported(self, mock_git, reason, warned):

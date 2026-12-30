@@ -187,6 +187,29 @@ class TestDocgenCommand:
         assert result.exit_code == 0
         assert "discarded" in result.output or "yellow" in result.output
 
+    @pytest.mark.parametrize("before", ["Old content", None])
+    @pytest.mark.parametrize("said", ["\n", "y\n\n"])
+    def test_half_a_document_is_only_saved_on_request(
+        self, tmp_path: Path, mocker, before: str | None, said: str
+    ) -> None:
+        """Test that the question names the problem, and that Enter means no."""
+        (tmp_path / "a.py").write_text("x = 1")
+        path = tmp_path / "docs" / "howto" / "a.md"
+        if before:
+            path.parent.mkdir(parents=True)
+            path.write_text(before)
+        service = mocker.patch("devtool.commands.docgen.get_generation_service")
+        half = answer("# How-to\nDo th", stop_reason="length")
+        service.return_value.docgen_stream.return_value = half
+        arguments = ["docgen", str(tmp_path / "a.py"), "--type", "howto"]
+        arguments += ["--output-dir", str(tmp_path / "docs")]
+        result = runner.invoke(app, arguments, input=said)
+        assert result.exit_code == 0
+        question = "Overwrite" if before else "Save to"
+        assert f"The document is not complete. {question}" in flat(result.output)
+        expected = "# How-to\nDo th" if said.startswith("y") else before
+        assert (path.read_text() if path.exists() else None) == expected
+
     def test_existing_doc_found_triggers_update_mode(
         self, tmp_path: Path, mocker
     ) -> None:
@@ -316,14 +339,21 @@ class TestDocgenCommand:
         source_file = tmp_path / "unreadable.py"
         source_file.write_text("content")
 
-        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        read_bytes = Path.read_bytes
+
+        def _read_bytes(path: Path) -> bytes:
+            if path.name == source_file.name:
+                raise PermissionError("denied")
+            return read_bytes(path)
+
+        with patch.object(Path, "read_bytes", _read_bytes):
             result = runner.invoke(
                 app,
                 ["docgen", str(source_file), "--type", "tutorial"],
             )
 
         assert result.exit_code == 1
-        assert "Error" in result.output or "reading" in result.output
+        assert "Error reading" in result.output
 
     def test_empty_llm_response_exits_1(self, tmp_path: Path, mocker) -> None:
         """Test that empty LLM response exits with code 1."""

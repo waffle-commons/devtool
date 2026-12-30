@@ -13,6 +13,7 @@ from ..errors import (
     DevtoolError,
     IndexMismatchError,
     ProviderResponseError,
+    UnreadableFileError,
 )
 from ..interfaces import IEmbeddingModel, IIndexStore
 from ..utils.index_files import (
@@ -25,7 +26,8 @@ from ..utils.index_files import (
     remove_index,
     save_index,
 )
-from ..utils.path_utils import is_ignored_path
+from ..utils.path_utils import is_ignored_path, split_strays
+from ..utils.text_files import read_source
 from .ast_chunker import CHUNKER_VERSION, chunk_file
 
 # ── Constants ────────────────────────────────────────────────────────────────
@@ -145,6 +147,10 @@ class RAGService:
         is_sent: Tells whether what a search finds goes to another machine. Then only
             what the files still say counts: the rules around a file are for its content
             as it is now, and those of another branch are not known.
+        clean: Takes a file and its chunks, and returns the chunks as the embedding model
+            may get them.
+        screen: Takes the name of a file, its content and some of its chunks, and returns
+            them as another machine may get them. It raises an error if it may not.
 
     Attributes:
         outdated: The files of which something was left out for that reason.
@@ -152,6 +158,7 @@ class RAGService:
             no usable vector for it.
         shortened: The files that have chunks which are too long for the model. The new
             index only knows how those start.
+        strays: The links that lead out of the repository. The new index does not know them.
     """
 
     def __init__(
@@ -160,15 +167,24 @@ class RAGService:
         store: IIndexStore,
         protect: Callable[[Iterable[Path]], None] = lambda files: None,
         is_sent: Callable[[], bool] = lambda: False,
+        clean: Callable[[str, Sequence[str]], list[str]] = lambda whole, parts: [
+            *parts
+        ],
+        screen: Callable[[str, str, Sequence[str]], list[str]] = (
+            lambda name, whole, parts: [*parts]
+        ),
     ):
         self._embedder = embedder
         self._store = store
         self._protect = protect
         self._is_sent = is_sent
+        self._clean = clean
+        self._screen = screen
         self._loaded: dict[Path, tuple[Any, list[dict[str, Any]]]] = {}
         self.outdated: set[str] = set()
         self.skipped: set[str] = set()
         self.shortened: set[str] = set()
+        self.strays: set[str] = set()
 
     # -- Queries -----------------------------------------------------------
 
@@ -209,16 +225,32 @@ class RAGService:
         self._protect({root / file for file in files})
         return sorted(files)
 
-    def _protect_entries(self, root: Path, entries: Iterable[dict[str, Any]]) -> None:
-        self._protect({root / entry["file"] for entry in entries})
+    def _admit(
+        self, target_dir: str, results: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        """Return what a search found as it may be used.
+
+        If it goes to another machine, it loses its secrets. A chunk can have a piece of a
+        key that does not look like one, so this needs the whole file.
+        """
+        root = Path(target_dir).resolve()
+        self._protect({root / result["file"] for result in results})
+        if not self._is_sent():
+            return results
+        for result in results:
+            name, text = result["file"], result["text"]
+            whole = self._read_current(root, result) or text
+            [result["text"]] = self._screen(name, whole, [text])
+        return results
 
     @staticmethod
-    def _is_current(root: Path, entry: dict[str, Any]) -> bool:
-        """Tell whether a file still contains the chunk that was made from it."""
+    def _read_current(root: Path, entry: dict[str, Any]) -> str | None:
+        """Return the content of a file, if it still has the chunk that was made from it."""
         try:
-            return entry["text"] in (root / entry["file"]).read_text(errors="replace")
-        except OSError:
-            return False
+            content = read_source(root / entry["file"])
+        except UnreadableFileError:
+            return None
+        return content if entry["text"] in content else None
 
     @property
     def _label(self) -> str:
@@ -309,7 +341,38 @@ class RAGService:
 
     # -- Full build --------------------------------------------------------
 
-    def _embed_all(self, chunks: Sequence[dict[str, Any]]) -> Iterator[list[float]]:
+    def _find_files(self, root: Path) -> list[Path]:
+        """List the files to index."""
+        files, strays = split_strays(_collect_source_files(root), root)
+        self.strays = {str(link.relative_to(root)) for link in strays}
+        return files
+
+    def _read_chunks(
+        self, root: Path, files: Iterable[Path]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Cut files into chunks.
+
+        Returns:
+            What the index keeps about each chunk, and its text for the embedding model.
+        """
+        entries: list[dict[str, Any]] = []
+        texts: list[str] = []
+        for file in files:
+            try:
+                content, mtime = read_source(file), file.stat().st_mtime
+            except (OSError, UnreadableFileError):
+                continue
+            chunks = chunk_file(file, content)
+            name = str(file.relative_to(root))
+            for number, chunk in enumerate(chunks):
+                entry = {"file": name, "chunk_index": number, "mtime": mtime, **chunk}
+                entries.append(entry)
+            texts += self._clean(content, [chunk["text"] for chunk in chunks])
+        return entries, texts
+
+    def _embed_all(
+        self, chunks: Sequence[dict[str, Any]], texts: Sequence[str]
+    ) -> Iterator[list[float]]:
         """Compute the vector of each chunk, with several chunks per request.
 
         A server can refuse a batch, or take too long for it, although it accepts each of
@@ -317,10 +380,10 @@ class RAGService:
         """
         self.shortened = set()
         size, done = BATCH_SIZE, 0
-        while done < len(chunks):
-            batch = chunks[done : done + size]
+        while done < len(texts):
+            batch = texts[done : done + size]
             try:
-                vectors = self._embed_together(batch)
+                vectors = self._embed_together(batch, chunks[done]["file"])
             except REQUEST_SPECIFIC_ERRORS:
                 if len(batch) == 1:
                     raise
@@ -329,12 +392,13 @@ class RAGService:
             yield from map(_to_unit, vectors)
             done += len(batch)
 
-    def _embed_together(self, chunks: Sequence[dict[str, Any]]) -> list[list[float]]:
-        if len(chunks) > 1:
-            return self._embedder.embed_batch([chunk["text"] for chunk in chunks])
-        vector, is_shortened = self._embedder.embed_start(chunks[0]["text"])
+    def _embed_together(self, texts: Sequence[str], first: str) -> list[list[float]]:
+        """Compute one vector per text. *first* is the file that the first one is from."""
+        if len(texts) > 1:
+            return self._embedder.embed_batch(texts)
+        vector, is_shortened = self._embedder.embed_start(texts[0])
         if is_shortened:
-            self.shortened.add(chunks[0]["file"])
+            self.shortened.add(first)
         return [vector]
 
     def build_index(
@@ -354,36 +418,16 @@ class RAGService:
             How many chunks the index has.
         """
         root = Path(target_dir).resolve()
-        source_files = _collect_source_files(root)
+        source_files = self._find_files(root)
         self._protect(source_files)
-
-        metadata: list[dict[str, Any]] = []
-
-        for filepath in source_files:
-            try:
-                content = filepath.read_text(errors="replace")
-            except Exception:
-                continue
-            relative = str(filepath.relative_to(root))
-            file_mtime = filepath.stat().st_mtime
-            ast_chunks = chunk_file(filepath, content)
-            for idx, chunk_dict in enumerate(ast_chunks):
-                metadata.append(
-                    {
-                        "file": relative,
-                        "chunk_index": idx,
-                        "mtime": file_mtime,
-                        **chunk_dict,
-                    }
-                )
-
+        metadata, texts = self._read_chunks(root, source_files)
         if not metadata:
             return 0
         check_writable(root)
 
         total = len(metadata)
         embeddings: list[list[float]] = []
-        for i, vec in enumerate(self._embed_all(metadata)):
+        for i, vec in enumerate(self._embed_all(metadata, texts)):
             embeddings.append(vec)
             if progress_callback is not None:
                 progress_callback(i + 1, total, metadata[i]["file"])
@@ -465,7 +509,7 @@ class RAGService:
             mtime = entry.get("mtime", 0.0)
             old_mtimes[entry["file"]] = max(old_mtimes.get(entry["file"], 0.0), mtime)
 
-        source_files = _collect_source_files(root)
+        source_files = self._find_files(root)
         current_files: dict[str, Path] = {
             str(fp.relative_to(root)): fp for fp in source_files
         }
@@ -490,30 +534,14 @@ class RAGService:
                 kept_metadata.append(entry)
 
         # Chunk + embed new/changed files
-        self._protect([current_files[rel] for rel in new_or_changed])
+        changed = [current_files[rel] for rel in new_or_changed]
+        self._protect(changed)
         check_writable(root)
-        new_metadata: list[dict[str, Any]] = []
-        for rel in new_or_changed:
-            fp = current_files[rel]
-            try:
-                content = fp.read_text(errors="replace")
-            except Exception:
-                continue
-            file_mtime = fp.stat().st_mtime
-            ast_chunks = chunk_file(fp, content)
-            for idx, chunk_dict in enumerate(ast_chunks):
-                new_metadata.append(
-                    {
-                        "file": rel,
-                        "chunk_index": idx,
-                        "mtime": file_mtime,
-                        **chunk_dict,
-                    }
-                )
+        new_metadata, texts = self._read_chunks(root, changed)
 
         new_embeddings: list[list[float]] = []
         total_new = len(new_metadata)
-        for i, vec in enumerate(self._embed_all(new_metadata)):
+        for i, vec in enumerate(self._embed_all(new_metadata, texts)):
             if i == 0 and old_metadata:
                 self._check_dimension(vec, old_index, target_dir)
             new_embeddings.append(vec)
@@ -563,12 +591,8 @@ class RAGService:
             List of result dicts with 'file', 'text', 'score' (the cosine similarity),
             'distance', and other metadata. Empty list if no chunks meet the threshold.
         """
-        results: list[dict[str, str]] = [
-            _describe(distance, entry)
-            for distance, entry in self._rank(query, target_dir, top_k, max_distance)
-        ]
-        self._protect_entries(Path(target_dir).resolve(), results)
-        return results
+        found = self._rank(query, target_dir, top_k, max_distance)
+        return self._admit(target_dir, [_describe(*result) for result in found])
 
     def closest_distance(self, query: str, target_dir: str = ".") -> float | None:
         """Return the distance of the closest chunk, or None if there is none to use."""
@@ -599,7 +623,7 @@ class RAGService:
             if distance > max_distance:
                 continue
             entry = metadata[number]
-            if is_sent and not self._is_current(root, entry):
+            if is_sent and self._read_current(root, entry) is None:
                 self.outdated.add(entry["file"])
                 continue
             found.append((distance, entry))
@@ -651,7 +675,7 @@ class RAGService:
                 min_score = min(min_score, confidence)
                 max_score = max(max_score, confidence)
 
-        self._protect_entries(Path(target_dir).resolve(), results)
+        results = self._admit(target_dir, results)
 
         # Build confidence report
         confidence_report = {

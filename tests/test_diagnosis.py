@@ -82,7 +82,8 @@ def test_nothing_is_asked_elsewhere_if_only_this_machine_is_allowed() -> None:
 )
 def test_a_provider_without_a_list_may_still_work(error: type[DevtoolError]) -> None:
     text = "box does not tell which models it has: HTTP 404."
-    assert judge_failure(BOX, error("HTTP 404.")) == Finding("doubtful", text)
+    finding = judge_failure(BOX, error("HTTP 404.", hint="Check the address."))
+    assert finding == Finding("doubtful", text, "Check the address.")
 
 
 @pytest.mark.parametrize(

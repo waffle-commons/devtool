@@ -21,7 +21,7 @@ class AskedCapabilities(Capabilities):
         known: The other capabilities.
     """
 
-    def __init__(self, ask: Callable[[], int | None], **known: bool) -> None:
+    def __init__(self, ask: Callable[[], int | None], **known: Any) -> None:
         super().__init__(**known)
         del vars(self)["max_context"]  # the property takes the place of the field
         vars(self)["_ask"] = ask

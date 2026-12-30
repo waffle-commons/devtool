@@ -126,7 +126,8 @@ def test_an_answer(program: FakeProgram) -> None:
     info = model.info
     assert (info.provider_name, info.provider_type) == ("plan", "claude_code")
     assert (info.locality, info.access_mode) == ("cloud", "subscription")
-    assert info.capabilities.max_context == 200_000
+    known = info.capabilities  # the plan decides how much more it can read
+    assert (known.max_context, known.least_context) == (None, 130_000)
 
 
 def test_the_flags_that_leave_it_no_tools(program: FakeProgram) -> None:

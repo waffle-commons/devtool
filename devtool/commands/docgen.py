@@ -9,27 +9,31 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich.text import Text
 
 from ..container import get_generation_service, protect
+from ..errors import UnreadableFileError
 from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
 from ..utils.path_utils import join_source_files, list_source_files
+from ..utils.text_files import read_document, read_source
 from ._docgen_helpers import run_single_docgen
-from ._llm_helpers import fit, preflight, render_answer, show_routes
+from ._files import keep_inside
+from ._llm_helpers import find_refused, fit, preflight, show_answer, show_routes
 from ._options import uses_models
 
 console = Console()
 
 
 def _read_documents(paths: Iterable[Path]) -> dict[str, str]:
-    """Return the documents that exist. One that cannot be read is reported later."""
+    """Return the documents that can be updated. The others are reported later."""
     existing = [path for path in paths if path.is_file()]
     protect(existing)
     found: dict[str, str] = {}
     for path in existing:
-        with suppress(OSError):
-            found[str(path)] = path.read_text(errors="replace")
+        with suppress(UnreadableFileError):
+            found[str(path)] = read_document(path)
+    for name in find_refused("coding", found):
+        del found[name]
     return found
 
 
@@ -66,11 +70,7 @@ def docgen_cmd(
         raise typer.Exit(code=1)
 
     if root.is_file():
-        try:
-            source_code = root.read_text(errors="replace")
-        except Exception as e:
-            console.print(f"[red]Error reading file: {e}[/red]")
-            raise typer.Exit(code=1)
+        source_code = read_source(root)
         ext = root.suffix.lower()
         language = LANGUAGE_MAPPING.get(ext, {}).get("language", "Generic")
         stem = root.stem
@@ -78,7 +78,7 @@ def docgen_cmd(
         console.print(
             f"[blue]Collecting source files from [bold]{root}[/bold]...[/blue]"
         )
-        files = list_source_files(root)
+        files = keep_inside(list_source_files(root), root)
         protect(files)
         source_code = join_source_files(files)
         if not source_code.strip():
@@ -100,11 +100,7 @@ def docgen_cmd(
         existing_doc: Optional[str] = None
         if dest_path.exists():
             protect([dest_path])
-            try:
-                existing_doc = dest_path.read_text()
-            except (OSError, UnicodeError) as e:  # as a new document, it would be lost
-                console.print(Text(f"Error reading {dest_path}: {e}", style="red"))
-                raise typer.Exit(code=1)
+            existing_doc = read_document(dest_path)
             console.print(
                 f"[blue]Found existing doc at [bold]{dest_path}[/bold]. "
                 "Running in [bold]UPDATE[/bold] mode.[/blue]"
@@ -128,7 +124,7 @@ def docgen_cmd(
             whole=document,
         )
         texts = {"the source code": source_code, "the context": context_hint}
-        preflight(console, "coding", {**texts, **document})
+        preflight(console, "coding", texts, documents=document)
         console.print(f"[bold magenta]{doc_label} Output:[/bold magenta]\n")
 
         events = get_generation_service().docgen_stream(
@@ -138,18 +134,20 @@ def docgen_cmd(
             context_hint=context_hint,
             existing_doc=existing_doc,
         )
-        doc_content = render_answer(events, console, "coding").strip()
+        answer = show_answer(events, console, "coding")
 
         console.print(f"\n[bold green]{doc_label} generated![/bold green]")
         confirm_msg = (
             f"Overwrite '{dest_path}'?" if is_update else f"Save to '{dest_path}'?"
         )
-        if typer.confirm(confirm_msg, default=True):
+        if answer.is_cut:
+            confirm_msg = f"The document is not complete. {confirm_msg}"
+        if typer.confirm(confirm_msg, default=not answer.is_cut):
             alt = typer.prompt("Destination path", default=str(dest_path))
             dest_path = Path(alt)
             try:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
-                dest_path.write_text(doc_content)
+                dest_path.write_text(answer.text.strip())
                 console.print(f"[green]Saved -> {dest_path}[/green]")
             except Exception as e:
                 console.print(f"[red]Error saving file: {e}[/red]")
@@ -169,9 +167,8 @@ def docgen_cmd(
             )
         )
 
-        documents = _read_documents(
-            output_dir / t / f"{stem}.md" for t in ALL_DOC_TYPES
-        )
+        paths = [output_dir / t / f"{stem}.md" for t in ALL_DOC_TYPES]
+        documents = _read_documents(paths)
         source_code, context_hint = fit(
             console,
             "coding",
@@ -182,7 +179,11 @@ def docgen_cmd(
         )
         texts = {"the source code": source_code, "the context": context_hint}
         preflight(
-            console, "coding", {**texts, **documents}, requests=len(ALL_DOC_TYPES)
+            console,
+            "coding",
+            texts,
+            documents=documents,
+            requests=sum(str(p) in documents or not p.exists() for p in paths),
         )
 
         results: list[dict[str, str]] = []

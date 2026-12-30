@@ -30,7 +30,7 @@ from .secrets import is_key_reference
 
 # What an untrusted project may set freely: nothing here decides where code goes.
 _HARMLESS = ("general", "rag", "options")
-_HARMLESS_FOR_PROVIDERS = (*OPTION_NAMES, "keep_alive", "request_timeout")
+_HARMLESS_FOR_PROVIDERS = (*OPTION_NAMES, "options", "keep_alive", "request_timeout")
 _PLACES = {
     "local": "on this machine",
     "lan": "on your network",

@@ -215,6 +215,7 @@ def ask_cmd(
         5,
         "--top-k",
         "-k",
+        min=1,
         help="Number of relevant code chunks to retrieve.",
     ),
     target: str = typer.Option(
@@ -284,6 +285,7 @@ def ask_cmd(
         "The text from the index",
         "\n\n".join(context_parts),
         whole=asked,
+        rewritten=False,
     )
     texts = {**asked, "the text from the index": context_block}
     preflight(console, "default", texts)

@@ -28,6 +28,7 @@ from devtool.interfaces import (
     StreamEvent,
     Usage,
 )
+from devtool.services.budget import INSTRUCTIONS, estimate_tokens, make_budget
 from devtool.utils.providers.anthropic import AnthropicLanguageModel
 
 from .http_fakes import make, reply
@@ -210,16 +211,39 @@ def test_info(url: str, locality: str, access: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("model", "window"),
+    ("model", "window", "least"),
     [
-        ("claude-haiku-5-5", 200_000),
-        ("us.anthropic.claude-x", 200_000),
-        ("qwen3", None),
+        ("claude-sonnet-5-6", 650_000, 130_000),
+        ("claude-haiku-5-5", 650_000, 130_000),
+        ("anthropic/claude-opus-4.6", 850_000, 130_000),
+        ("claude-haiku-4-5-20251001", 170_000, 130_000),
+        ("us.anthropic.claude-x", None, 130_000),  # one that nobody knows yet
+        ("qwen3", None, None),
     ],
 )
-def test_how_much_a_model_can_read(model: str, window: int | None) -> None:
-    http = make()[0]
-    assert AnthropicLanguageModel(http, model).info.capabilities.max_context == window
+def test_how_much_a_model_can_read(
+    model: str, window: int | None, least: int | None
+) -> None:
+    known = AnthropicLanguageModel(make()[0], model).info.capabilities
+    assert (known.max_context, known.least_context) == (window, least)
+
+
+@pytest.mark.parametrize(
+    ("model", "window", "characters"),
+    [
+        ("claude-opus-5-6", 1_000_000, 2.5),
+        ("claude-opus-4-6", 1_000_000, 3.4),
+        ("claude-haiku-4-5", 200_000, 3.4),
+    ],
+)
+def test_a_full_request_really_fits(model: str, window: int, characters: float) -> None:
+    """With the numbers of the documentation: a token of Claude is shorter than others."""
+    options = GenerationOptions(max_output_tokens=32_000)
+    known = AnthropicLanguageModel(make()[0], model).info.capabilities
+    room = make_budget(options, lambda: known.max_context, 10**9).room
+    prose = "Reads the settings of the user, and checks that they are right. "
+    sent = room * len(prose) / estimate_tokens(prose)
+    assert 0.8 * window < sent / characters + INSTRUCTIONS + 32_000 < window
 
 
 # ── The answer ───────────────────────────────────────────────────────────────

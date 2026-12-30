@@ -107,7 +107,9 @@ def is_address(value: Any) -> bool:
     except ValueError:
         return False
     is_clear = bool(_HOST.fullmatch(parts.hostname or "")) and "\\" not in value
-    return parts.scheme in ("http", "https") and is_clear
+    # Requests go to paths below it, so it cannot end in a question.
+    is_root = not parts.query and not parts.fragment
+    return parts.scheme in ("http", "https") and is_clear and is_root
 
 
 def _is_key(value: Any) -> bool:
@@ -157,8 +159,8 @@ DURATION = Value(
     lambda value: is_text(value) or type(value) is int,
 )
 ADDRESS = Value(
-    'an address in plain letters such as "http://localhost:11434", or a reference such '
-    'as "ENV:MY_URL"',
+    'an address in plain letters and without "?", such as "http://localhost:11434", or '
+    'a reference such as "ENV:MY_URL"',
     is_address,
 )
 KEY = Value(
@@ -195,6 +197,7 @@ _OPTIONS: Mapping[str, Node] = {
     ),
     "reasoning": one_of("off", "low", "medium", "high", "max"),
 }
+_TASK_OPTIONS = Table(dict.fromkeys(GENERATION_PURPOSES, Table(_OPTIONS)))
 _ROUTES = Table(dict.fromkeys(PURPOSES, REFERENCE))
 
 SCHEMA = Table(
@@ -236,13 +239,14 @@ SCHEMA = Table(
                     "engine": one_of("fastembed"),
                     "revision": COMMIT,
                     **_OPTIONS,
+                    "options": _TASK_OPTIONS,
                 }
             )
         ),
         "models": _ROUTES,
         "profiles": Named(_ROUTES),
         "aliases": Named(REFERENCE),
-        "options": Table(dict.fromkeys(GENERATION_PURPOSES, Table(_OPTIONS))),
+        "options": _TASK_OPTIONS,
         "model_options": Named(Table(_OPTIONS)),
     }
 )

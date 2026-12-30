@@ -10,6 +10,7 @@ import pytest
 from devtool.config.providers import OPTIONAL_FIELDS
 from devtool.errors import (
     AuthenticationError,
+    ContextLengthExceededError,
     ModelNotFoundError,
     ProviderResponseError,
     RequestRefusedError,
@@ -38,9 +39,9 @@ def delta(content: Any, reason: str | None = None) -> dict[str, Any]:
     return {"choices": [{"delta": {"content": content}, "finish_reason": reason}]}
 
 
-def sse(*parts: Any, end: str = "\n\n") -> bytes:
-    lines = (p if isinstance(p, str) else f"data: {json.dumps(p)}" for p in parts)
-    return "".join(line + end for line in lines).encode()
+def sse(*parts: Any, end: str = "\n\n", marker: str = "data: [DONE]") -> bytes:
+    lines = [p if isinstance(p, str) else f"data: {json.dumps(p)}" for p in parts]
+    return "".join(line + end for line in (*lines, marker)).encode()
 
 
 def model(*script: Any, url: str = URL, **kwargs: Any):
@@ -178,10 +179,39 @@ class TestAnswer:
         llm, _ = model(reply(body=sse(delta("a"), "data: [DONE]", delta("b"))))
         assert text(llm) == "a"
 
+    def test_a_stream_without_any_end_has_broken_off(self):
+        """Some servers close the connection after each answer, and also if they fail."""
+        llm, _ = model(reply(body=sse(delta("INSERT INTO t VAL"), marker="")))
+        events = llm.stream_events(ASK)
+        assert next(events).text == "INSERT INTO t VAL"
+        with pytest.raises(ProviderResponseError, match="in the middle of the answer"):
+            next(events)
+
+    @pytest.mark.parametrize("reason", ["stop", "eos_token"])
+    def test_the_reason_is_enough_of_an_end(self, reason):
+        llm, _ = model(reply(body=sse(delta("ok"), delta(None, reason), marker="")))
+        assert text(llm) == "ok"
+
     def test_unusable_events_are_skipped(self):
         parts = ("data: oops", {"id": "x"}, {"choices": None}, delta("ok"))
         llm, _ = model(reply(body=sse(*parts)))
         assert text(llm) == "ok"
+
+    @pytest.mark.parametrize(
+        ("theirs", "ours"),
+        [
+            ("stop", "end"),
+            ("length", "length"),
+            ("content_filter", "content_filter"),
+            ("model_length", "window"),  # Mistral
+            ("abort", "aborted"),  # SGLang
+            ("eos_token", "eos_token"),  # Text Generation Inference
+        ],
+    )
+    def test_why_an_answer_ends(self, theirs, ours):
+        choice = {"message": {"content": "Hi"}, "finish_reason": theirs}
+        llm, _ = model(reply(body={"choices": [choice]}))
+        assert llm.complete(ASK).stop_reason == ours
 
     def test_a_null_answer_is_empty(self):
         answer = {"choices": [{"message": {"content": None}, "finish_reason": "stop"}]}
@@ -371,6 +401,49 @@ class TestRefusedFields:
             next(events)
         assert len(adapter.sent) == 1
 
+    WINDOW = (
+        "This model's maximum context length is 4096 tokens. However, you requested 4337 "
+        "tokens (241 in the messages, 4096 in the completion)."
+    )
+    MODELS = {"data": [{"id": "gpt", "max_model_len": 4096}]}
+
+    def test_a_limit_that_takes_the_whole_window(self):
+        """vLLM wants the text and the longest answer to fit together."""
+        llm, adapter = model(
+            refusal(self.WINDOW), reply(body=self.MODELS), answer(), answer()
+        )
+        for _ in range(2):
+            assert ask(llm, max_output_tokens=4096).text == "ok"
+        asked = [request.url for request, _ in adapter.sent]
+        chat = f"{URL}/chat/completions"
+        assert asked == [chat, f"{URL}/models", chat, chat]
+        limits = [adapter.payload(number)["max_tokens"] for number in (0, 2, 3)]
+        assert limits == [4096, 2048, 2048]  # it remembers
+
+    @pytest.mark.parametrize(
+        ("options", "chats"),
+        [
+            ({"max_output_tokens": 4096}, 2),
+            ({"max_output_tokens": 2048}, 1),
+            ({"max_output_tokens": -1}, 1),
+            ({}, 1),
+            ({"max_output_tokens": 4096, "extra": {"max_tokens": 4000}}, 2),
+        ],
+    )
+    def test_a_text_that_is_too_long_by_itself(self, options, chats):
+        script = [refusal(self.WINDOW), reply(body=self.MODELS), refusal(self.WINDOW)]
+        llm, adapter = model(*script)
+        with pytest.raises(ContextLengthExceededError, match="4337 tokens"):
+            ask(llm, **options)
+        urls = [request.url for request, _ in adapter.sent]
+        assert urls.count(f"{URL}/chat/completions") == chats
+
+    def test_a_window_that_nobody_knows(self):
+        nothing = [reply(body={"data": []}), reply(404), reply(404)]
+        llm, adapter = model(refusal(self.WINDOW), *nothing)
+        with pytest.raises(ContextLengthExceededError, match="4337 tokens"):
+            ask(llm, max_output_tokens=4096)
+
     def test_a_field_that_cannot_be_left_out(self):
         complaint = refusal(self.TEMPERATURE)
         llm, adapter = model(complaint, refusal(self.TEMPERATURE))
@@ -414,9 +487,10 @@ class TestContextWindow:
             assert llm.info.capabilities.max_context == size
         assert [request.url for request, _ in adapter.sent] == [f"{URL}/models"]
 
-    def test_nobody_is_asked_if_it_is_known(self):
-        llm, adapter = model(max_context=128_000)
-        assert llm.info.capabilities.max_context == 128_000
+    def test_nobody_is_asked_if_the_api_does_not_tell_it(self):
+        llm, adapter = model(least_context=128_000)
+        known = llm.info.capabilities
+        assert (known.max_context, known.least_context) == (None, 128_000)
         assert adapter.sent == []
 
     def test_another_name_of_a_model(self):
@@ -508,6 +582,13 @@ class TestListModels:
         llm, adapter = model(reply(body={"data": [{"id": "gpt"}]}))
         assert llm.list_models() == [{"id": "gpt"}]
         assert adapter.sent[0][0].url == f"{URL}/models"
+
+    def test_a_list_without_an_object_around_it(self):
+        """Together answers like that. The window of a model is in there too."""
+        listed = [{"id": "gpt", "context_length": 131072}]
+        llm, _ = model(reply(body=listed), reply(body=listed))
+        assert llm.list_models() == listed
+        assert llm.info.capabilities.max_context == 131072
 
     def test_a_refused_key(self):
         llm, _ = model(reply(401, {"error": {"message": "bad key"}}))

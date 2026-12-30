@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from ..utils.toml_writer import Inline
-from .model import BUILTIN_PROVIDER, GENERATION_PURPOSES, PURPOSES
+from .model import BUILTIN_OPTIONS, BUILTIN_PROVIDER, GENERATION_PURPOSES, PURPOSES
 from .providers import PRESETS, ProviderConfig, api_root, expand, is_cloud_model
 from .schema import (
     ADDRESS,
@@ -265,10 +265,6 @@ def upgrade(data: Mapping[str, Any], *, of_project: bool) -> dict[str, Any]:
     """
     inference, ollama = data.get("inference", {}), data.get("ollama", {})
     settings = {**inference, **ollama}
-    options: dict[str, dict[str, int]] = {}
-    for old, (purpose, new) in _TOKEN_SETTINGS.items():
-        if old in ollama:
-            options.setdefault(purpose, {})[new] = _to_int(ollama[old])
     general: dict[str, Any] = {}
     if "request_timeout" in settings:
         general["request_timeout"] = _to_int(settings["request_timeout"])
@@ -277,6 +273,10 @@ def upgrade(data: Mapping[str, Any], *, of_project: bool) -> dict[str, Any]:
     backend = {k: v for k, v in settings.items() if k == "index_backend"}
 
     routes = _Routes(data, of_project)
+    limits = _read_limits(ollama, of_project)
+    if limits:  # other servers never got them
+        for name in routes.list_ollama():
+            routes.providers.setdefault(name, {})["options"] = limits
     privacy = dict(data.get("privacy", {}))
     is_sent = routes.reaches_cloud and not of_project
     if is_sent and privacy.get("mode") != "local-only":
@@ -290,9 +290,22 @@ def upgrade(data: Mapping[str, Any], *, of_project: bool) -> dict[str, Any]:
         "rag": backend,
         "providers": routes.providers,
         "models": routes.models,
-        "options": options,
     }
     return {name: value for name, value in result.items() if value}
+
+
+def _read_limits(ollama: Mapping[str, Any], of_project: bool) -> dict[str, Inline]:
+    """Return the limits for each purpose, without those that apply anyway.
+
+    In the file of a project, these stay: its readers can have limits of their own.
+    """
+    limits: dict[str, Inline] = {}
+    for old, (purpose, new) in _TOKEN_SETTINGS.items():
+        if old in ollama:
+            value = _to_int(ollama[old])
+            if of_project or value != getattr(BUILTIN_OPTIONS[purpose], new):
+                limits.setdefault(purpose, Inline())[new] = value
+    return limits
 
 
 class _Routes:
@@ -322,6 +335,15 @@ class _Routes:
         targets = self._find_targets(data.get("models", {}), inference.get("embedding"))
         for purpose, (name, model) in targets.items():
             self._route(purpose, name, model)
+
+    def list_ollama(self) -> list[str]:
+        """Name the Ollama servers that the file uses, or the built-in one."""
+        used = (self.main, *(route["provider"] for route in self.models.values()))
+        known = dict.fromkeys((*used, *self.providers))
+        kinds = {name: self.providers.get(name, {}).get("type") for name in known}
+        # Only the built-in one can have no definition.
+        names = [name for name, kind in kinds.items() if kind in ("ollama", None)]
+        return names or [BUILTIN_PROVIDER]
 
     # ── What does each kind of work ──────────────────────────────────────────
 

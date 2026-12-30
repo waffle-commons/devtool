@@ -17,6 +17,7 @@ from devtool.utils.path_utils import (
     join_source_files,
     list_source_files,
     real_path,
+    split_strays,
 )
 
 # ── is_ignored_path ──────────────────────────────────────────────────────────
@@ -102,6 +103,23 @@ class TestSourceFiles:
 
 
 # ── real_path ────────────────────────────────────────────────────────────────
+
+
+def test_links_out_of_a_repository(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    folder = root / "src"
+    folder.mkdir(parents=True)
+    for file in (tmp_path / "private.py", root / "b.py", folder / "a.py"):
+        file.write_text("x = 1")
+    (folder / "out.py").symlink_to(tmp_path / "private.py")
+    (folder / "up.py").symlink_to("../b.py")
+    (folder / "gone.py").symlink_to("missing")
+    names = ("a.py", "out.py", "up.py", "gone.py")
+    files = [folder / name for name in names]
+    # Without a repository, only the folder itself is known to belong to it.
+    assert split_strays(files, folder) == ([files[0], files[3]], files[1:3])
+    (root / ".git").mkdir()
+    assert split_strays(files, folder) == ([files[0], *files[2:]], [files[1]])
 
 
 def test_links_are_followed(tmp_path: Path) -> None:

@@ -7,13 +7,21 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service, protect
+from ..container import get_generation_service, get_local_scanner, protect
 from ..errors import DevtoolError
 from ..utils import git_utils
 from ..utils.path_utils import join_source_files, list_source_files
-from ..utils.secrets_scanner import SecretsScanner
+from ..utils.text_files import read_source
 from ._errors import show_error
-from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
+from ._files import keep_inside
+from ._llm_helpers import (
+    fit,
+    model_label,
+    preflight,
+    render_answer,
+    require_exact,
+    show_routes,
+)
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -63,7 +71,7 @@ def sec_audit_cmd(
 ) -> None:
     """Run an OWASP-focused security audit against a file, directory, or staged git diff."""
     purposes = ["review", *(["fast", "embedding"] if use_rag else [])]
-    show_routes(console, *purposes, exact=fix)
+    show_routes(console, *purposes)
     gen_service = get_generation_service()
 
     # ── 1. Gather the code/diff to audit ────────────────────────────────────
@@ -75,7 +83,7 @@ def sec_audit_cmd(
         if not code:
             console.print("[red]Failed to extract staged diff.[/red]")
             raise typer.Exit(code=1)
-        protect(git_utils.get_staged_files())
+        protect(git_utils.get_staged_files(), base="HEAD")
         target_label = "staged diff"
     else:
         target = path or Path(".")
@@ -84,17 +92,13 @@ def sec_audit_cmd(
             raise typer.Exit(code=1)
 
         if target.is_file():
-            try:
-                code = target.read_text(errors="replace")
-                target_label = str(target)
-            except Exception as e:
-                console.print(f"[red]Error reading file: {e}[/red]")
-                raise typer.Exit(code=1)
+            code = read_source(target)
+            target_label = str(target)
         else:
             console.print(
                 f"[blue]Collecting source files from [bold]{target}[/bold]...[/blue]"
             )
-            files = list_source_files(target)
+            files = keep_inside(list_source_files(target), target)
             protect(files)
             code = join_source_files(files)
             if not code.strip():
@@ -106,8 +110,7 @@ def sec_audit_cmd(
 
     # ── RFC 014: Pre-LLM secrets scanner ──────────────────────────────────────
     console.print("[blue]Scanning for exposed secrets...[/blue]")
-    scanner = SecretsScanner()
-    secrets = scanner.scan(code)
+    secrets = get_local_scanner().scan(code)
     if secrets:
         console.print("[bold red]✗ FATAL: Secrets detected in code![/bold red]")
         for secret in secrets:
@@ -121,6 +124,8 @@ def sec_audit_cmd(
         raise typer.Exit(code=1)
 
     # ── 2. Stream the audit ──────────────────────────────────────────────────
+    if fix:
+        require_exact("review")
     console.print(
         f"[bold blue]Running security audit on {target_label} "
         f"({model_label('review')})"

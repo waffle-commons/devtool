@@ -14,7 +14,7 @@ from ...interfaces import (
 from ..http_transport import HttpTransport
 from ..sse import parse_ndjson, parse_sse
 from ._claude_events import ClaudeEvents
-from ._claude_models import settings_for, window_of
+from ._claude_models import LEAST_WINDOW, settings_for, window_of
 from ._shared import given, to_events
 
 # The next one, 2026-10-21, rejects every temperature. Gateways may not know it yet.
@@ -52,7 +52,10 @@ class AnthropicLanguageModel(ILanguageModel):
             locality=http.locality,
             access_mode="api" if http.locality == "cloud" else "local",
             capabilities=Capabilities(
-                reasoning_stream=True, list_models=True, max_context=window_of(model)
+                reasoning_stream=True,
+                list_models=True,
+                max_context=window_of(model),
+                least_context=LEAST_WINDOW if "claude" in model else None,
             ),
         )
         self._http = http

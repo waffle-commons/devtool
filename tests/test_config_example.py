@@ -56,7 +56,7 @@ def test_the_example_as_it_is(user_file: Path) -> None:
 
 
 def test_all_examples_together(user_file: Path) -> None:
-    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 16
+    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 17
     config = _load(user_file, WITH_EXAMPLES)
     assert config.warnings == ()
     assert _routes(config) == {
@@ -66,6 +66,8 @@ def test_all_examples_together(user_file: Path) -> None:
     }
     assert config.options == BUILTIN_OPTIONS
     assert resolve_route("review", config).options.temperature == 0.2
+    here = config.providers["gpu"].purpose_options["review"]
+    assert here.context_window == 32768
     places = {name: config.provider(name).locality for name in config.providers}
     assert places == {
         "ollama": "local",

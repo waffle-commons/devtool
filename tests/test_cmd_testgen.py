@@ -3,12 +3,14 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
 
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -287,11 +289,19 @@ class TestTestgenCommand:
         assert (tmp_path / "test_b.py").read_text() == "def test_b(): ..."
 
     def test_an_unreadable_file_does_not_stop_the_others(
-        self, mock_git: MagicMock, tmp_path: Path
+        self, mock_git: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Test: a.py is not text → b.py is still done, and the exit code tells."""
+        """Test: a.py is not for us → b.py is still done, and the exit code tells."""
+        read_bytes = Path.read_bytes
+
+        def _read_bytes(path: Path) -> bytes:
+            if path.name == "a.py":
+                raise PermissionError("denied")
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", _read_bytes)
         result, mock_svc = self._run_batch(
-            mock_git, tmp_path, answer("def test_b(): ..."), answers="y\n\n", a=b"\xff"
+            mock_git, tmp_path, answer("def test_b(): ..."), answers="y\n\n"
         )
         assert result.exit_code == 1
         assert "Error reading" in result.output
@@ -373,6 +383,22 @@ class TestTestgenCommand:
 
         assert result.exit_code == 0
         assert "Discarded" in result.output
+
+    def test_half_of_the_tests_are_only_saved_on_request(self, tmp_path: Path) -> None:
+        """Test: the question names the problem, and Enter means no."""
+        (tmp_path / "example.py").write_text("def example():\n    pass\n")
+        tests = tmp_path / "test_example.py"
+        tests.write_text("old tests")
+        service = MagicMock()
+        half = answer("def test_exa", stop_reason="content_filter")
+        service.testgen_stream.return_value = half
+        with patch(
+            "devtool.commands.testgen.get_generation_service", return_value=service
+        ):
+            arguments = ["testgen", str(tmp_path / "example.py")]
+            result = runner.invoke(app, arguments, input="\n")
+        assert "The tests are not complete. Do you want to" in flat(result.output)
+        assert tests.read_text() == "old tests"
 
     def test_user_overrides_destination_path(self, tmp_path: Path) -> None:
         """Test: user provides custom destination path → saves to that location."""

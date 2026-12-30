@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from ..config.model import PrivacyConfig
-from ..errors import ConfirmationRequired, SecretsDetectedError
+from ..errors import ConfirmationRequired, PlaceholderError, SecretsDetectedError
 from ..interfaces import (
     ChatRequest,
     Completion,
@@ -27,24 +27,33 @@ _MAX_LISTED = 5
 class Outgoing:
     """Texts in the form in which they may leave.
 
-    ``secrets`` is the number of those that were left out. ``requests`` is how often the
-    texts are sent.
+    ``secrets`` is the number of those that were left out. Each of the ``requests`` has all
+    texts, but those that ``once`` names are only in one of them. ``added`` is about how
+    many tokens each request has besides the texts.
     """
 
     texts: Mapping[str, str]
     secrets: int = 0
     anonymized: bool = False
     requests: int = 1
+    once: frozenset[str] = frozenset()
+    added: int = 0
 
     @property
     def size(self) -> int:
-        """The number of bytes in one request."""
-        return sum(len(text.encode()) for text in self.texts.values())
+        """The number of bytes that the texts have in all requests."""
+        return self._add_up(lambda text: len(text.encode()))
 
     @property
     def tokens(self) -> int:
         """About how many tokens a model counts in all requests."""
-        return self.requests * sum(map(estimate_tokens, self.texts.values()))
+        return self._add_up(estimate_tokens) + self.requests * self.added
+
+    def _add_up(self, measure: Callable[[str], int]) -> int:
+        return sum(
+            measure(text) * (1 if name in self.once else self.requests)
+            for name, text in self.texts.items()
+        )
 
 
 class EgressGuard:
@@ -54,7 +63,7 @@ class EgressGuard:
         privacy: The rules.
         scanner: Finds the secrets.
         anonymizer: Replaces names and addresses, the same ones by the same placeholders.
-            It is only used if the rules say so.
+            It is only needed if the rules say so.
         is_confirmed: Tells whether the user agreed to send large texts in this run.
         project_exceptions: Whether the project has a list of harmless values. It does
             not count here, which the user has to know.
@@ -64,13 +73,13 @@ class EgressGuard:
         self,
         privacy: PrivacyConfig,
         scanner: SecretsScanner,
-        anonymizer: Anonymizer,
+        anonymizer: Anonymizer | None,
         is_confirmed: Callable[[], bool],
         project_exceptions: bool = False,
     ) -> None:
         self._privacy = privacy
         self._scanner = scanner
-        self._anonymizer = anonymizer
+        self._anonymizer = anonymizer if privacy.anonymize else None
         self._is_confirmed = is_confirmed
         self._project_exceptions = project_exceptions
 
@@ -98,24 +107,18 @@ class EgressGuard:
         cleaned: dict[str, str] = {}
         for name, text in texts.items():
             if text:
-                cleaned[name], found[name] = self._scanner.redact(text)
+                cleaned[name], found[name] = self._scanner.redact(_drop_nulls(text))
         if any(found.values()) and (exact or self._privacy.scan_secrets == "block"):
             raise self._refuse(found, receiver, exact)
-        if self._privacy.anonymize:
+        if self._anonymizer:
             for name, text in cleaned.items():
                 cleaned[name] = self._anonymizer.anonymize(text)
         count = sum(map(len, found.values()))
         return Outgoing(cleaned, count, self._privacy.anonymize, requests)
 
-    def needs_confirmation(self, outgoing: Outgoing, margin: int = 0) -> bool:
-        """Tell whether the user must agree first, because this is a lot.
-
-        Args:
-            outgoing: What is about to be sent.
-            margin: Tokens that will be added to each request.
-        """
-        tokens = outgoing.tokens + outgoing.requests * margin
-        is_large = tokens > self._privacy.confirm_above_tokens
+    def needs_confirmation(self, outgoing: Outgoing) -> bool:
+        """Tell whether the user must agree first, because this is a lot."""
+        is_large = outgoing.tokens > self._privacy.confirm_above_tokens
         return is_large and not self._is_confirmed()
 
     def refuse_unconfirmed(self, outgoing: Outgoing, receiver: str) -> None:
@@ -139,6 +142,72 @@ class EgressGuard:
             "confirm_above_tokens under [privacy].",
         )
 
+    def screen_parts(self, name: str, whole: str, parts: Sequence[str]) -> list[str]:
+        """Return parts of a file as they may be sent. See :meth:`clean_parts`.
+
+        Args:
+            name: The file, for the messages.
+            whole: What it contains.
+            parts: What was cut out of it.
+
+        Raises:
+            SecretsDetectedError: If one of them has a secret that may not be left out, or
+                a piece of it.
+        """
+        results = self._scanner.redact_parts(whole, parts)
+        found = {match for _, matches in results for match in matches}
+        if found and self._privacy.scan_secrets == "block":
+            raise self._refuse({name: sorted(found, key=_get_line)}, "", exact=False)
+        return [text for text, _ in results]
+
+    def clean_parts(self, whole: str, parts: Sequence[str]) -> list[str]:
+        """Return parts of a text without its secrets, whatever the rules say about them.
+
+        A piece of a key does not look like one, so this needs the whole text.
+        """
+        return [text for text, _ in self._scanner.redact_parts(whole, parts)]
+
+    def find_changes(
+        self, documents: Mapping[str, str | None], receiver: str
+    ) -> dict[str, PlaceholderError]:
+        """Return an error for each document that a model would not see as it is.
+
+        The model rewrites these files, so what is replaced on the way would be lost.
+
+        Args:
+            documents: The name of each file, and what is in it.
+            receiver: The name of the model that gets them.
+
+        Raises:
+            SecretsDetectedError: If there is a secret in one of them, and the rules say
+                that nothing is sent then.
+        """
+        sent = self.screen(documents, receiver).texts
+        return {
+            name: self._explain_change(name, text, receiver)
+            for name, text in documents.items()
+            if text and sent[name] != text
+        }
+
+    def _explain_change(self, name: str, text: str, receiver: str) -> PlaceholderError:
+        """Return the error for a document in which something would be replaced."""
+        secrets = self._scanner.scan(text)[:_MAX_LISTED]
+        if secrets:
+            listed = [f"{s.pattern_name} in line {s.line_number}" for s in secrets]
+            what = f"what looks like a secret ({', '.join(listed)})"
+            way_out = (
+                "remove it from the file. If it is harmless, add a pattern for it "
+            )
+            way_out += f"to ~/{IGNORE_FILE}."
+        else:
+            what = "the names and addresses in it"
+            way_out = "leave out --anonymize, or the setting anonymize."
+        return PlaceholderError(
+            f"{receiver} cannot update {name}: it would not see {what}, and write "
+            "placeholders into your file.",
+            hint=f"Use a model on this machine, or {way_out}",
+        )
+
     def _refuse(
         self, found: Mapping[str, list[SecretMatch]], receiver: str, exact: bool
     ) -> SecretsDetectedError:
@@ -160,17 +229,28 @@ class EgressGuard:
         if not exact:
             hint += ' With scan_secrets = "redact" under [privacy] in your own config, '
             hint += "devtool sends the text without it."
+        to = f" to {receiver}" if receiver else ""
         return SecretsDetectedError(
-            f"Nothing was sent to {receiver}, because this looks like a secret: {listed}.",
+            f"Nothing was sent{to}, because this looks like a secret: {listed}.",
             hint=hint,
         )
 
     def clean(self, text: str) -> str:
         """Return *text* without its secrets, whatever the rules say about them."""
-        cleaned = self._scanner.redact(text)[0]
-        return (
-            self._anonymizer.anonymize(cleaned) if self._privacy.anonymize else cleaned
-        )
+        cleaned = self._scanner.redact(_drop_nulls(text))[0]
+        return self._anonymizer.anonymize(cleaned) if self._anonymizer else cleaned
+
+
+def _drop_nulls(text: str) -> str:
+    """Remove what stands between the letters if a file is not in UTF-8 but in UTF-16.
+
+    No pattern for secrets matches such a text, although a model can read it.
+    """
+    return text.replace("\0", "")
+
+
+def _get_line(match: SecretMatch) -> int:
+    return match.line_number
 
 
 class GuardedLanguageModel(ILanguageModel):

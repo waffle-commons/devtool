@@ -12,14 +12,17 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from devtool.errors import DevtoolError
 from devtool.main import app
 from devtool.utils.git_utils import (
     get_branch_files,
     get_staged_diff,
     get_staged_files,
+    read_old_files,
 )
 
 from .http_fakes import ScriptedAdapter, reply
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -313,6 +316,127 @@ def test_a_file_that_leaves_a_protected_folder(
     assert result.exit_code == 1
     assert REFUSAL in result.stderr
     assert server.sent == []
+
+
+DIFFS = {
+    "commit": ("commit",),
+    "sec-audit": ("sec-audit", "--staged"),
+    "review": ("review", "--compare", "main"),
+    "review of the last commit": ("review", "--compare", "HEAD"),
+}
+
+
+@pytest.mark.parametrize("rule", [RULE, "[privacy]\nallow_cloud = false", "[privacy"])
+@pytest.mark.parametrize("name", DIFFS)
+def test_the_rules_of_a_folder_that_is_gone(
+    mono: Path, server: ScriptedAdapter, name: str, rule: str
+) -> None:
+    """All of its lines are in the diff, but the file with its rules is deleted too."""
+    (mono / "client" / ".devtool.toml").write_text(rule)
+    _git("commit", "-a", "-m", "rule", "--allow-empty")
+    _git("branch", "-f", "main")
+    _git("rm", "-r", "client")
+    (mono / "client").mkdir(exist_ok=True)  # as if something else was still in it
+    if name == "review":
+        _git("commit", "-m", "without the client")
+    result = _run(*DIFFS[name])
+    assert result.exit_code == 1
+    where = "commit " if name == "review" else "the last commit"
+    assert f"client/.devtool.toml in {where}" in result.stderr
+    assert server.sent == []
+    assert _run(*DIFFS[name], "-m", "ollama/tiny").exit_code != 1 or server.sent
+
+
+def test_the_rules_of_a_folder_that_was_not_checked_out(
+    mono: Path, server: ScriptedAdapter
+) -> None:
+    _change(mono / "client" / "app.py", staged=True, committed=True)
+    _git("sparse-checkout", "set", "--no-cone", "/*", "!/client/")
+    assert not (mono / "client").exists()
+    result = _run("review", "--compare", "main")
+    assert result.exit_code == 1
+    assert "client/.devtool.toml in commit " in result.stderr
+    assert "allows only models on this machine" in result.stderr
+    assert server.sent == []
+    server.script = [reply(body=ANSWER)]
+    _git("checkout", "-b", "other", "main")
+    _change(mono / "mine.py", staged=True, committed=True)
+    _run("review", "--compare", "main")
+    assert len(server.sent) == 1  # this one is not about the client
+
+
+def test_the_first_commit_of_all(
+    tmp_path: Path, user_file: Path, server: ScriptedAdapter, monkeypatch: Any
+) -> None:
+    """There is no older one that could have rules."""
+    user_file.write_text(MINE)
+    monkeypatch.chdir(tmp_path)
+    _git("init", "-b", "main")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    server.script = [reply(body=ANSWER)]
+    assert _run("commit").exit_code == 0
+    assert len(server.sent) == 1
+    assert read_old_files("a.py", "HEAD") == []
+
+
+def test_old_rules_that_git_does_not_tell(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(DevtoolError, match="git cannot find the old x files"):
+        read_old_files("x", "main")
+
+
+@pytest.mark.parametrize("name", DIFFS)
+def test_a_diff_has_only_what_is_in_the_repository(
+    mono: Path, server: ScriptedAdapter, name: str
+) -> None:
+    """Tools for encrypted files let git show what they contain, but nobody else may."""
+    decode = mono.parent / "decode.sh"
+    decode.write_text('#!/bin/sh\nrev "$1"\n')
+    other = mono.parent / "other.sh"
+    other.write_text("#!/bin/sh\necho another tool\n")
+    for tool in (decode, other):
+        tool.chmod(0o755)
+    _git("config", "diff.vault.textconv", str(decode))
+    _git("config", "diff.external", str(other))
+    _git("config", "color.ui", "always")
+    (mono / ".gitattributes").write_text("*.enc diff=vault\n")
+    (mono / "prod.enc").write_text("eno :drowssap\n")
+    _git("add", ".")
+    _git("commit", "-m", "encrypted")
+    _git("branch", "-f", "main")
+    (mono / "prod.enc").write_text("owt :drowssap\n")
+    _git("add", ".")
+    if name == "review":
+        _git("commit", "-m", "change")
+    server.script = [reply(body=ANSWER)]
+    _run(*DIFFS[name])
+    [(_, sent)] = _payloads(server)
+    assert "-eno :drowssap\\n+owt :drowssap" in sent
+    assert "password: two" not in sent and "another tool" not in sent
+
+
+@pytest.mark.parametrize("command", ["sec-audit", "docgen", "repo-analysis", "index"])
+def test_a_link_that_leads_out_of_the_repository(
+    mono: Path, server: ScriptedAdapter, command: str
+) -> None:
+    """Anybody can write a repository, and the files of the user are none of its business."""
+    _git("rm", "-r", "client")
+    private = mono.parent / "private.py"
+    private.write_text("private = 1\n")
+    (mono / "conf.py").symlink_to("../private.py")
+    (mono / "same.py").symlink_to("mine.py")
+    vectors = {"embeddings": [[1.0, 0.0]] * 2}  # for mine.py and same.py
+    server.script = [reply(body=vectors if command == "index" else ANSWER)] * 9
+    where = [] if command == "index" else ["."]
+    result = _run(command, *where)
+    assert "These links lead out of the repository" in flat(result.stderr)
+    assert "conf.py" in result.stderr and "same.py" not in result.stderr
+    sent = "".join(text for _, text in _payloads(server))
+    assert "private = 1" not in sent and "y = 1" in sent
+    server.sent.clear()
+    if command in ("sec-audit", "docgen"):  # the user can still ask for it by name
+        _run(command, "conf.py")
+        assert "private = 1" in "".join(text for _, text in _payloads(server))
 
 
 def test_the_settings_of_git_do_not_hide_a_file(

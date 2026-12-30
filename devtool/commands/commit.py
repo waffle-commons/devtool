@@ -4,16 +4,15 @@ import click
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service, protect
+from ..container import get_generation_service, get_local_scanner, protect
 from ..utils import git_utils
-from ..utils.secrets_scanner import SecretsScanner
 from ._llm_helpers import (
     fit,
     model_label,
     preflight,
     show_routes,
     wait_for_answer,
-    warn_about_limit,
+    warn_about_cut,
 )
 from ._options import uses_models
 
@@ -41,12 +40,11 @@ def commit_cmd() -> None:
     if not diff:
         console.print("[red]Failed to extract staged diff.[/red]")
         raise typer.Exit(code=1)
-    protect(git_utils.get_staged_files())
+    protect(git_utils.get_staged_files(), base="HEAD")
 
     # RFC 014: Pre-LLM secrets scanner
     console.print("[blue]Scanning for exposed secrets...[/blue]")
-    scanner = SecretsScanner()
-    secrets = scanner.scan(diff)
+    secrets = get_local_scanner().scan(diff)
     if secrets:
         console.print(
             "[bold red]✗ FATAL: Secrets detected in staged changes![/bold red]"
@@ -77,8 +75,8 @@ def commit_cmd() -> None:
 
     console.print("\n[bold green]Generated Commit Message:[/bold green]")
     console.print(f"[bold]{commit_msg}[/bold]\n")
-    if answer.is_cut:
-        warn_about_limit("The message stops here because it", "fast")
+    if answer.cut:
+        warn_about_cut("The message stops here because it", answer.cut, "fast")
 
     choice = typer.prompt(
         "Do you want to apply this commit? [y/N/edit]", default="N", show_default=False

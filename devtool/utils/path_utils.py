@@ -9,6 +9,9 @@ the set locally.
 from collections.abc import Iterable
 from pathlib import Path
 
+from ..errors import UnreadableFileError
+from .text_files import read_source
+
 # Directory *names* (not paths) that should be skipped during traversal.
 # Names are matched against directory components RELATIVE TO the scan root —
 # absolute-path components are never inspected, so a benign macOS temp path
@@ -96,13 +99,32 @@ def list_source_files(root: Path) -> list[Path]:
     ]
 
 
+def split_strays(files: Iterable[Path], root: Path) -> tuple[list[Path], list[Path]]:
+    """Separate the files below *root* from links that lead out of its repository.
+
+    Anybody can have written a repository, and a link in it can lead to any file that the
+    user may read.
+
+    Returns:
+        The files that are in the repository, and the links that lead out of it.
+    """
+    folder = real_path(root)
+    base = find_repo_root(folder) or folder
+    inside: list[Path] = []
+    strays: list[Path] = []
+    for file in files:
+        is_stray = file.is_symlink() and not real_path(file).is_relative_to(base)
+        (strays if is_stray else inside).append(file)
+    return inside, strays
+
+
 def join_source_files(files: Iterable[Path]) -> str:
     """Return the content of *files*, each under its name. Unreadable ones are left out."""
     parts: list[str] = []
     for file in files:
         try:
-            parts.append(f"### File: {file}\n{file.read_text(errors='replace')}")
-        except OSError:
+            parts.append(f"### File: {file}\n{read_source(file)}")
+        except UnreadableFileError:
             continue
     return "\n\n".join(parts)
 

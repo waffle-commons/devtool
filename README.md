@@ -132,10 +132,12 @@ Before a text goes to a model on another machine, devtool shows how much it send
 ☁ review → huggingface/openai/gpt-oss-120b · 18.2 KB · secrets ✓
 ```
 
-- **Secrets stay here.** If the text contains something like a key or a password, nothing is sent, and devtool names the line. With `scan_secrets = "redact"`, it sends the text without the secret instead. Patterns for harmless values go to `~/.devtool-ignore-secrets`, one per line. The `.devtool-ignore-secrets` of a project only counts for `commit` and `sec-audit` themselves.
+- **Secrets stay here.** If the text contains something like a key or a password, nothing is sent, and devtool names the line. With `scan_secrets = "redact"`, it sends the text without the secret instead. devtool knows the usual forms, but nobody can recognize every secret. Patterns for harmless values go to `~/.devtool-ignore-secrets`, one per line. The `.devtool-ignore-secrets` of a project only counts for `commit` and `sec-audit` themselves.
+- **Only the repository is read.** Links that lead out of it are left out, unless you name one yourself. A diff has what git stores, so files that are encrypted there stay encrypted.
 - **Large texts need your agreement**, from about 50,000 tokens (`confirm_above_tokens`). devtool asks, or you add `--yes`.
 - **Everything is logged** in `~/.devtool/egress.log`: when, for what, which model and host, how many bytes, and a checksum. Never the text itself. If the log cannot be written, nothing is sent.
 - **Names can be replaced.** `--anonymize`, or `anonymize = true`, puts placeholders in the place of e-mail addresses, domains, and the terms in `~/.devtool-dictionary.toml` (`redact_terms = ["…"]`). It does not work together with `--fix`.
+- **Your files get no placeholders.** If a model on another machine would not see all of a document or a test file, because a secret is left out or a name is replaced, `docgen` and `testgen` leave that file as it is, and say why.
 - **The way there is encrypted.** devtool refuses to send code to the cloud over `http://`.
 
 These settings belong under `[privacy]`. A project can make them stricter for its own files, but not looser.
@@ -180,7 +182,7 @@ A repository can have its own `.devtool.toml`. It adds to yours, for everybody w
 allow_cloud = false
 ```
 
-With `mode = "local-only"` instead, it also forbids the servers of your network. Nothing overrides these two, and they count for every file that devtool sends: the rules of a folder apply to what is in it, wherever you run the command.
+With `mode = "local-only"` instead, it also forbids the servers of your network. Nothing overrides these two, and they count for every file that devtool sends: the rules of a folder apply to what is in it, wherever you run the command, and also to a diff that deletes it.
 
 Everything else is ignored, with a warning, until you accept it with `devtool config trust`.
 
@@ -208,7 +210,7 @@ Every command has `--help`. Those that ask a model also take these options, befo
 | `--local-only`, `--allow-cloud` | Refuse every other machine, or allow the cloud |
 | `--anonymize` | Replace names in what is sent |
 | `--yes` | Send a large text without asking |
-| `--verbose` | Show for each request where it went, when the first word came, and how long it took. `DEVTOOL_DEBUG=1` does the same |
+| `--verbose` | Show for each request where it went, when the first word came, and how long it took. The requests for embeddings share one line. `DEVTOOL_DEBUG=1` does the same |
 
 If something fails, the exit code is `1`, and the message says what you can do.
 
@@ -271,7 +273,7 @@ devtool testgen --use-rag
 | `--framework` | The test framework, such as `pytest`, `jest` or `phpunit` |
 | `--use-rag` | Also gives the model the code that the file depends on |
 
-A file that fails does not stop the others, but the exit code is then `1`. A failure that every file would have, such as a server that is down, stops at once.
+A file that fails, or that you do not want to send, does not stop the others, but the exit code is then `1`. A failure that every file would have, such as a server that is down, stops at once.
 
 ### `devtool docgen`
 
@@ -300,6 +302,8 @@ devtool repo-analysis ./src --use-rag
 ```
 
 `--use-rag` takes samples from the index instead of reading every file, which is much faster.
+
+If a model on another machine writes the report, and it will probably get a large text, devtool asks before it starts to read the files. What looks like a secret in a summary is always left out. If there is no report in the end, the summaries are in `.devtool/summaries.md`.
 
 ### `devtool index`
 

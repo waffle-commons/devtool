@@ -86,6 +86,11 @@ def _problems(text: str) -> list[tuple[str, str]]:
             "providers.x.base_url",
             "in plain letters",
         ),
+        (
+            "[providers.x]\nbase_url = 'http://h/v1?a=b'",
+            "providers.x.base_url",
+            'without "?"',
+        ),
         ("[providers.x]\nbase_url = 'ENV:A B'", "providers.x.base_url", "address"),
         ("[providers.x]\napi_key = 'CMD:pass'", "providers.x.api_key", "never run"),
         ("[providers.x]\napi_key = 'ENV:'", "providers.x.api_key", "a reference"),
@@ -187,7 +192,6 @@ context_window = 32768
         ("http://localhost:11434", "localhost"),
         ("HTTP://my_gpu-box.lan./v1/", "my_gpu-box.lan."),
         ("http://user:p%40ss@10.0.0.5:1/v1", "10.0.0.5"),
-        ("http://evil.com#@localhost/", "evil.com"),
         ("http://[::1]:11434", "::1"),
         ("http://[fe80::1%25en0]:1/", "fe80::1%25en0"),
         ("https://xn--bcher-kva.example/v1", "xn--bcher-kva.example"),
@@ -208,6 +212,7 @@ def test_the_host_of_an_address_is_the_one_that_is_called(
     [
         "http://evil.com\\@localhost/",  # this one calls evil.com
         "http://localhost/\\x",
+        "http://evil.com#@localhost/",
         "http://h h/",
         "http://h%20h/",
         "http://h;x/",
@@ -216,6 +221,8 @@ def test_the_host_of_an_address_is_the_one_that_is_called(
         "http://\u2100.com",
         "http://:80",
         "http://",
+        "https://me.openai.azure.com/openai/deployments/gpt?api-version=2024-10-21",
+        "http://h/#v1",
         "ftp://h",
         "localhost:11434",
     ],
