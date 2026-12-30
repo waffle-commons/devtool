@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 
 from rich.console import Console
+from rich.text import Text
 
 from ..config import Config
 from ..container import get_config
@@ -37,13 +38,13 @@ def run_single_docgen(
     dest_path = output_dir / type_key / f"{stem}.md"
 
     existing_doc: Optional[str] = None
-    is_update = False
     if dest_path.exists():
         try:
             existing_doc = dest_path.read_text()
-            is_update = True
-        except Exception:
-            pass
+        except (OSError, UnicodeError) as e:  # as a new document, it would be lost
+            console.print(Text(f"Error reading {dest_path}: {e}", style="red"))
+            return {"type": doc_label, "path": str(dest_path), "status": "error"}
+    is_update = existing_doc is not None
 
     mode_tag = (
         "[dim cyan][update][/dim cyan]" if is_update else "[dim green][new][/dim green]"

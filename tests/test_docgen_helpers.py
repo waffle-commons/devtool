@@ -64,6 +64,17 @@ def test_updates_an_existing_document(tmp_path, docgen_stream):
     assert path.read_text() == "# Guide\n\nContent."
 
 
+def test_leaves_a_document_alone_that_it_cannot_read(tmp_path, docgen_stream, capsys):
+    folder = tmp_path / "[/docs]"  # Rich would read this as markup
+    path = folder / "tutorial" / "example.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"R\xe9sum\xe9")  # Latin-1
+    assert _run(folder) == {"type": "Tutorial", "path": str(path), "status": "error"}
+    assert path.read_bytes() == b"R\xe9sum\xe9"
+    assert "Error reading" in capsys.readouterr().out
+    docgen_stream.assert_not_called()
+
+
 def test_loads_the_config_if_none_is_given(tmp_path, docgen_stream, mocker):
     mocker.patch("devtool.commands._docgen_helpers.get_config", return_value=CONFIG)
     _run(tmp_path, config=None)

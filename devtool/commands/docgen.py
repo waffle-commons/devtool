@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from ..container import get_config
 from ..utils import git_utils, llm_client
@@ -91,17 +92,17 @@ def docgen_cmd(
         doc_label = DOC_TYPE_LABELS[type_key]
 
         existing_doc: Optional[str] = None
-        is_update = False
         if dest_path.exists():
             try:
                 existing_doc = dest_path.read_text()
-                is_update = True
-                console.print(
-                    f"[blue]Found existing doc at [bold]{dest_path}[/bold]. "
-                    "Running in [bold]UPDATE[/bold] mode.[/blue]"
-                )
-            except Exception:
-                pass
+            except (OSError, UnicodeError) as e:  # as a new document, it would be lost
+                console.print(Text(f"Error reading {dest_path}: {e}", style="red"))
+                raise typer.Exit(code=1)
+            console.print(
+                f"[blue]Found existing doc at [bold]{dest_path}[/bold]. "
+                "Running in [bold]UPDATE[/bold] mode.[/blue]"
+            )
+        is_update = existing_doc is not None
 
         console.print(
             f"\n[bold blue]Generating {doc_label} for {language} code[/bold blue]"

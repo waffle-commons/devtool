@@ -252,6 +252,27 @@ class TestDocgenCommand:
         assert result.exit_code == 0
         assert "UPDATE" in result.output or "update" in result.output
 
+    def test_leaves_a_document_alone_that_it_cannot_read(
+        self, tmp_path: Path, mocker
+    ) -> None:
+        """An unreadable document is not a new one: saving would destroy it."""
+        source_file = tmp_path / "existing.py"
+        source_file.write_text("class Model: pass")
+        doc_path = tmp_path / "docs" / "tutorial" / "existing.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_bytes(b"R\xe9sum\xe9")  # Latin-1
+        llm_client = mocker.patch("devtool.commands.docgen.llm_client")
+        mocker.patch("devtool.commands.docgen.get_config", return_value=_make_config())
+
+        result = runner.invoke(
+            app, ["docgen", str(source_file), "--type", "tutorial"], input="y\n\n"
+        )
+
+        assert result.exit_code == 1
+        assert "Error reading" in result.output
+        assert doc_path.read_bytes() == b"R\xe9sum\xe9"
+        llm_client.docgen_stream.assert_not_called()
+
     def test_complete_mode_no_type_flag_runs_all_four_types(
         self, tmp_path: Path, mocker
     ) -> None:

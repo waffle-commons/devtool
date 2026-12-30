@@ -11,7 +11,7 @@ import json
 import math
 import random
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -532,13 +532,11 @@ class HttpTransport:
     def _read_error_body(self, response: requests.Response) -> str:
         """Read a bounded part of an error body; an unreadable one counts as empty."""
         body = b""
-        try:
+        with suppress(requests.RequestException):
             for chunk in response.iter_content(_CHUNK_SIZE):
                 body += chunk
                 if len(body) >= _MAX_ERROR_BODY:
                     break
-        except requests.RequestException:
-            pass
         return body.decode("utf-8", errors="replace")
 
     def _quote(self, body: str) -> str:

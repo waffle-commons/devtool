@@ -23,10 +23,10 @@ _CLEAN_MARKER = re.compile(r"NO_VULN\w*_FOUND")
 # The prompt asks for one finding per line: "[High] - file:line - description - fix".
 _FINDING = re.compile(
     r"""
-    ^ (?:[^\w\n]|\d)*                            # "- ", "1. **", "["
+    ^ (?:[^\w\n]|\d)*                            # a bullet, a number, a bracket
     (?:severity[^\w\n]*)?
     (?:critical|high|medium|low) \b (?!-)       # not "High-level overview"
-    (?=[^\w\n]*[]:|–—-]) [^\w\n]*              # "] - ", "**: ", " | "
+    (?=[^\w\n]*[\]:|–—-]) [^\w\n]*             # a closing bracket, ":", "|", a dash
     (?!(?:0|none|n/a)\b(?![./-]\w)) \w         # not "High: 0", but 0.0.0.0 is a place
     """,
     re.IGNORECASE | re.MULTILINE | re.VERBOSE,

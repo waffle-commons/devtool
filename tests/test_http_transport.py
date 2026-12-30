@@ -367,9 +367,10 @@ class TestRetries:
         [
             (requests.ReadTimeout("slow"), ProviderTimeout),
             (requests.exceptions.SSLError("bad cert"), ProviderUnavailable),
+            (requests.exceptions.ContentDecodingError("gzip"), InvalidRequestError),
         ],
     )
-    def test_slow_answers_and_bad_certificates_are_not_retried(self, failure, expected):
+    def test_failures_that_would_come_back_are_not_retried(self, failure, expected):
         transport, adapter, _ = make(failure)
         with pytest.raises(expected):
             transport.request_json("POST", "x", {})
@@ -388,9 +389,10 @@ class TestRetries:
         transport.request_json("POST", "x", {})
         assert waits == [7.0]
 
-    def test_retry_after_as_a_date_is_honored(self):
+    @pytest.mark.parametrize("zone", ["GMT", "-0000"])
+    def test_retry_after_as_a_date_is_honored(self, zone):
         when = datetime.now(timezone.utc) + timedelta(seconds=30)
-        header = {"Retry-After": format_datetime(when, usegmt=True)}
+        header = {"Retry-After": format_datetime(when, usegmt=True)[:-3] + zone}
         transport, _, waits = make(reply(429, headers=header), reply())
         transport.request_json("POST", "x", {})
         assert 25 < waits[0] <= 30
@@ -479,6 +481,12 @@ class TestStreaming:
             list(transport.stream_lines("POST", "x", {}))
         assert "request_timeout under [ollama]" in caught.value.hint
         assert len(adapter.sent) == 1
+
+    def test_an_error_status_counts_even_if_its_explanation_breaks_off(self):
+        cut = urllib3.exceptions.ProtocolError("unexpected end")
+        transport, _, _ = make(reply(401, b"no a", error=cut))
+        with pytest.raises(AuthenticationError, match="no a"):
+            list(transport.stream_lines("POST", "x", {}))
 
     def test_error_status_is_explained(self):
         transport, _, _ = make(reply(404, {"error": "model 'x' not found"}))
