@@ -9,7 +9,7 @@ from devtool import errors
 from devtool.commands._docgen_helpers import run_single_docgen
 
 from .llm_fakes import answer, failing
-from .terminal import flat
+from .terminal import has_path
 
 
 @pytest.fixture
@@ -90,8 +90,8 @@ def test_half_a_document_is_not_saved(tmp_path, docgen_stream, capsys, reason, b
     docgen_stream.return_value = answer("# Guide\n\nCont", stop_reason=reason)
     assert _run(tmp_path)["status"] == "error"
     assert (path.read_text() if path.exists() else None) == before
-    shown = flat(capsys.readouterr().out)
-    assert "example.md was not written: it would be incomplete." in shown
+    lost = f"{path} was not written: it would be incomplete."
+    assert has_path(capsys.readouterr().out, lost)
 
 
 @pytest.mark.parametrize(
