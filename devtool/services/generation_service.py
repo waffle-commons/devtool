@@ -5,7 +5,7 @@ from the container too, and never talk to a model directly.
 """
 
 from dataclasses import replace
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from ..config.model import GENERATION_PURPOSES
 from ..errors import EmptyAnswerError
@@ -174,13 +174,19 @@ class GenerationService:
         return replace(answer, text=answer.text.strip())
 
     def _stream(self, purpose: str, system: str, prompt: str) -> Iterator[StreamEvent]:
-        request = ChatRequest.single_turn(system, prompt)
+        """Ask at once, so that a request which may not be sent fails before the display."""
         model = self._get_model(purpose)
-        events: list[StreamEvent] = []
-        for event in model.stream_events(request):
-            events.append(event)
+        events = model.stream_events(ChatRequest.single_turn(system, prompt))
+        return self._watch(events, model, purpose)
+
+    def _watch(
+        self, events: Iterable[StreamEvent], model: ILanguageModel, purpose: str
+    ) -> Iterator[StreamEvent]:
+        seen: list[StreamEvent] = []
+        for event in events:
+            seen.append(event)
             yield event
-        self._require_text(Completion.from_events(events), model, purpose)
+        self._require_text(Completion.from_events(seen), model, purpose)
 
     def _require_text(
         self, answer: Completion, model: ILanguageModel, purpose: str

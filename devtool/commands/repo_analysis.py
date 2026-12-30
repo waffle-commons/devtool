@@ -1,6 +1,7 @@
 """repo-analysis command — holistic architectural audit."""
 
 import fnmatch
+import time
 from pathlib import Path
 
 import typer
@@ -17,9 +18,16 @@ from rich.text import Text
 
 from ..container import get_generation_service, get_rag_service, get_route, protect
 from ..errors import REQUEST_SPECIFIC_ERRORS
+from ..interfaces import Usage
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
-from ._llm_helpers import render_answer, show_routes, warn_about_limit
+from ._llm_helpers import (
+    preflight,
+    render_answer,
+    show_routes,
+    show_usage,
+    warn_about_limit,
+)
 from ._options import uses_models
 from ._rag_helpers import index_command, warn_about_outdated
 
@@ -141,8 +149,26 @@ def repo_analysis_cmd(
             raise typer.Exit(code=0)
         protect(valid_files)
 
+        contents: dict[str, str] = {}
+        for filepath in valid_files:
+            rel_path = filepath.relative_to(target).as_posix()
+            try:
+                content = filepath.read_text(errors="replace")
+            except OSError as e:
+                console.print(
+                    f"[yellow]Warning: Could not read {rel_path}: {e}[/yellow]"
+                )
+                continue
+            if len(content) > 30000:
+                content = content[:30000] + "\n...[truncated]"
+            if content.strip():
+                contents[rel_path] = content
+        preflight(console, "fast", contents)
+
         file_summaries: list[str] = []
         cut = 0
+        used: list[Usage] = []
+        started = time.monotonic()
 
         with Progress(
             SpinnerColumn(),
@@ -153,37 +179,30 @@ def repo_analysis_cmd(
             console=console,
         ) as progress:
             task = progress.add_task(
-                "[cyan]Scanning and summarizing files...", total=len(valid_files)
+                "[cyan]Scanning and summarizing files...", total=len(contents)
             )
 
-            for filepath in valid_files:
-                rel_path = filepath.relative_to(target).as_posix()
+            for rel_path, content in contents.items():
                 progress.update(task, description=f"[cyan]Summarizing {rel_path}...")
 
                 try:
-                    content = filepath.read_text(errors="replace")
-                    if not content.strip():
-                        progress.advance(task)
-                        continue
-
-                    if len(content) > 30000:
-                        content = content[:30000] + "\n...[truncated]"
-
                     summary = gen_service.summarize_file(content)
                     file_summaries.append(f"### {rel_path}\n{summary.text}")
                     cut += summary.is_cut
+                    used += [summary.usage] if summary.usage else []
                 except REQUEST_SPECIFIC_ERRORS as error:
                     file_summaries.append(f"### {rel_path}\n(Failed to summarize)")
                     warning = f"Warning: {rel_path} was not summarized: {error.message}"
                     if error.hint:
                         warning += f"\n→ {error.hint}"
                     console.print(Text(warning, style="yellow"))
-                except OSError as e:
-                    console.print(
-                        f"[yellow]Warning: Could not read {rel_path}: {e}[/yellow]"
-                    )
                 progress.advance(task)
 
+        total = Usage(
+            sum(usage.input_tokens for usage in used),
+            sum(usage.output_tokens for usage in used),
+        )
+        show_usage(console, "fast", total if used else None, time.monotonic() - started)
         if cut:
             warn_about_limit(
                 f"{cut} of {len(file_summaries)} summaries end too early: they", "fast"
@@ -218,6 +237,8 @@ def repo_analysis_cmd(
             f"({context_window} tokens).[/bold yellow]\n"
         )
 
+    texts = {"the list of files": tree_structure, "the summaries": all_summaries}
+    preflight(console, "default", texts)
     events = gen_service.repo_architect_stream(
         tree=tree_structure,
         summaries=all_summaries,

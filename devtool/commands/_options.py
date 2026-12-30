@@ -1,4 +1,4 @@
-"""The options that choose a model, the same for every command (RFC 028 §5.1)."""
+"""The options of every command that asks a model (RFC 028 §5.1 and §8)."""
 
 import inspect
 from collections.abc import Callable
@@ -9,6 +9,7 @@ from typing import Annotated, Any, Optional
 import typer
 
 from .. import container
+from ..config.model import PrivacyFlags
 from ._errors import handle_errors, show_warning
 
 ModelOption = Annotated[
@@ -41,10 +42,37 @@ ProfileOption = Annotated[
         show_default=False,
     ),
 ]
-_OPTIONS = {
-    "model": ModelOption,
-    "provider": ProviderOption,
-    "profile": ProfileOption,
+LocalOnlyOption = Annotated[
+    bool,
+    typer.Option(
+        "--local-only", help="Refuse every model on another machine, for this run."
+    ),
+]
+AllowCloudOption = Annotated[
+    bool,
+    typer.Option("--allow-cloud", help="Allow cloud providers for this run."),
+]
+AnonymizeOption = Annotated[
+    bool,
+    typer.Option(
+        "--anonymize",
+        help="Replace e-mail addresses, domains and the terms of "
+        "~/.devtool-dictionary.toml in what goes to another machine.",
+    ),
+]
+YesOption = Annotated[
+    bool,
+    typer.Option("--yes", help="Send large texts to another machine without asking."),
+]
+# Each option, and its value if the user does not write it.
+_OPTIONS: dict[str, tuple[Any, Any]] = {
+    "model": (ModelOption, None),
+    "provider": (ProviderOption, None),
+    "profile": (ProfileOption, None),
+    "local_only": (LocalOnlyOption, False),
+    "allow_cloud": (AllowCloudOption, False),
+    "anonymize": (AnonymizeOption, False),
+    "yes": (YesOption, False),
 }
 
 
@@ -55,7 +83,7 @@ def show_config_warnings() -> None:
 
 
 def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
-    """Add the options that choose a model to a command, and report its errors.
+    """Add the options above to a command, and report its errors.
 
     The config is loaded before the command starts: a mistake in it stops the command
     before it does anything.
@@ -74,6 +102,10 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
             model: list[str] | None = None,
             provider: str | None = None,
             profile: str | None = None,
+            local_only: bool = False,
+            allow_cloud: bool = False,
+            anonymize: bool = False,
+            yes: bool = False,
             **kwargs: Any,
         ) -> None:
             path = signature.bind_partial(*args, **kwargs).arguments.get(target)
@@ -81,6 +113,7 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
                 models=model or (),
                 provider=provider,
                 profile=profile,
+                privacy=PrivacyFlags(local_only, allow_cloud, anonymize, yes),
                 target=Path(path) if path else None,
             )
             show_config_warnings()
@@ -88,9 +121,9 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
 
         options = [
             inspect.Parameter(
-                name, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=option
+                name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=option
             )
-            for name, option in _OPTIONS.items()
+            for name, (option, default) in _OPTIONS.items()
         ]
         parameters = [*signature.parameters.values(), *options]
         wrapper.__signature__ = signature.replace(  # type: ignore[attr-defined]

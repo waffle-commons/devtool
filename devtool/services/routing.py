@@ -156,7 +156,10 @@ def _check_place(route: Route, config: Config) -> None:
             **details,
         )
     if not privacy.cloud_allowed:
-        hint = "To allow it, set allow_cloud = true under [privacy] in your own config."
+        hint = (
+            "To allow it, add --allow-cloud for this run, or set allow_cloud = true under "
+            "[privacy] in your own config."
+        )
         default = config.default_provider
         if provider.name not in {*config.providers, default} and not is_forwarded:
             # Several providers have models such as "openai/gpt-oss-20b".

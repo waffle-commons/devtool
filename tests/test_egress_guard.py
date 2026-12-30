@@ -1,0 +1,247 @@
+"""Tests for devtool.services.egress_guard — what may leave this machine, and how."""
+
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from devtool import container, prompts
+from devtool.config.model import PrivacyConfig
+from devtool.errors import (
+    CloudConsentRequired,
+    ConfirmationRequired,
+    PolicyError,
+    SecretsDetectedError,
+)
+from devtool.interfaces import ChatRequest, IEmbeddingModel, Message
+from devtool.services.budget import estimate_tokens
+from devtool.services.egress_guard import (
+    EgressGuard,
+    GuardedEmbeddingModel,
+    GuardedLanguageModel,
+)
+from devtool.utils.anonymizer import Anonymizer
+from devtool.utils.secrets_scanner import SecretsScanner
+
+from .llm_fakes import FakeLanguageModel
+
+KEY = "AKIAIOSFODNN7EXAMPLE"
+CODE = f'x = 1\nkey = "{KEY}"\n'
+
+
+def _guard(
+    *, confirmed: bool = False, ignored: Iterable[str] = (), **rules: Any
+) -> EgressGuard:
+    return EgressGuard(
+        PrivacyConfig(**rules),
+        SecretsScanner(ignored),
+        Anonymizer(ignored=ignored),
+        is_confirmed=lambda: confirmed,
+    )
+
+
+def _allow() -> None:
+    pass
+
+
+# ── Secrets ──────────────────────────────────────────────────────────────────
+
+
+def test_a_secret_stops_everything() -> None:
+    with pytest.raises(SecretsDetectedError) as caught:
+        _guard().screen({"the diff": CODE, "the context": "fine"}, "shop/x")
+    assert caught.value.message == (
+        "Nothing was sent to shop/x, because this looks like a secret: aws_key in line 2 "
+        "of the diff."
+    )
+    assert KEY not in caught.value.message + caught.value.hint
+    assert "~/.devtool-ignore-secrets" in caught.value.hint
+    assert 'scan_secrets = "redact"' in caught.value.hint
+    assert "of the project" not in caught.value.hint
+
+
+def test_many_secrets_are_not_all_listed() -> None:
+    with pytest.raises(SecretsDetectedError) as caught:
+        _guard().screen({"the diff": CODE * 8}, "shop/x")
+    assert caught.value.message.count("aws_key") == 5
+    assert caught.value.message.endswith(" and 3 more.")
+
+
+def test_a_secret_can_be_left_out() -> None:
+    outgoing = _guard(scan_secrets="redact").screen({"the diff": CODE}, "shop/x")
+    assert outgoing.texts == {"the diff": 'x = 1\nkey = "[aws_key]"\n'}
+    assert outgoing.secrets == 1
+
+
+def test_nothing_is_left_out_of_what_must_stay_as_it_is() -> None:
+    """The patches of ``--fix`` would replace the key by its placeholder."""
+    with pytest.raises(SecretsDetectedError) as caught:
+        _guard(scan_secrets="redact").screen({"the diff": CODE}, "s/x", exact=True)
+    assert "redact" not in caught.value.hint
+
+
+def test_what_the_user_calls_harmless_may_leave() -> None:
+    outgoing = _guard(ignored=["EXAMPLE$"]).screen({"the diff": CODE}, "shop/x")
+    assert outgoing.texts == {"the diff": CODE}
+    assert outgoing.secrets == 0
+
+
+def test_a_project_cannot_say_what_is_harmless(user_file: Path, project: Path) -> None:
+    """Its own list counts for ``commit``, but not for what leaves this machine."""
+    (project / ".devtool-ignore-secrets").write_text(".\n")
+    with pytest.raises(SecretsDetectedError, match="aws_key") as caught:
+        container.get_egress_guard().screen({"the diff": CODE}, "shop/x")
+    assert "The one of the project does not count" in caught.value.hint
+    user_file.with_name(".devtool-ignore-secrets").write_text("\nEXAMPLE$\n")
+    container.reset()
+    assert not container.get_egress_guard().screen({"it": CODE}, "shop/x").secrets
+
+
+def test_no_prompt_of_devtool_looks_like_a_secret() -> None:
+    texts = [
+        *prompts.commit_prompt("x"),
+        *prompts.pre_review_prompt("x", rag_context="y", fix_mode=True),
+        *prompts.sec_audit_prompt("x", rag_context="y", fix_mode=True),
+        *prompts.identify_external_calls_prompt("x"),
+        *prompts.docgen_prompt("x", "reference", "Python", "y", "z"),
+        *prompts.gen_test_prompt("x", "Python", "pytest", "y", "z"),
+        *prompts.summarize_file_prompt("x"),
+        *prompts.repo_architect_prompt("x", "y"),
+        *prompts.rag_ask_prompt("x", "y"),
+        prompts.MOCK_DATA_SYSTEM_PROMPT,
+    ]
+    guard = _guard(anonymize=True)
+    named = {str(number): text for number, text in enumerate(texts)}
+    assert guard.screen(named, "shop/x").texts == named
+
+
+# ── Names and addresses ──────────────────────────────────────────────────────
+
+
+def test_names_are_replaced_the_same_way_every_time() -> None:
+    guard = _guard(anonymize=True)
+    texts = {"a": "mail bob@acme.com", "b": 'see "https://acme.com" or bob@acme.com'}
+    outgoing = guard.screen(texts, "shop/x")
+    assert outgoing.anonymized
+    assert outgoing.texts == {
+        "a": "mail [EMAIL_1]",
+        "b": 'see "[DOMAIN_1]" or [EMAIL_1]',
+    }
+    assert guard.screen({"c": "bob@acme.com"}, "shop/x").texts == {"c": "[EMAIL_1]"}
+    assert _guard().screen(texts, "shop/x").texts == texts
+
+
+# ── Size ─────────────────────────────────────────────────────────────────────
+
+
+def test_a_large_text_needs_a_confirmation() -> None:
+    guard = _guard(confirm_above_tokens=100)
+    small = guard.screen({"a": "x" * 350}, "shop/x")
+    assert (small.size, small.tokens) == (350, 100)
+    guard.refuse_unconfirmed(small, "shop/x")
+    assert guard.needs_confirmation(small, margin=1)
+    large = guard.screen({"a": "x" * 350, "b": "é"}, "shop/x")
+    assert large.size == 352
+    with pytest.raises(ConfirmationRequired) as caught:
+        guard.refuse_unconfirmed(large, "shop/x")
+    assert "about 101 tokens to shop/x. Above 100, devtool asks" in caught.value.message
+    assert "--yes" in caught.value.hint
+    sure = _guard(confirm_above_tokens=100, confirmed=True)
+    sure.refuse_unconfirmed(large, "shop/x")
+    assert not sure.needs_confirmation(large, margin=1000)
+
+
+def test_what_is_sent_several_times_counts_several_times() -> None:
+    guard = _guard(confirm_above_tokens=100)
+    outgoing = guard.screen({"a": "x" * 100}, "shop/x", requests=4)
+    assert outgoing.tokens == 4 * estimate_tokens("x" * 100)
+    assert guard.needs_confirmation(outgoing)
+    twice = guard.screen({"a": "x" * 35}, "shop/x", requests=2)
+    assert not guard.needs_confirmation(twice, margin=40)
+    assert guard.needs_confirmation(twice, margin=41)
+
+
+# ── In front of a model ──────────────────────────────────────────────────────
+
+
+def _request(*contents: str, system: str = "rules") -> ChatRequest:
+    return ChatRequest(system, tuple(Message("user", text) for text in contents))
+
+
+def test_a_model_gets_the_request_as_it_may_be_sent() -> None:
+    inner = FakeLanguageModel("m")
+    guard = _guard(scan_secrets="redact")
+    model = GuardedLanguageModel(inner, lambda: guard, "shop/m", _allow)
+    assert model.info is inner.info
+    assert model.complete(_request("a", CODE, "")).text == "ok"
+    assert [event.text for event in model.stream_events(_request(system=CODE))]
+    first, second = inner.requests
+    assert first == _request("a", 'x = 1\nkey = "[aws_key]"\n', "")
+    assert second.system == 'x = 1\nkey = "[aws_key]"\n'
+
+
+@pytest.mark.parametrize("ask", ["complete", "stream_events", "generate", "stream"])
+def test_a_refused_request_never_reaches_the_model(ask: str) -> None:
+    """The refusal comes before the first event, so before any live display."""
+    inner = FakeLanguageModel("m")
+    model = GuardedLanguageModel(inner, _guard, "shop/m", _allow)
+    with pytest.raises(SecretsDetectedError, match="line 2 of message 1"):
+        if ask in ("complete", "stream_events"):
+            getattr(model, ask)(_request(CODE))
+        else:
+            list(getattr(model, ask)(CODE, "rules"))
+    with pytest.raises(SecretsDetectedError, match="the instructions"):
+        model.complete(_request("a", system=CODE))
+    guard = _guard(confirm_above_tokens=1)
+    model = GuardedLanguageModel(inner, lambda: guard, "shop/m", _allow)
+    with pytest.raises(ConfirmationRequired):
+        model.stream_events(_request("a long question"))
+    assert inner.requests == []
+
+
+def test_the_rules_are_checked_for_every_request() -> None:
+    """A command can learn about stricter rules after it got its model."""
+    inner = FakeLanguageModel("m")
+    refusals: list[PolicyError] = []
+
+    def check() -> None:
+        if refusals:
+            raise refusals[0]
+
+    model = GuardedLanguageModel(inner, _guard, "shop/m", check)
+    model.complete(_request("a"))
+    refusals.append(CloudConsentRequired("no"))
+    with pytest.raises(CloudConsentRequired):
+        model.complete(_request("a"))
+    assert len(inner.requests) == 1
+
+
+class _Embedder(IEmbeddingModel):
+    def __init__(self) -> None:
+        self.info = FakeLanguageModel("m").info
+        self.texts: list[str] = []
+
+    def embed(self, text: str) -> list[float]:
+        self.texts.append(text)
+        return [1.0]
+
+
+def test_an_embedding_never_contains_a_secret() -> None:
+    """To refuse would make it impossible to index a repository with one test key."""
+    inner = _Embedder()
+    model = GuardedEmbeddingModel(inner, _guard, _allow)
+    assert model.info is inner.info
+    assert model.embed(CODE) == [1.0]
+    assert model.embed_batch(["a", CODE]) == [[1.0], [1.0]]
+    clean = 'x = 1\nkey = "[aws_key]"\n'
+    assert inner.texts == [clean, "a", clean]
+
+    def refuse() -> None:
+        raise PolicyError("no")
+
+    model = GuardedEmbeddingModel(inner, _guard, refuse)
+    for ask in (lambda: model.embed("a"), lambda: model.embed_batch(["a"])):
+        with pytest.raises(PolicyError):
+            ask()
+    assert len(inner.texts) == 3
