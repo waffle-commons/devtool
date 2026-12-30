@@ -15,6 +15,7 @@ from devtool.config import PURPOSES, Config, Selection, load_config
 from devtool.config.model import BUILTIN_OPTIONS
 from devtool.config.providers import AVAILABLE_TYPES, PRESETS
 from devtool.config.schema import SCHEMA, Named, Node, Table
+from devtool.errors import ConfigError, PolicyError
 from devtool.services.routing import check_route, resolve_route
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,6 +97,30 @@ def test_what_the_example_says_about_names(
     check_route(resolve_route("review", config, [selection]), config)
 
 
+def test_a_mistake_in_the_name_of_a_provider(user_file: Path) -> None:
+    """The example explains which way of writing a model notices it."""
+    assert '{ provider = "gpu", model = "gemma3:27b" }' in EXAMPLE
+
+    def _review(reference: str) -> str:
+        text = WITH_EXAMPLES.replace('\nprofile = "heavy"', "")  # it decides first
+        text = text.replace('\nreview = "gpu"', f"\nreview = {reference}")
+        assert text.count(f"\nreview = {reference}\n") == 1
+        return _routes(_load(user_file, text))["review"]
+
+    assert _review('{ provider = "gpu", model = "gemma3:27b" }') == "gpu/gemma3:27b"
+    assert _review('"gpux/gemma3:27b"') == "ollama/gpux/gemma3:27b"
+    with pytest.raises(ConfigError, match="gpux"):
+        _review('{ provider = "gpux", model = "gemma3:27b" }')
+
+
+def test_the_third_mode(user_file: Path) -> None:
+    text = EXAMPLE.replace('mode = "local-first"', 'mode = "cloud-allowed"')
+    with pytest.raises(ConfigError, match='contradicts mode = "cloud-allowed"'):
+        _load(user_file, text)
+    text = re.sub("^allow_cloud = false.*\n", "", text, flags=re.MULTILINE)
+    assert _load(user_file, text).privacy.cloud_allowed
+
+
 def _settings(node: Node) -> Iterator[str]:
     if isinstance(node, Table):
         for key, inner in node.keys.items():
@@ -133,9 +158,9 @@ def test_the_example_lists_the_cloud_providers() -> None:
     assert set(re.findall(r"[\w-]+", listed)) < set(PRESETS)
 
 
-def test_the_config_in_the_readme(user_file: Path) -> None:
+def test_the_config_in_the_readme(user_file: Path, project: Path) -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    first, servers, project = re.findall(r"```toml\n(.*?)```", readme, re.DOTALL)
+    first, servers, rules = re.findall(r"```toml\n(.*?)```", readme, re.DOTALL)
     config = _load(user_file, first)
     assert config.warnings == ()
     assert _routes(config)["fast"] == "ollama/qwen3:0.6b"
@@ -150,7 +175,25 @@ def test_the_config_in_the_readme(user_file: Path) -> None:
         "router.huggingface.co",
         "cloud",
     )
-    assert _load(user_file, project).privacy.mode == "local-only"
+
+    def _check(purpose: str, *selections: Selection) -> None:
+        check_route(resolve_route(purpose, config, selections), config)
+
+    cloud = Selection("flags", provider="huggingface")
+    consent = "[privacy]\nallow_cloud = true\n"
+    config = _load(user_file, first + servers + consent)
+    _check("default", cloud)
+    (project / ".devtool.toml").write_text(rules)  # it forbids the cloud, and only that
+    config = _load(user_file, first + servers + consent)
+    assert config.warnings == ()
+    _check("review")
+    with pytest.raises(PolicyError):
+        _check("default", cloud)
+    (project / ".devtool.toml").write_text('[privacy]\nmode = "local-only"\n')
+    config = _load(user_file, first + servers + consent)
+    _check("default")
+    with pytest.raises(PolicyError):
+        _check("review")
 
 
 # ── The example before RFC 028: many people have a copy ──────────────────────

@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from devtool.errors import ProviderUnavailable
+from devtool.interfaces import Completion
 from devtool.main import app
 
 # Mark entire module as slow tests
@@ -98,7 +99,7 @@ class TestMockDataCommand:
 
         # Mock the generation service
         mock_service = MagicMock()
-        mock_service.generate_text.return_value = (
+        mock_service.generate_text.return_value = Completion(
             "INSERT INTO users VALUES (1, 'John Doe');"
         )
         mock_gen_service.return_value = mock_service
@@ -114,7 +115,9 @@ class TestMockDataCommand:
         schema_file.write_text("CREATE TABLE users (id INT);")
 
         mock_service = MagicMock()
-        mock_service.generate_text.return_value = "INSERT INTO users VALUES (1);"
+        mock_service.generate_text.return_value = Completion(
+            "INSERT INTO users VALUES (1);"
+        )
         mock_gen_service.return_value = mock_service
 
         result = runner.invoke(app, ["mock-data", str(schema_file), "--rows", "100"])
@@ -131,7 +134,9 @@ class TestMockDataCommand:
         schema_file.write_text("CREATE TABLE users (id INT);")
 
         mock_service = MagicMock()
-        mock_service.generate_text.return_value = "INSERT INTO users VALUES (1);"
+        mock_service.generate_text.return_value = Completion(
+            "INSERT INTO users VALUES (1);"
+        )
         mock_gen_service.return_value = mock_service
 
         result = runner.invoke(
@@ -194,7 +199,9 @@ class TestSecretsMiddleware:
         mock_get_diff.return_value = "+ def hello():\n+     return 42"
 
         mock_service = MagicMock()
-        mock_service.generate_commit_message.return_value = "feat: add hello function"
+        mock_service.generate_commit_message.return_value = Completion(
+            "feat: add hello function"
+        )
         mock_gen_service.return_value = mock_service
 
         result = runner.invoke(app, ["commit"], input="N\n")

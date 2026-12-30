@@ -20,22 +20,26 @@ from ..errors import DevtoolError
 from ..utils.index_files import StoredIndex, list_indexes
 from ._llm_helpers import model_label, render_answer, show_routes
 from ._options import uses_models
+from ._rag_helpers import index_command
 
 console = Console()
 
 
-def _check_index_staleness(index: StoredIndex, stale_hours: int = 24) -> None:
+def _check_index_staleness(
+    index: StoredIndex, target: str = ".", stale_hours: int = 24
+) -> None:
     """Warn if the index was not updated for a while.
 
     Args:
         index: The index that the command searches.
+        target: The folder that it describes.
         stale_hours: Number of hours after which to consider it stale (default 24).
     """
     if index.age_in_hours > stale_hours:
         console.print(
             f"[yellow]⚠ Index may be stale[/yellow] "
             f"(last updated {index.age_in_hours:.1f} hours ago).\n"
-            f"Consider running [bold]devtool index --update[/bold] to refresh it."
+            f"To refresh it, run [bold]{escape(index_command(target, '--update'))}[/bold]."
         )
 
 
@@ -43,7 +47,8 @@ def _show_indexes(target: str) -> None:
     """List the indexes of a project, and mark the one that searches use."""
     indexes = list_indexes(Path(target).resolve())
     if not indexes:
-        console.print("[yellow]No index yet. Build one with `devtool index`.[/yellow]")
+        command = escape(index_command(target))
+        console.print(f"[yellow]No index yet. Build one with `{command}`.[/yellow]")
         return
     try:
         in_use = get_rag_service().find_index(target)
@@ -97,7 +102,8 @@ def index_cmd(
         # ── Incremental update path ──────────────────────────────────────
         if not rag_svc.find_index(target):
             console.print(
-                "[red]No existing index found. Run `devtool index` without --update first.[/red]"
+                "[red]No existing index found. Build it first: "
+                f"`{escape(index_command(target))}`[/red]"
             )
             raise typer.Exit(code=1)
 
@@ -214,7 +220,7 @@ def ask_cmd(
     # Check if index is stale and warn user
     index = rag_svc.find_index(target)
     if index:
-        _check_index_staleness(index)
+        _check_index_staleness(index, target)
 
     try:
         results = rag_svc.search(

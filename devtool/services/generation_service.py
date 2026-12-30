@@ -4,6 +4,7 @@ Prompts come from prompts.py and models from the DI container. Commands get this
 from the container too, and never talk to a model directly.
 """
 
+from dataclasses import replace
 from typing import Callable, Iterator, Optional
 
 from ..config.model import GENERATION_PURPOSES
@@ -38,7 +39,7 @@ class GenerationService:
 
     # ── Commit ───────────────────────────────────────────────────────────
 
-    def generate_commit_message(self, diff: str) -> str:
+    def generate_commit_message(self, diff: str) -> Completion:
         """Generate a Conventional Commits message from a staged diff."""
         return self._complete("fast", *commit_prompt(diff))
 
@@ -71,7 +72,7 @@ class GenerationService:
             DevtoolError: If the model could not answer.
         """
         answer = self._complete("fast", *identify_external_calls_prompt(code))
-        names = [line.strip() for line in answer.splitlines()]
+        names = [line.strip() for line in answer.text.splitlines()]
         return [name for name in names if name and name.upper() != "NONE"]
 
     def sec_audit_stream(
@@ -126,7 +127,7 @@ class GenerationService:
 
     # ── Repository Analysis ──────────────────────────────────────────────
 
-    def summarize_file(self, content: str) -> str:
+    def summarize_file(self, content: str) -> Completion:
         """Summarize a single file (Map phase of repo-analysis)."""
         return self._complete("fast", *summarize_file_prompt(content))
 
@@ -144,7 +145,9 @@ class GenerationService:
 
     # ── Generic Text Generation ──────────────────────────────────────────
 
-    def generate_text(self, prompt: str, system: str, purpose: str = "default") -> str:
+    def generate_text(
+        self, prompt: str, system: str, purpose: str = "default"
+    ) -> Completion:
         """Generate text using a specific model based on purpose.
 
         Args:
@@ -153,7 +156,7 @@ class GenerationService:
             purpose: Model selection ('fast', 'coding', 'review', 'default').
 
         Returns:
-            The generated text.
+            The generated text, and whether it is complete.
 
         Raises:
             DevtoolError: If the model could not answer.
@@ -163,12 +166,12 @@ class GenerationService:
 
     # ── Model calls ──────────────────────────────────────────────────────
 
-    def _complete(self, purpose: str, system: str, prompt: str) -> str:
+    def _complete(self, purpose: str, system: str, prompt: str) -> Completion:
         request = ChatRequest.single_turn(system, prompt)
         model = self._get_model(purpose)
         answer = model.complete(request)
         self._require_text(answer, model, purpose)
-        return answer.text.strip()
+        return replace(answer, text=answer.text.strip())
 
     def _stream(self, purpose: str, system: str, prompt: str) -> Iterator[StreamEvent]:
         request = ChatRequest.single_turn(system, prompt)
@@ -187,7 +190,7 @@ class GenerationService:
         info = model.info
         message = f"{info.model} returned an empty answer."
         hint = "Try again. If it keeps happening, use another model."
-        if answer.stop_reason == "length":
+        if answer.is_cut:
             message = f"{info.model} reached its output limit before it could answer."
             hint = (
                 "Use a model that reasons less, or raise its output limit: "

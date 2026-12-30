@@ -4,6 +4,7 @@ A missing key must not break the commands that do not need it.
 """
 
 import os
+import shlex
 from urllib.parse import urlsplit
 
 from ..errors import ConfigError
@@ -58,19 +59,20 @@ def _read_keychain(provider: ProviderConfig, service: str, account: str) -> str:
             provider,
             "reading the keychain needs an optional package",
             # Not "pip install devtool[keyring]": on PyPI, devtool is another project.
-            "pipx inject devtool keyring",
+            "pipx inject --include-apps devtool keyring",
         ) from None
     try:
         value = keyring.get_password(service, account)
     except Exception as error:  # each backend of keyring has its own errors
         reason = f"the keychain cannot be read ({type(error).__name__})"
-        raise _missing(provider, reason, f"keyring get {service} {account}") from None
+        command = shlex.join(["keyring", "get", service, account])
+        raise _missing(provider, reason, command) from None
     if value:
         return str(value)
     raise _missing(
         provider,
         f"the keychain has no entry for {service}/{account}",
-        f"keyring set {service} {account}",
+        shlex.join(["keyring", "set", service, account]),
     )
 
 

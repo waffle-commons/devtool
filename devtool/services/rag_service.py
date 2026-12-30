@@ -14,6 +14,7 @@ from ..utils.index_files import (
     Manifest,
     StoredIndex,
     check_writable,
+    index_command,
     list_indexes,
     remove_index,
     save_index,
@@ -157,11 +158,13 @@ class RAGService:
         if not stored:
             return None
         if mine:
-            raise self._mismatch(
+            message = (
                 f"The index for {self._label} was made with another index_backend."
             )
+            raise self._mismatch(message, target_dir)
         others = " and ".join(index.label for index in stored)
-        raise self._mismatch(f"There is no index for {self._label}, only for {others}.")
+        message = f"There is no index for {self._label}, only for {others}."
+        raise self._mismatch(message, target_dir)
 
     def indexed_files(self, target_dir: str = ".") -> list[str]:
         """Return the files that are in the index, in alphabetical order."""
@@ -176,11 +179,11 @@ class RAGService:
     def _label(self) -> str:
         return f"{self._embedder.info.provider_name}/{self._embedder.info.model}"
 
-    def _mismatch(self, message: str) -> IndexMismatchError:
+    def _mismatch(self, message: str, target_dir: str) -> IndexMismatchError:
         return IndexMismatchError(
             message,
-            hint="Run `devtool index` with the same model options. The other indexes "
-            "stay.",
+            hint=f"Run `{index_command(target_dir)}` with the same model options. The "
+            "other indexes stay.",
         )
 
     def _open(self, target_dir: str) -> tuple[Any, list[dict]]:
@@ -190,15 +193,17 @@ class RAGService:
             index = self.find_index(target_dir)
             if index is None:
                 raise FileNotFoundError(
-                    "No vector index found. Run `devtool index` first to build one."
+                    f"No vector index found. Run `{index_command(target_dir)}` first to "
+                    "build one."
                 )
-            loaded = self._load(index)
+            loaded = self._load(index, target_dir)
             if index.manifest is None and not self._built(root, *loaded):
-                raise self._mismatch(f"{self._label} did not build this index.")
+                message = f"{self._label} did not build this index."
+                raise self._mismatch(message, target_dir)
             self._loaded[root] = loaded
         return self._loaded[root]
 
-    def _load(self, index: StoredIndex) -> tuple[Any, list[dict]]:
+    def _load(self, index: StoredIndex, target_dir: str) -> tuple[Any, list[dict]]:
         """Read an index.
 
         Raises:
@@ -214,7 +219,8 @@ class RAGService:
             cause = error
         raise DevtoolError(
             f"The index for {self._label} is damaged, or cannot be read.",
-            hint="Run `devtool index` with the same model options to build it again.",
+            hint=f"Run `{index_command(target_dir)}` with the same model options to "
+            "build it again.",
         ) from cause
 
     def _built(self, root: Path, vectors: Any, metadata: list[dict]) -> bool:
@@ -234,14 +240,17 @@ class RAGService:
                 return False
         return True
 
-    def _check_dimension(self, vector: list[float], index: Any) -> None:
+    def _check_dimension(
+        self, vector: list[float], index: Any, target_dir: str
+    ) -> None:
         """Refuse to compare vectors of different sizes: the model has changed."""
         size = len(self._store.reconstruct(index, [0])[0])
         if len(vector) != size:
-            raise self._mismatch(
+            message = (
                 f"{self._label} gives vectors of {len(vector)} numbers now, but those of "
                 f"its index have {size}."
             )
+            raise self._mismatch(message, target_dir)
 
     @staticmethod
     def format_rag_context(results: list[dict[str, str]]) -> str:
@@ -348,7 +357,7 @@ class RAGService:
         When this cannot be found out, it stays.
         """
         try:
-            is_mine = self._built(root, *self._load(old))
+            is_mine = self._built(root, *self._load(old, "."))
         except DevtoolError:  # it is damaged, or the model does not accept its text
             return
         if is_mine:
@@ -424,7 +433,7 @@ class RAGService:
         for i, chunk in enumerate(new_chunks):
             vec = self._embedder.embed(chunk)
             if i == 0:
-                self._check_dimension(vec, old_index)
+                self._check_dimension(vec, old_index, target_dir)
             new_embeddings.append(vec)
             if progress_callback is not None:
                 progress_callback(i + 1, total_new, new_metadata[i]["file"])
@@ -470,7 +479,7 @@ class RAGService:
         """
         index, metadata = self._open(target_dir)
         query_vec = self._embedder.embed(query)
-        self._check_dimension(query_vec, index)
+        self._check_dimension(query_vec, index, target_dir)
         raw_results = self._store.search(index, query_vec, top_k)
 
         # Filter by max_distance (RFC 016: confidence threshold)
@@ -522,7 +531,7 @@ class RAGService:
         """
         index, metadata = self._open(target_dir)
         query_vec = self._embedder.embed(query)
-        self._check_dimension(query_vec, index)
+        self._check_dimension(query_vec, index, target_dir)
         raw_results = self._store.search(index, query_vec, top_k)
 
         # Convert distance to confidence (1 - distance, so 1.0 is perfect, 0.0 is terrible)

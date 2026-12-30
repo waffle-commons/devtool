@@ -187,6 +187,8 @@ def _message_of(item: Any) -> str:
 class HttpTransport:
     """HTTP client bound to one provider endpoint.
 
+    ``base_url`` can be shown: it has no credentials.
+
     Args:
         base_url: Endpoint root; request paths are appended to it. Credentials in the
             URL are used for basic auth and never appear in errors.
@@ -230,12 +232,12 @@ class HttpTransport:
         self._session = session or requests.Session()
         self._sleep = sleep
         self._auth: Any = _keep_our_headers
-        self._base_url, self.host = self._parse_base_url(base_url)
+        self.base_url, self.host = self._parse_base_url(base_url)
         self._check_headers()
         self._secrets = self._collect_secrets(base_url)
         self.locality: Locality = locality or classify_host(self.host)
         if (
-            self._base_url.startswith("http:")
+            self.base_url.startswith("http:")
             and self.locality == "cloud"
             and not allow_insecure_http
         ):
@@ -377,7 +379,7 @@ class HttpTransport:
         try:
             response = self._session.request(
                 method,
-                f"{self._base_url}/{path.lstrip('/')}",
+                f"{self.base_url}/{path.lstrip('/')}",
                 json=payload,
                 headers=self._headers,
                 timeout=self._timeout,

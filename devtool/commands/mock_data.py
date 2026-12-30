@@ -7,10 +7,11 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
-from ._llm_helpers import show_routes
+from ._llm_helpers import show_routes, warn_about_limit
 from ._options import uses_models
 
 console = Console()
@@ -67,13 +68,14 @@ Generate the {rows} rows now:"""
         "[dim]Waiting for the model to generate synthetic data...[/dim]",
         spinner="dots",
     ):
-        generated = gen_service.generate_text(
+        answer = gen_service.generate_text(
             prompt=prompt,
             system=MOCK_DATA_SYSTEM_PROMPT,
             purpose="default",
         )
+    generated = answer.text
 
-    if output:
+    if output and not answer.is_cut:
         try:
             Path(output).write_text(generated, encoding="utf-8")
         except (OSError, UnicodeError) as e:
@@ -84,4 +86,11 @@ Generate the {rows} rows now:"""
         console.print(f"\n[bold cyan]Generated {file_type} Data:[/bold cyan]")
         console.print(generated, markup=False)
 
+    if answer.is_cut:  # half of the rows must not pass for the whole
+        warn_about_limit("The data stop here because they", "default")
+        if output:
+            console.print(
+                f"[red]{escape(output)} was not written: it would be incomplete.[/red]"
+            )
+        raise typer.Exit(code=1)
     console.print(f"\n[dim]Generated {rows} rows of synthetic data.[/dim]")

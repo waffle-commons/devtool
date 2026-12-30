@@ -87,6 +87,11 @@ class Completion:
     usage: Usage | None = None
     stop_reason: str | None = None
 
+    @property
+    def is_cut(self) -> bool:
+        """Whether it ends too early, because it reached the output limit."""
+        return self.stop_reason == "length"
+
     @classmethod
     def from_events(cls, events: Iterable[StreamEvent]) -> "Completion":
         """Consume a stream of events into one answer."""

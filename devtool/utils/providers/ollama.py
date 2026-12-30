@@ -1,8 +1,10 @@
 """Adapter for the native Ollama API (RFC 028 §6.1)."""
 
+import shlex
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+from ...config.providers import PRESETS
 from ...errors import ModelNotFoundError
 from ...interfaces import (
     Capabilities,
@@ -24,6 +26,14 @@ def full_name(model: str) -> str:
     """Return the name that Ollama looks up: it ignores case, and has a default tag."""
     name = model.lower()
     return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def pull_command(address: str, model: str) -> str:
+    """Return the command that installs *model* on the server at *address*."""
+    command = f"ollama pull {shlex.quote(model)}"
+    if address == PRESETS["ollama"].base_url:  # the one that Ollama itself assumes
+        return command
+    return f"OLLAMA_HOST={shlex.quote(address)} {command}"
 
 
 class OllamaLanguageModel(ILanguageModel):
@@ -54,14 +64,14 @@ class OllamaLanguageModel(ILanguageModel):
     def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
         """Answer step by step, as the model writes."""
         payload = self._payload(request, stream=True)
-        with _pull_hint(self.info.model):
+        with _pull_hint(self._http, self.info.model):
             lines = self._http.stream_lines("POST", "/api/generate", payload)
             yield from to_events(self._http, parse_ndjson(lines), _convert)
 
     def complete(self, request: ChatRequest) -> Completion:
         """Answer in one piece."""
         payload = self._payload(request, stream=False)
-        with _pull_hint(self.info.model):
+        with _pull_hint(self._http, self.info.model):
             answer = self._http.request_json("POST", "/api/generate", payload)
         return Completion.from_events(to_events(self._http, [answer], _convert))
 
@@ -123,7 +133,7 @@ class OllamaEmbeddingModel(IEmbeddingModel):
             "prompt": text,
             **given(keep_alive=self._keep_alive),
         }
-        with _pull_hint(self.info.model):
+        with _pull_hint(self._http, self.info.model):
             answer = self._http.request_json("POST", "/api/embeddings", payload)
         return to_vector(self._http, answer.get("embedding"))
 
@@ -142,12 +152,12 @@ def _model_info(
 
 
 @contextmanager
-def _pull_hint(model: str) -> Iterator[None]:
+def _pull_hint(http: HttpTransport, model: str) -> Iterator[None]:
     """Say how to install a missing model."""
     try:
         yield
     except ModelNotFoundError as error:
-        error.hint = f"Run `ollama pull {model}`."
+        error.hint = f"Run `{pull_command(http.base_url, model)}`."
         raise
 
 

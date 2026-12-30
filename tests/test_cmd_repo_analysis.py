@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
+from devtool.interfaces import Completion
 from devtool.main import app
 from devtool.utils.index_files import StoredIndex
 
@@ -20,7 +21,8 @@ def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
     """Create a mock GenerationService for repo analysis."""
     mock_svc = MagicMock()
     # File summarization returns a simple summary
-    mock_svc.summarize_file.return_value = "- Purpose\n- Key components\n- No debt"
+    summary = Completion("- Purpose\n- Key components\n- No debt")
+    mock_svc.summarize_file.return_value = summary
     mock_svc.repo_architect_stream.return_value = answer(report)
     return mock_svc
 
@@ -82,8 +84,8 @@ class TestRepoAnalysisCommand:
 
         mock_gen = _make_gen_service_mock("# Repository Architecture\nWell-structured.")
         mock_gen.summarize_file.side_effect = [
-            "Module 1 summary",
-            "Module 2 summary",
+            Completion("Module 1 summary"),
+            Completion("Module 2 summary"),
         ]
 
         with (
@@ -308,13 +310,27 @@ class TestFailedSummaries:
 
     def test_a_failure_about_one_file_does_not_stop_the_others(self, tmp_path):
         result, mock_gen = self._analyze(
-            tmp_path, EmptyAnswerError("No [/text].", hint="Raise it."), "Summary of b"
+            tmp_path,
+            EmptyAnswerError("No [/text].", hint="Raise it."),
+            Completion("Summary of b"),
         )
         assert result.exit_code == 0
         assert "a.py was not summarized: No [/text]." in result.output
         assert "→ Raise it." in result.output
         summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]
         assert summaries == "### a.py\n(Failed to summarize)\n\n### b.py\nSummary of b"
+
+    def test_summaries_that_were_cut_are_counted(self, tmp_path):
+        whole, cut = Completion("a"), Completion("b", stop_reason="length")
+        result, mock_gen = self._analyze(tmp_path, whole, cut)
+        assert result.exit_code == 0
+        warning = " ".join(result.stderr.split())
+        assert "1 of 2 summaries end too early" in warning
+        assert "[options.fast]" in warning
+        summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]
+        assert summaries == "### a.py\na\n\n### b.py\nb"
+        result, _ = self._analyze(tmp_path, whole, whole)
+        assert "too early" not in result.stderr
 
     def test_a_failure_that_every_file_would_have_stops_the_analysis(self, tmp_path):
         result, mock_gen = self._analyze(tmp_path, ProviderUnavailable("down"))
@@ -332,7 +348,7 @@ class TestFailedSummaries:
             return read_text(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", _read_text)
-        result, mock_gen = self._analyze(tmp_path, "Summary of b")
+        result, mock_gen = self._analyze(tmp_path, Completion("Summary of b"))
         assert result.exit_code == 0
         assert "Could not read a.py: denied" in result.output
         assert mock_gen.summarize_file.call_count == 1

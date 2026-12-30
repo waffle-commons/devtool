@@ -9,8 +9,10 @@ from rich.table import Table
 from ..config import PURPOSES
 from ..config.secrets import hide_password
 from ..container import find_route, list_models
+from ..errors import DevtoolError
 from ..services.routing import Route
-from ..utils.providers.ollama import full_name
+from ..utils.providers.ollama import full_name, pull_command
+from ._errors import show_error
 from ._options import uses_models
 
 console = Console()
@@ -28,13 +30,24 @@ def debug_ollama_cmd() -> None:
         console.print("[yellow]No kind of work uses Ollama. Nothing to check.[/yellow]")
         return
 
-    missing = [model for routes in servers.values() for model in _check(routes)]
-    if missing:
+    commands: list[str] = []
+    all_answer = True
+    for routes in servers.values():
+        address = hide_password(routes[0].provider.base_url)
+        try:
+            missing = _check(routes)
+        except DevtoolError as error:  # the other servers may be fine
+            show_error(error)
+            all_answer = False
+            continue
+        commands += [pull_command(address, model) for model in missing]
+    if commands:
         console.print(
             "\n[bold red]Some models are missing. Install them with:[/bold red]"
         )
-        for model in missing:
-            console.print(f"  [bold]ollama pull {escape(model)}[/bold]")
+        for command in commands:
+            console.print(f"  [bold]{escape(command)}[/bold]", soft_wrap=True)
+    if commands or not all_answer:
         raise typer.Exit(code=1)
     console.print("\n[bold green]All configured models are available.[/bold green]")
 

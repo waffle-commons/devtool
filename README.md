@@ -41,6 +41,7 @@ devtool/
 │   ├── providers/             # One adapter per LLM API (ILanguageModel, IEmbeddingModel)
 │   ├── http_transport.py      # Timeouts, retries and typed errors for every adapter
 │   ├── state_store.py         # What `devtool use` remembers
+│   ├── index_files.py         # The indexes on disk, one per embedding model
 │   ├── git_utils.py           # Git subprocess operations
 │   ├── language_utils.py      # Language detection and framework mapping
 │   ├── path_utils.py          # File collection and filtering
@@ -128,7 +129,7 @@ review = "qwen3-coder:latest"          # review, sec-audit
 embedding = "nomic-embed-text:latest"  # index, ask, --use-rag
 ```
 
-`devtool config show` lists the settings in effect and where each one comes from.
+`devtool config show` lists the settings in effect and where each one comes from. To use another file for a while, put its path in the variable `DEVTOOL_CONFIG`.
 
 ### Other servers
 
@@ -149,6 +150,10 @@ review = "gpu"                         # reviews run there, the rest stays on Ol
 ```
 
 **Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file. An index is never made in the cloud.
+
+A server that has a name, such as `gpu-box`, counts as cloud too, because a name does not say where it leads. If it is yours, add `locality = "lan"` to its table.
+
+To refuse every other machine, even those of your network, set `mode = "local-only"` under `[privacy]`, or `DEVTOOL_LOCAL_ONLY=1` for one shell.
 
 ### Switching models
 
@@ -177,6 +182,8 @@ The first of these that decides about a purpose wins:
 
 The model for `embedding` only changes when you name it (`-m embedding=…`), because an index only works with the model that made it. Each model has its own index, so nothing is lost by going back and forth.
 
+`devtool use` remembers the server and the model themselves, so a later change of your config does not alter the choice. All worktrees of a repository share what `--here` chose.
+
 `[aliases]` gives short names to models, and `[profiles.<name>]` to whole mixes.
 
 ### In a project
@@ -185,14 +192,16 @@ A repository can have its own `.devtool.toml`. It adds to yours, for everybody w
 
 ```toml
 [privacy]
-mode = "local-only"
+allow_cloud = false
 ```
+
+With `mode = "local-only"` instead, it also forbids the servers of your network. Nothing overrides these two, and they count for every file that devtool sends: the rules of a folder apply to what is in it, wherever you run the command.
 
 Everything else is ignored, with a warning, until you accept it with `devtool config trust`.
 
 ### Files from an older version
 
-They still work. `devtool config migrate` converts them and keeps your version as `.devtool.toml.bak`; add `--dry-run` to see the result first. Three things are different:
+They still work. `devtool config migrate` converts them and keeps your version in `~/.devtool/backups`; add `--dry-run` to see the result first. If the new format cannot say the same, it changes nothing and names the line to correct. Three things are different:
 
 - Your own file and the one of the project are now combined. Before, the second replaced the first.
 - A mistake in a file stops devtool with the line to correct, instead of being ignored.
@@ -204,14 +213,13 @@ They still work. `devtool config migrate` converts them and keeps your version a
 
 ### `devtool commit`
 
-Analyze staged git changes and generate a [Conventional Commits](https://www.conventionalcommits.org/) message.
+Stage all changes of the current folder (`git add .`), generate a [Conventional Commits](https://www.conventionalcommits.org/) message for them, and commit if you agree.
 
 ```bash
-git add -A
 devtool commit
 ```
 
-Uses the `fast` model with minimal context window for speed.
+Files that must stay out of the commit belong in `.gitignore`: what you left unstaged is added as well. Uses the `fast` model with minimal context window for speed.
 
 ---
 
@@ -314,14 +322,14 @@ Build (or rebuild) a local FAISS vector index of the codebase for RAG queries.
 
 ```bash
 devtool index .
-devtool index src/ --update
+devtool index . --update
 devtool index --list
 ```
 
 | Flag | Description |
 |---|---|
 | `--update`, `-u` | Incrementally update the existing index (only re-embed changed files) |
-| `--list`, `-l` | List the indexes of this folder: there is one for each embedding model |
+| `--list`, `-l` | List the indexes of this folder, and mark the one in use: there is one for each embedding model (and `index_backend`) |
 
 ---
 
@@ -337,7 +345,8 @@ devtool ask "Where are database migrations defined?" --top-k 10
 | Flag | Description |
 |---|---|
 | `--top-k`, `-k` | Number of relevant chunks to retrieve (default: 5) |
-| `--dir`, `-d` | Directory scope for the search (default: `.`) |
+| `--dir`, `-d` | Folder whose index is searched (default: `.`) |
+| `--threshold` | How far a chunk may be from the question (default: `1.0`). Raise it if nothing is found: the message says to what |
 
 ---
 
@@ -365,9 +374,10 @@ devtool use --reset
 devtool config show               # the settings in effect, and where each one comes from
 devtool config migrate --dry-run  # what an old file would become
 devtool config trust              # accept what the config of this project wants to decide
+devtool config trust --revoke     # take that back
 ```
 
-Keys and passwords are never shown.
+Keys and passwords are never shown. If the file of a project changes, devtool asks again.
 
 ---
 
@@ -379,7 +389,7 @@ Diagnose the Ollama connection and verify that **all configured models** are ava
 devtool debug-ollama
 ```
 
-Checks every Ollama server that your settings lead to, and reports missing models with the exact `ollama pull` commands needed.
+Checks every Ollama server that your settings lead to, and reports missing models with the exact `ollama pull` commands needed, server by server.
 
 ---
 

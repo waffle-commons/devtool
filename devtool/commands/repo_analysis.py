@@ -5,6 +5,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     Progress,
@@ -18,8 +19,9 @@ from ..container import get_generation_service, get_rag_service, get_route, prot
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
-from ._llm_helpers import render_answer, show_routes
+from ._llm_helpers import render_answer, show_routes, warn_about_limit
 from ._options import uses_models
+from ._rag_helpers import index_command
 
 console = Console()
 
@@ -44,7 +46,8 @@ def repo_analysis_cmd(
 
     if use_rag and not get_rag_service().find_index(target_dir):
         console.print(
-            "[yellow]--use-rag was set but no index found. Run `devtool index` first. "
+            "[yellow]--use-rag was set but no index found. Run "
+            f"`{escape(index_command(target_dir))}` first. "
             "Falling back to brute-force Map-Reduce.[/yellow]\n"
         )
         use_rag = False
@@ -139,6 +142,7 @@ def repo_analysis_cmd(
         protect(valid_files)
 
         file_summaries: list[str] = []
+        cut = 0
 
         with Progress(
             SpinnerColumn(),
@@ -166,7 +170,8 @@ def repo_analysis_cmd(
                         content = content[:30000] + "\n...[truncated]"
 
                     summary = gen_service.summarize_file(content)
-                    file_summaries.append(f"### {rel_path}\n{summary}")
+                    file_summaries.append(f"### {rel_path}\n{summary.text}")
+                    cut += summary.is_cut
                 except REQUEST_SPECIFIC_ERRORS as error:
                     file_summaries.append(f"### {rel_path}\n(Failed to summarize)")
                     warning = f"Warning: {rel_path} was not summarized: {error.message}"
@@ -179,6 +184,10 @@ def repo_analysis_cmd(
                     )
                 progress.advance(task)
 
+        if cut:
+            warn_about_limit(
+                f"{cut} of {len(file_summaries)} summaries end too early: they", "fast"
+            )
         if not file_summaries:
             console.print("[red]Failed to generate any file summaries.[/red]")
             raise typer.Exit(code=1)

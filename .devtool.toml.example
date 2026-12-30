@@ -2,6 +2,7 @@
 #
 # Copy this file to ~/.devtool.toml, and it applies to all your projects.
 # Everything is optional: without a file, devtool uses Ollama on this machine.
+# The variable DEVTOOL_CONFIG can name another file to use instead.
 #
 # Lines that start with "#" and no space are examples. Remove the "#" to use them.
 #
@@ -54,7 +55,8 @@ embedding = "nomic-embed-text:latest"
 
 # A cloud provider. Your code leaves this machine, so read [privacy] below first.
 # Do not write the key here. "ENV:NAME" reads it from a variable of your shell, and
-# "KEYCHAIN:service/account" from the keychain (after `pipx inject devtool keyring`).
+# "KEYCHAIN:service/account" from the keychain, which needs the package keyring:
+# `pipx inject --include-apps devtool keyring`
 #[providers.huggingface]
 #api_key = "ENV:HF_TOKEN"
 #models = { default = "openai/gpt-oss-120b" }
@@ -85,6 +87,10 @@ default_provider = "ollama"     # does everything that is not decided below
 #   "gpu/gemma3:27b"     a model of a provider
 #   "gemma3:27b"         a model of the default provider
 #   "big"                an alias
+#
+# In a file, { provider = "gpu", model = "gemma3:27b" } says the same without a doubt: a
+# mistake in the name of the provider is then an error. With "gpux/gemma3:27b", it is a
+# model of the default provider, because names of models may contain "/" too.
 #[models]
 #review = "gpu"
 
@@ -102,8 +108,11 @@ default_provider = "ollama"     # does everything that is not decided below
 # ── Privacy ──────────────────────────────────────────────────────────────────
 
 [privacy]
-mode = "local-first"    # "local-only" refuses everything but this machine
+mode = "local-first"    # "local-only" refuses all other machines, your network included
 allow_cloud = false     # true lets the providers in the cloud see the code you work on
+
+# The variable DEVTOOL_LOCAL_ONLY=1 does the same as "local-only", for one shell. A third
+# mode, "cloud-allowed", can replace the line allow_cloud = true.
 
 # Only commit and sec-audit look for secrets in what they send. An index is never made in
 # the cloud, because it would send whole repositories.
@@ -144,7 +153,8 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 # your own file. Anybody could have written it, so it may only:
 #
 #   - choose models on this machine, or on the server that you use for that purpose;
-#   - set [general], [rag] and [options];
-#   - forbid the cloud, with  mode = "local-only"  under [privacy].
+#   - set [general], [rag] and [options], and the limits of a provider that you have;
+#   - forbid the cloud, with  allow_cloud = false  under [privacy], or every other machine,
+#     with  mode = "local-only". Nothing overrides that.
 #
 # `devtool config trust` shows you the rest, and accepts it if you agree.

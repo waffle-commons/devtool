@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import time
@@ -126,6 +127,12 @@ class StoredIndex:
     def may_be_for(self, provider: str, model: str) -> bool:
         """Tell whether *model* built this index, as far as one can know."""
         return self.manifest is None or self.manifest.is_for(provider, model)
+
+
+def index_command(target_dir: str, *options: str) -> str:
+    """Return the command that builds the index of a folder, to show it in a hint."""
+    folder = [] if target_dir == "." else [target_dir]
+    return shlex.join(["devtool", "index", *folder, *options])
 
 
 def list_indexes(root: Path) -> list[StoredIndex]:

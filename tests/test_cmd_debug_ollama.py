@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from typer.testing import CliRunner
 
+from devtool.config import ProviderConfig
 from devtool.errors import ProviderUnavailable
 from devtool.main import app
 
@@ -96,6 +97,39 @@ review = "big/gemma4"
     checked = [call.args[0].base_url for call in servers.call_args_list]
     assert checked == ["http://localhost:11434", "http://10.0.0.5:11434"]
     assert "Ollama Configuration (big)" in result.output
+
+
+def test_one_server_that_is_down_does_not_hide_the_others(
+    servers: MagicMock, user_file: Path
+) -> None:
+    user_file.write_text("""
+[providers.gpu]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+[models]
+review = "gpu/big"
+fast = "small; rm x"
+""")
+    servers.side_effect = lambda provider: (
+        _models(*INSTALLED) if provider.name == "ollama" else _models("other")
+    )
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    # Without an address, the command would install the model on this machine.
+    assert "  OLLAMA_HOST=http://10.0.0.5:11434 ollama pull big\n" in result.output
+    assert "  ollama pull 'small; rm x'\n" in result.output  # it comes from a file
+
+    def _first_is_down(provider: ProviderConfig) -> list[dict[str, Any]]:
+        if provider.name == "ollama":
+            raise ProviderUnavailable("Nobody is listening.")
+        return _models("big")
+
+    servers.side_effect = _first_is_down
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    assert "Nobody is listening." in result.stderr
+    assert "✓ review → big" in result.output
+    assert "All configured models are available" not in result.output
 
 
 def test_a_password_in_the_address_is_not_shown(

@@ -7,8 +7,22 @@ pre_review.py, sec_audit.py, testgen.py, and repo_analysis.py.
 from typing import Optional
 
 from rich.console import Console
+from rich.markup import escape
 
-from ..container import get_rag_service
+from ..container import find_route, get_config, get_rag_service, get_selections
+from ..services.routing import find_covered
+from ..utils import index_files
+
+
+def index_command(target_dir: str, *options: str) -> str:
+    """Return the command that builds the index which this run needs, for a hint.
+
+    It has the same model for embeddings, if that was chosen on the command line.
+    """
+    flags = get_selections()[0]
+    if "embedding" in find_covered(flags, get_config()):
+        options = (*options, "-m", f"embedding={find_route('embedding').label}")
+    return index_files.index_command(target_dir, *options)
 
 
 def fetch_rag_context(
@@ -37,8 +51,8 @@ def fetch_rag_context(
 
     if not rag_service.find_index(target_dir):
         console.print(
-            "[yellow]--use-rag was set but no index found. "
-            "Run `devtool index` first. Continuing without RAG.[/yellow]"
+            "[yellow]--use-rag was set but no index found. Run "
+            f"`{escape(index_command(target_dir))}` first. Continuing without RAG.[/yellow]"
         )
         return None
 

@@ -68,8 +68,13 @@ def render_answer(events: Iterable[StreamEvent], console: Console, purpose: str)
     answer = renderer.render_live_stream(StreamProcessor().process(events))
     if answer.stop_reason == "length":
         renderer.end_line()
-        show_warning(
-            "The answer stops here because it reached the output limit. To raise it, set "
-            f"max_output_tokens under [options.{purpose}] in .devtool.toml."
-        )
+        warn_about_limit("The answer stops here because it", purpose)
     return answer.final
+
+
+def warn_about_limit(what: str, purpose: str) -> None:
+    """Say that *what* reached the output limit, and where to raise it."""
+    show_warning(
+        f"{what} reached the output limit. To raise it, set max_output_tokens under "
+        f"[options.{purpose}] in .devtool.toml."
+    )

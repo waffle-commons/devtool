@@ -12,25 +12,28 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **`[aliases]` and `[profiles.<name>]`:** short names for models, and for whole mixes.
 - **`devtool config show`, `migrate` and `trust`:** the settings in effect and their origin, the conversion of old files, and the acceptance of what a project wants to decide.
 - Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
-- One index per embedding model. `devtool index --list` shows them.
+- One index per embedding model (and per `index_backend`). `devtool index --list` shows them.
 
 ### Changed
 - **Your own config and the one of the project are now combined.** Before, the second replaced the first.
-- **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`.
+- **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`. What a folder forbids counts for all its files, wherever a command is started.
 - **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.
 - **A mistake in the config stops devtool** and names the line. Before, the whole file was often ignored, or a wrong model name was used.
 - An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
-- When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore.
+- When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore, and `mock-data` fails when its data are incomplete.
+- `debug-ollama` checks all your Ollama servers, even if one of them is down, and says on which one a model is missing.
 - Python 3.12 or later is required.
 
 ### Deprecated
-- The config format of 0.1.0-alpha3 and before. It still works, and `devtool config migrate` converts it.
+- The config format of 0.1.0-alpha3 and before. It still works, and `devtool config migrate` converts it. Your version is kept in `~/.devtool/backups`.
 
 ### Fixed
 - `docgen` always used Ollama, whatever provider was configured.
 - A provider set for one purpose was sent to the address of the default one.
 - Addresses of OpenAI-compatible servers that end in `/v1` were called with `/v1/v1`.
 - The reasoning of a model no longer ends up in commit messages, or in the files of `mock-data`.
+- When `ask` finds nothing close enough, it says which `--threshold` would. It advised to lower the limit, which cannot help.
+- An interrupted `devtool index` no longer damages the index that was there.
 - A fresh installation failed at startup, because `click` was not declared.
 
 ---

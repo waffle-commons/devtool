@@ -6,6 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from devtool.errors import ProviderUnavailable
+from devtool.interfaces import Completion
 from devtool.main import app
 
 runner = CliRunner()
@@ -34,7 +35,7 @@ class TestMockDataCommand:
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
             mock_service = MagicMock()
-            mock_service.generate_text.return_value = (
+            mock_service.generate_text.return_value = Completion(
                 "INSERT INTO users VALUES (1, 'John Doe', 'john@example.com', 30);\n"
                 "INSERT INTO users VALUES (2, 'Jane Smith', 'jane@example.com', 28);"
             )
@@ -61,7 +62,7 @@ class TestMockDataCommand:
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
             mock_service = MagicMock()
-            mock_service.generate_text.return_value = (
+            mock_service.generate_text.return_value = Completion(
                 '[{"id": 1, "name": "John", "email": "john@example.com"}]'
             )
             mock_gen.return_value = mock_service
@@ -80,7 +81,9 @@ class TestMockDataCommand:
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
             mock_service = MagicMock()
-            mock_service.generate_text.return_value = "INSERT INTO test VALUES (1);"
+            mock_service.generate_text.return_value = Completion(
+                "INSERT INTO test VALUES (1);"
+            )
             mock_gen.return_value = mock_service
 
             result = runner.invoke(
@@ -108,7 +111,9 @@ class TestMockDataCommand:
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
             mock_service = MagicMock()
-            mock_service.generate_text.return_value = "INSERT INTO test VALUES (1);"
+            mock_service.generate_text.return_value = Completion(
+                "INSERT INTO test VALUES (1);"
+            )
             mock_gen.return_value = mock_service
 
             result = runner.invoke(app, ["mock-data", str(schema_file)])
@@ -143,7 +148,7 @@ class TestMockDataCommand:
         schema_file.write_text("CREATE TABLE test (id INT);")
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
-            mock_gen.return_value.generate_text.return_value = data
+            mock_gen.return_value.generate_text.return_value = Completion(data)
             result = runner.invoke(
                 app, ["mock-data", str(schema_file), "--output", str(tmp_path / output)]
             )
@@ -153,13 +158,32 @@ class TestMockDataCommand:
         assert "Error:" in result.output
         assert "saved to" not in result.output
 
+    @pytest.mark.parametrize("save", [True, False])
+    def test_half_of_the_data_does_not_pass_for_the_whole(self, tmp_path, save):
+        schema_file, output = tmp_path / "schema.sql", tmp_path / "data.sql"
+        schema_file.write_text("CREATE TABLE test (id INT);")
+        output.write_text("from an earlier run")
+        options = ["--output", str(output)] if save else []
+        with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
+            half = Completion("INSERT INTO test VAL", stop_reason="length")
+            mock_gen.return_value.generate_text.return_value = half
+            result = runner.invoke(app, ["mock-data", str(schema_file), *options])
+        assert result.exit_code == 1
+        assert "INSERT INTO test VAL" in result.stdout  # it took minutes: show it
+        assert "[options.default]" in result.stderr
+        assert "Generated 50 rows" not in result.stdout
+        assert ("was not written" in result.stdout) is save
+        assert output.read_text() == "from an earlier run"
+
     def test_mock_data_is_printed_verbatim(self, tmp_path):
         """Square brackets are data here, not Rich markup."""
         schema_file = tmp_path / "schema.sql"
         schema_file.write_text("CREATE TABLE test (id INT);")
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
-            mock_gen.return_value.generate_text.return_value = "[dbo].[t] [/x]"
+            mock_gen.return_value.generate_text.return_value = Completion(
+                "[dbo].[t] [/x]"
+            )
             result = runner.invoke(app, ["mock-data", str(schema_file)])
 
         assert result.exit_code == 0

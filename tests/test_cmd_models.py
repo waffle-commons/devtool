@@ -1,5 +1,9 @@
 """Tests for choosing a model on the command line, and for the line that shows it."""
 
+import json
+import re
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -9,6 +13,7 @@ import typer
 from typer.testing import CliRunner, Result
 
 from devtool.main import WITHOUT_MODELS, app
+from devtool.utils.index_files import list_indexes
 
 from .http_fakes import ScriptedAdapter, reply
 
@@ -354,20 +359,91 @@ api_key = "ENV:BOX_KEY"
 
 
 @pytest.mark.parametrize(("reason", "warned"), [("length", True), ("stop", False)])
+@pytest.mark.parametrize(
+    ("command", "purpose"),
+    [
+        (("docgen", "a.py", "--type", "reference"), "coding"),
+        (("ask", "?"), "default"),
+        (("mock-data", "a.py"), "default"),
+        (("repo-analysis", "."), "fast"),
+        (("commit",), "fast"),
+    ],
+)
 def test_an_answer_that_was_cut_is_reported(
-    server: ScriptedAdapter, project: Path, reason: str, warned: bool
+    server: ScriptedAdapter,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    purpose: str,
+    reason: str,
+    warned: bool,
 ) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    subprocess.run(["git", "init", "-q"], check=True)
     (project / "a.py").write_text("x = 1")
-    end = f'{{"response":"- a","done":true,"done_reason":"{reason}"}}\n'
-    server.script = [reply(body=end.encode())]
-    command = ["docgen", "a.py", "--type", "reference"]
-    result = runner.invoke(app, command, input="n\n")
-    assert result.exit_code == 0
-    assert ("max_output_tokens under [options.coding]" in result.stderr) is warned
-    assert ("\n⚠ The answer stops here" in result.output) is warned
+    if "ask" in command:
+        server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
+        assert _run("index").exit_code == 0
+    end = {"response": "- a", "done": True, "done_reason": reason}
+    server.script.append(reply(body=end))
+    if "repo-analysis" in command:  # the report itself is complete
+        server.script.append(reply(body={**end, "done_reason": "stop"}))
+    result = runner.invoke(app, list(command), input="n\n")
+    assert result.exit_code == (1 if warned and "mock-data" in command else 0)
+    setting = f"max_output_tokens under [options.{purpose}]"
+    assert (setting in result.stderr) is warned
+    assert ("\n⚠ The " in result.output or "⚠ 1 of 1" in result.output) is warned
 
 
 # ── One index per embedding model ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("options", "model"),
+    [((), "nomic-embed-text"), (("-m", "embedding=ollama/bge-m3"), "bge-m3")],
+)
+def test_hints_about_an_index_work_when_they_are_followed(
+    server: ScriptedAdapter,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: tuple[str, ...],
+    model: str,
+) -> None:
+    """The folder and the model of the command belong to the one that a hint shows."""
+    monkeypatch.setenv("COLUMNS", "300")
+    (project / "my code").mkdir()
+    (project / "my code/a.py").write_text("x = 1")
+
+    def _hint(*command: str) -> str:
+        shown = " ".join(_run(*command, *options).output.split())
+        [hint] = re.findall("(devtool index .*?)[`.]", shown)
+        return hint
+
+    build = shlex.join(["devtool", "index", "my code", *options])
+    assert _hint("index", "my code", "--update") == build
+    assert _hint("index", "my code", "--list") == build
+    server.script = [reply(body={"response": "ok"}) for _ in range(2)]
+    assert _hint("repo-analysis", "my code", "--use-rag") == build
+
+    server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
+    assert _run(*shlex.split(build)[1:]).exit_code == 0
+    [index] = list_indexes(project / "my code")
+    assert index.label == f"ollama/{model}:latest"
+    manifest = index.folder / "manifest.json"
+    content = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**content, "updated": "2025-01-01T00:00:00+00:00"}))
+    ask = ("ask", "?", "--dir", "my code", *options)
+    server.script.append(reply(body={"response": "ok"}))
+    update = _hint(*ask[:4])
+    assert update == shlex.join(["devtool", "index", "my code", "--update", *options])
+    assert _run(*shlex.split(update)[1:]).exit_code == 0
+    server.script = [
+        reply(body={"embedding": [0.1, 0.2]}),
+        reply(body={"response": "ok"}),
+    ]
+    result = _run(*ask)
+    assert result.exit_code == 0
+    assert "stale" not in result.output
 
 
 def test_every_embedding_model_has_its_index(

@@ -572,7 +572,7 @@ def test_a_damaged_index_says_how_to_repair_it(store, root, damage):
             call()
         message = "The index for ollama/nomic is damaged, or cannot be read."
         assert caught.value.message == message
-        assert "`devtool index`" in caught.value.hint
+        assert f"`devtool index {root}`" in caught.value.hint
     assert svc.build_index(str(root)) == 2
     assert len(svc.search("query", target_dir=str(root))) == 2
 
