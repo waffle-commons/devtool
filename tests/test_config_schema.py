@@ -91,6 +91,9 @@ def _problems(text: str) -> list[tuple[str, str]]:
         ("[providers.x]\napi_key = 'ENV:'", "providers.x.api_key", "a reference"),
         ("[providers.x]\napi_key = 'KEYCHAIN:a'", "providers.x.api_key", "reference"),
         ("[providers.x]\nmodels = {review = {}}", "providers.x.models.review", "text"),
+        ("[providers.x]\nengine = 'torch'", "providers.x.engine", '"fastembed"'),
+        ("[providers.x]\nrevision = 'main'", "providers.x.revision", "full hash"),
+        ("[providers.x]\nrevision = 'aa8f8b0'", "providers.x.revision", "full hash"),
         ("[providers.x]\nauth_header = 'a b'", "providers.x.auth_header", "name of"),
         ("[providers.x]\nauth_scheme = 1", "providers.x.auth_scheme", 'or "" for none'),
         (

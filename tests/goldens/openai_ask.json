@@ -10,7 +10,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+        "input": [
+          "def add(a: int, b: int) -> int:\n    return a + b"
+        ]
       }
     },
     {
@@ -19,7 +21,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "what does add do?"
+        "input": [
+          "what does add do?"
+        ]
       }
     },
     {
@@ -35,7 +39,7 @@
           },
           {
             "role": "user",
-            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
+            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 1.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
           }
         ],
         "stream": true

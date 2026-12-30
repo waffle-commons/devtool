@@ -37,7 +37,6 @@ STREAM = {
     "choices": [{"delta": {"content": "- done"}, "finish_reason": "stop"}],
     "usage": USAGE,
 }
-VECTOR = {"embedding": [0.1, 0.2], "data": [{"index": 0, "embedding": [0.1, 0.2]}]}
 KEY = "AKIAIOSFODNN7EXAMPLE"
 
 
@@ -194,17 +193,19 @@ def indexed(repo: Path, server: ScriptedAdapter) -> ScriptedAdapter:
 
 
 class _Endless(list[Any]):
-    """Answers whatever comes: a question with text, an embedding with a vector."""
+    """Answers whatever comes: a question with text, each text of an index with a vector."""
 
     def __init__(self, server: ScriptedAdapter) -> None:
         super().__init__()
         self._server = server
 
     def pop(self, index: Any = -1) -> Any:
-        if self._server.payload().get("stream"):
+        payload = self._server.payload()
+        if payload.get("stream"):
             events = f"data: {json.dumps(STREAM)}\n\ndata: [DONE]\n\n"
             return reply(body=events.encode())
-        return reply(body={**ANSWER, **VECTOR})
+        vectors = [[0.1, 0.2] for _ in payload.get("input", ())]
+        return reply(body={**ANSWER, "embeddings": vectors})
 
 
 def _script(server: ScriptedAdapter) -> None:
@@ -238,6 +239,31 @@ def test_every_command_shows_and_logs_what_it_sends(
         assert entry["bytes"] == len(request.body)
     assert "canary" in b"".join(request.body for request in sent).decode()
     assert "canary" not in log_path().read_text()
+
+
+def test_an_index_that_another_machine_computes(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    """It gets several texts at a time, all without their secrets, and in order."""
+    config = _config("lan", privacy="")
+    user_file.write_text(config.replace("ollama/nomic-embed-text", "shop/e"))
+    texts = {"a.py": "a = 1", "b.py": f'b = "{KEY}"', "c.py": "c = 3"}
+    for name, text in texts.items():
+        (repo / name).write_text(text)
+    vectors = {0: [1.0, 0.0, 0.0], 1: [0.0, 1.0, 0.0], 2: [0.0, 0.0, 1.0]}
+    data = [{"index": place, "embedding": vectors[place]} for place in (2, 0, 1)]
+    server.script = [reply(body={"data": data})]
+    assert _run("index").exit_code == 0
+    assert server.payload()["input"] == ["a = 1", 'b = "[aws_key]"', "c = 3"]
+    [entry], [(request, _)] = _entries(), server.sent
+    assert (entry["purpose"], entry["model"]) == ("embedding", "e")
+    assert entry["bytes"] == len(request.body)
+
+    for place, (name, text) in enumerate(texts.items()):
+        server.script = [reply(body={"data": [{"embedding": vectors[place]}]})]
+        [found] = container.get_rag_service().search(f"{KEY}?", top_k=1)
+        assert (found["file"], found["text"], found["score"]) == (name, text, "1.0000")
+        assert server.payload(-1)["input"] == ["[aws_key]?"]
 
 
 @pytest.mark.parametrize("place", ["local", "lan"])

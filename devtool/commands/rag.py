@@ -18,11 +18,18 @@ from rich.table import Table
 from ..container import get_generation_service, get_rag_service
 from ..errors import DevtoolError
 from ..utils.index_files import StoredIndex, list_indexes
+from ._errors import show_warning
 from ._llm_helpers import model_label, preflight, render_answer, show_routes
 from ._options import uses_models
-from ._rag_helpers import index_command, warn_about_outdated
+from ._rag_helpers import index_command, warn_about_gaps, warn_about_outdated
 
 console = Console()
+
+# How far a chunk may be from the question. Measured with nomic-embed-text, embeddinggemma,
+# qwen3-embedding and bge-small-en-v1.5: the best chunk was at 0.13 to 0.66 for questions
+# about the code, and at 0.33 to 0.76 for others. No limit separates them for every model,
+# so this one keeps all that is related, and only leaves out what is clearly something else.
+MAX_DISTANCE = 0.7
 
 
 def _check_index_staleness(
@@ -69,6 +76,12 @@ def _show_indexes(target: str) -> None:
             ("✓" if index.manifest else "?") if index == in_use else "",
         )
     console.print(table)
+    problem = in_use.find_problem() if in_use else ""
+    if problem:
+        show_warning(
+            f"The marked index cannot be used: {problem}. To build it again, run "
+            f"`{index_command(target)}`."
+        )
 
 
 @uses_models(target="target")
@@ -100,13 +113,19 @@ def index_cmd(
 
     if update:
         # ── Incremental update path ──────────────────────────────────────
-        if not rag_svc.find_index(target):
+        index = rag_svc.find_index(target)
+        if not index:
             console.print(
                 "[red]No existing index found. Build it first: "
                 f"`{escape(index_command(target))}`[/red]"
             )
             raise typer.Exit(code=1)
 
+        if index.is_old:
+            show_warning(
+                "An older version of devtool made this index, and nothing of it can be "
+                "kept: devtool builds it again."
+            )
         console.print(
             f"[blue]Incrementally updating index under [bold]{target}[/bold] "
             f"using embedding model [cyan]{model_label('embedding')}[/cyan]...[/blue]\n"
@@ -144,6 +163,7 @@ def index_cmd(
             f"[red]-{removed}[/red] removed, "
             f"[dim]{unchanged} unchanged[/dim] chunks."
         )
+        warn_about_gaps(rag_svc)
         return
 
     # ── Full rebuild path ────────────────────────────────────────────────
@@ -182,6 +202,7 @@ def index_cmd(
         f"\n[bold green]Index built successfully![/bold green] "
         f"{total_chunks} chunks stored in [dim].devtool/vectorstore/[/dim]"
     )
+    warn_about_gaps(rag_svc)
 
 
 @uses_models(target="target")
@@ -203,11 +224,11 @@ def ask_cmd(
         help="Root directory where the .devtool/vectorstore lives.",
     ),
     threshold: float = typer.Option(
-        1.0,
+        MAX_DISTANCE,
         "--threshold",
-        help="Confidence threshold (max distance); exclude chunks beyond this. "
-        "Default 1.0 is suitable for cosine similarity-based metrics (0-1 scale). "
-        "Use higher values for other distance metrics.",
+        help="Leave out chunks that are farther from the question than this. The distance "
+        "is 1 - cosine similarity: 0 for the same meaning, 1 for nothing in common. Each "
+        "model has its own range: for nomic-embed-text, 0.33 is a stricter choice.",
     ),
 ) -> None:
     """Ask a semantic question against the indexed codebase (RFC 016)."""

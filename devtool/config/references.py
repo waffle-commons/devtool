@@ -188,11 +188,23 @@ def _name_origin(config: Config, *paths: KeyPath) -> str:
     return "project config" if files & {*config.project_files} else "config"
 
 
+def _refuse_text(provider: ProviderConfig, purpose: str) -> None:
+    """Refuse to write text with a model that only runs inside of devtool."""
+    if provider.type == "inprocess" and purpose != "embedding":
+        raise ConfigError(
+            f"{provider.name} only computes embeddings, so it cannot do the work of "
+            f"'{purpose}'.",
+            provider_name=provider.name,
+            hint=f"Choose another model for it, with -m {purpose}=<model>.",
+        )
+
+
 def _served(
     provider: ProviderConfig, model: str, purpose: str, config: Config
 ) -> Target:
     """Replace the model ``default``, which leaves the choice to the provider."""
     _refuse_embeddings(provider, purpose)
+    _refuse_text(provider, purpose)
     if model != SERVED_MODEL:
         return provider, model
     if not provider.model_for(purpose) and provider.type != "ollama":
@@ -203,6 +215,7 @@ def _served(
 def _pick(provider: ProviderConfig, purpose: str, config: Config) -> Target:
     """Return *provider* with its own model for *purpose*."""
     _refuse_embeddings(provider, purpose)
+    _refuse_text(provider, purpose)
     pick = provider.model_for(purpose)
     if pick:
         return provider, pick

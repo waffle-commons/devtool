@@ -35,12 +35,31 @@ def warn_about_outdated(rag_service: "RAGService", target_dir: str) -> None:
     if not files:
         return
     rag_service.outdated.clear()
-    more = f" and {len(files) - 3} more" if len(files) > 3 else ""
     show_warning(
         f"The index also has text that is not in the files anymore, so devtool does not "
-        f"send it: {', '.join(files[:3])}{more}. To update the index, run "
+        f"send it: {_name_some(files)}. To update the index, run "
         f"`{index_command(target_dir, '--update')}`."
     )
+
+
+def warn_about_gaps(rag_service: "RAGService") -> None:
+    """Say what the new index lacks, because the model could not describe it."""
+    skipped, shortened = sorted(rag_service.skipped), sorted(rag_service.shortened)
+    if skipped:
+        show_warning(
+            "The embedding model gave no usable vector for a part of these files, so "
+            f"searches cannot find it: {_name_some(skipped)}."
+        )
+    if shortened:
+        show_warning(
+            "Some chunks of these files are too long for the embedding model, so searches "
+            f"only know how they start: {_name_some(shortened)}."
+        )
+
+
+def _name_some(files: list[str]) -> str:
+    more = f" and {len(files) - 3} more" if len(files) > 3 else ""
+    return f"{', '.join(files[:3])}{more}"
 
 
 def fetch_rag_context(

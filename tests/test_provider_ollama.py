@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
 
 from devtool.errors import (
+    ContextLengthExceededError,
+    InvalidRequestError,
     ModelNotFoundError,
     ProviderResponseError,
     ProviderUnavailable,
@@ -292,30 +295,84 @@ class TestListModels:
             llm.list_models()
 
 
+NO_SUCH_PAGE = b"404 page not found"
+TOO_LONG = {"error": "the input length exceeds the context length"}
+
+
 class TestEmbeddings:
-    def test_embed(self):
-        http, adapter, _ = make(reply(body={"embedding": [0.1, 0.2]}))
+    def test_embed_batch(self):
+        http, adapter, _ = make(reply(body={"embeddings": [[0.1, 0.2], [0.3, 0.4]]}))
         embedder = OllamaEmbeddingModel(http, "nomic", keep_alive="7m")
-        assert embedder.embed("text") == [0.1, 0.2]
-        assert adapter.sent[0][0].url == "http://localhost:11434/api/embeddings"
+        assert embedder.embed_batch(["a", "b"]) == [[0.1, 0.2], [0.3, 0.4]]
+        assert adapter.sent[0][0].url == "http://localhost:11434/api/embed"
         assert adapter.payload() == {
             "model": "nomic",
-            "prompt": "text",
+            "input": ["a", "b"],
+            "truncate": False,
             "keep_alive": "7m",
         }
         assert embedder.info.capabilities.embeddings
 
-    def test_embed_batch_keeps_the_order(self):
-        http, adapter, _ = make(*(reply(body={"embedding": [i]}) for i in (1, 2)))
-        embedder = OllamaEmbeddingModel(http, "nomic")
+    def test_one_text(self):
+        """A question goes the same way as the chunks that it is compared with."""
+        http, adapter, _ = make(reply(body={"embeddings": [[0.1, 0.2]]}))
+        assert OllamaEmbeddingModel(http, "nomic").embed("text") == [0.1, 0.2]
+        assert adapter.payload()["input"] == ["text"]
+
+    def test_a_server_from_before_batches(self):
+        """It has another endpoint. Finding that out once is enough."""
+        vectors = [reply(body={"embedding": [i]}) for i in (1, 2, 3)]
+        http, adapter, _ = make(reply(404, NO_SUCH_PAGE), *vectors)
+        embedder = OllamaEmbeddingModel(http, "nomic", keep_alive="7m")
         assert embedder.embed_batch(["a", "b"]) == [[1], [2]]
-        assert [adapter.payload(i)["prompt"] for i in (0, 1)] == ["a", "b"]
+        assert embedder.embed("c") == [3]
+        paths = [request.path_url for request, _ in adapter.sent]
+        assert paths == ["/api/embed", *["/api/embeddings"] * 3]
+        assert [adapter.payload(i)["prompt"] for i in (1, 2, 3)] == ["a", "b", "c"]
+        assert adapter.payload(1) == {
+            "model": "nomic",
+            "prompt": "a",
+            "keep_alive": "7m",
+        }
+
+    @pytest.mark.parametrize(
+        ("status", "body", "error"),
+        [
+            (400, TOO_LONG, ContextLengthExceededError),
+            (400, {"error": "invalid input type"}, RequestRefusedError),
+            (405, {"error": "not allowed"}, InvalidRequestError),
+        ],
+    )
+    def test_other_errors_do_not_change_the_endpoint(self, status, body, error):
+        good = reply(body={"embeddings": [[1]]})
+        http, adapter, _ = make(reply(status, body), good)
+        embedder = OllamaEmbeddingModel(http, "nomic")
+        with pytest.raises(error):
+            embedder.embed("a")
+        assert embedder.embed("b") == [1]
+        assert adapter.sent[1][0].path_url == "/api/embed"
+
+    @pytest.mark.parametrize(
+        "vectors",
+        [None, [], "ab", [[1]], [[1], []], [[1], "a"], [[1], ["a"]], [[1]] * 3],
+    )
+    def test_an_answer_without_one_vector_per_text(self, vectors):
+        http, _, _ = make(reply(body={"embeddings": vectors} if vectors else {}))
+        with pytest.raises(ProviderResponseError):
+            OllamaEmbeddingModel(http, "nomic").embed_batch(["a", "b"])
 
     @pytest.mark.parametrize("body", [{}, {"embedding": []}, {"embedding": "abc"}])
-    def test_no_vector(self, body):
-        http, _, _ = make(reply(body=body))
+    def test_no_vector_from_an_old_server(self, body):
+        http, _, _ = make(reply(404, NO_SUCH_PAGE), reply(body=body))
         with pytest.raises(ProviderResponseError):
             OllamaEmbeddingModel(http, "nomic").embed("text")
+
+    def test_what_is_not_a_number_in_a_vector(self):
+        """Such a vector is of no use, but the others are."""
+        http, _, _ = make(reply(body={"embeddings": [[1, None], [1, 2]]}))
+        broken, good = OllamaEmbeddingModel(http, "nomic").embed_batch(["a", "b"])
+        assert broken[0] == 1 and math.isnan(broken[1])
+        assert good == [1, 2]
 
     def test_a_missing_model_comes_with_the_pull_command(self):
         http, _, _ = make(reply(404, {"error": 'model "nomic" not found'}))

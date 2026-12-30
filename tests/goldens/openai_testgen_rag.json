@@ -10,7 +10,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+        "input": [
+          "def add(a: int, b: int) -> int:\n    return a + b"
+        ]
       }
     },
     {
@@ -19,7 +21,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "Dependencies, interfaces, or traits used by calc.py"
+        "input": [
+          "Dependencies, interfaces, or traits used by calc.py"
+        ]
       }
     },
     {
@@ -35,7 +39,7 @@
           },
           {
             "role": "user",
-            "content": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n[ADDITIONAL REPOSITORY CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+            "content": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n[ADDITIONAL REPOSITORY CONTEXT]\n[File: calc.py | Similarity: 1.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
           }
         ],
         "stream": true

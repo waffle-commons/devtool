@@ -122,6 +122,22 @@ def check_route(route: Route, config: Config) -> None:
         raise
 
 
+def check_download(host: str, config: Config) -> None:
+    """Refuse to get anything from *host* if no other machine may be asked.
+
+    Raises:
+        PolicyError: If that is so.
+    """
+    rule = config.privacy.local_only_by
+    if rule:
+        raise PolicyError(
+            f"{rule} refuses every other machine, so devtool downloads nothing from "
+            f"{host}.",
+            hint="Run this command once without that rule, for example in another folder. "
+            "Then the model is there for all your projects.",
+        )
+
+
 def _check_place(route: Route, config: Config) -> None:
     """Apply the privacy rules to the place where the work would go."""
     provider, privacy = route.provider, config.privacy

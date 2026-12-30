@@ -6,21 +6,27 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
+      "url": "http://ollama.test:11434/api/embed",
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
+        "input": [
+          "def add(a: int, b: int) -> int:\n    return a + b"
+        ],
+        "truncate": false,
         "keep_alive": "7m"
       }
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
+      "url": "http://ollama.test:11434/api/embed",
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "what does add do?",
+        "input": [
+          "what does add do?"
+        ],
+        "truncate": false,
         "keep_alive": "7m"
       }
     },
@@ -37,7 +43,7 @@
           },
           {
             "role": "user",
-            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
+            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 1.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
           }
         ],
         "stream": true,

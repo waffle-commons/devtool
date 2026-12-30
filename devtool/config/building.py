@@ -247,6 +247,7 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         allow_insecure_http=declared.get("allow_insecure_http", False),
         binary=declared.get("binary", base.binary),
         accept_terms=declared.get("accept_terms", False),
+        revision=declared.get("revision", ""),
     )
     if base.base_url and not provider.is_same_server(base):
         return replace(provider, max_context=None)  # other models may be there

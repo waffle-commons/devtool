@@ -3,7 +3,7 @@
 import re
 from contextlib import suppress
 from itertools import chain
-from typing import Any, Collection, Iterable, Iterator
+from typing import Any, Collection, Iterable, Iterator, Sequence
 
 from ...config.providers import OPTIONAL_FIELDS
 from ...errors import ProviderError, RequestRefusedError
@@ -20,7 +20,7 @@ from ...interfaces import (
 )
 from ..http_transport import HttpTransport
 from ..sse import parse_ndjson, parse_sse
-from ._shared import AskedCapabilities, given, to_events, to_vector
+from ._shared import AskedCapabilities, given, to_events, to_vectors
 
 _LIMIT_FIELDS = ("max_tokens", "max_completion_tokens")
 # What a server may refuse although it is part of the API, because of the model.
@@ -181,13 +181,23 @@ class OpenAICompatEmbeddingModel(IEmbeddingModel):
 
     def embed(self, text: str) -> list[float]:
         """Return a vector embedding for *text*."""
-        payload = {"model": self.info.model, "input": text}
+        return self.embed_batch([text])[0]
+
+    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one vector per text, in the same order."""
+        payload = {"model": self.info.model, "input": list(texts)}
         answer = self._http.request_json("POST", "/embeddings", payload)
         try:
-            vector = answer["data"][0]["embedding"]
-        except (IndexError, KeyError, TypeError) as exc:
+            # The order of the answer is not guaranteed. Without numbers, it has to do.
+            numbered = [
+                (item.get("index", place), item["embedding"])
+                for place, item in enumerate(answer["data"])
+            ]
+            numbered.sort(key=lambda pair: pair[0])
+        except (AttributeError, KeyError, TypeError) as exc:
             raise self._http.malformed_answer() from exc
-        return to_vector(self._http, vector)
+        vectors = [vector for _, vector in numbered]
+        return to_vectors(self._http, vectors, len(texts))
 
 
 def find_context_window(http: HttpTransport, model: str) -> int | None:

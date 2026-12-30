@@ -14,13 +14,20 @@ METADATA_FILE = "metadata.json"
 
 
 class FaissIndexStore(IIndexStore):
-    """Local FAISS flat-L2 vector store."""
+    """Local FAISS flat-L2 vector store.
+
+    FAISS computes squared distances. Between vectors of length 1, half of that is
+    1 - cosine, so the results are the same as those of the linear store.
+    """
 
     name = "faiss"
-    metric = "squared-l2"
+    metric = "cosine"
 
     def save(
-        self, vectors: list[list[float]], metadata: list[dict], store_path: str
+        self,
+        vectors: list[list[float]],
+        metadata: list[dict[str, Any]],
+        store_path: str,
     ) -> None:
         path = Path(store_path)
         path.mkdir(parents=True, exist_ok=True)
@@ -32,11 +39,11 @@ class FaissIndexStore(IIndexStore):
         with open(path / METADATA_FILE, "w", encoding="utf-8") as f:
             json.dump(metadata, f, ensure_ascii=False, indent=2)
 
-    def load(self, store_path: str) -> tuple[Any, list[dict]]:
+    def load(self, store_path: str) -> tuple[Any, list[dict[str, Any]]]:
         path = Path(store_path)
         index = faiss.read_index(str(path / INDEX_FILE))
         with open(path / METADATA_FILE, encoding="utf-8") as f:
-            metadata: list[dict] = json.load(f)
+            metadata: list[dict[str, Any]] = json.load(f)
         return index, metadata
 
     def search(
@@ -50,16 +57,12 @@ class FaissIndexStore(IIndexStore):
         results: list[tuple[float, int]] = []
         for dist, idx in zip(distances[0], indices[0]):
             if idx != -1:
-                results.append((float(dist), int(idx)))
+                results.append((float(dist) / 2, int(idx)))
         return results
 
     def exists(self, store_path: str) -> bool:
         path = Path(store_path)
         return (path / INDEX_FILE).exists() and (path / METADATA_FILE).exists()
-
-    def count(self, index: Any) -> int:
-        """Return the number of vectors in *index*."""
-        return int(index.ntotal)
 
     def reconstruct(self, index: Any, ids: list[int]) -> list[list[float]]:
         """Extract specific vectors from a FAISS index by ID."""

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from .services.rag_service import RAGService
     from .services.routing import Route
     from .utils.http_transport import EgressRecord
+    from .utils.providers.inprocess import ModelFiles
 
 _flags = Selection("flags")
 _privacy_flags = PrivacyFlags()
@@ -249,18 +250,37 @@ def _check_again(route: "Route") -> None:
     check_route(route, get_config())
 
 
+def admit_download(files: "ModelFiles") -> "Callable[[EgressRecord], None]":
+    """Return what writes down each request for the files of a model.
+
+    Raises:
+        PolicyError: If they may not be downloaded.
+    """
+    from .services.routing import check_download
+
+    check_download(files.host, get_config())
+    return _write_down(
+        purpose="download",
+        provider=files.provider_name,
+        model=files.model,
+        host=files.host,
+    )
+
+
 def _log_egress(route: "Route") -> "Callable[[EgressRecord], None] | None":
     """Return what writes down each request of *route*, or None if it stays here."""
-    from .utils.egress_log import add_entry
-
     if route.locality == "local":
         return None
-    about = {
-        "purpose": route.purpose,
-        "provider": route.provider.name,
-        "model": route.model,
-        "host": route.host,
-    }
+    return _write_down(
+        purpose=route.purpose,
+        provider=route.provider.name,
+        model=route.model,
+        host=route.host,
+    )
+
+
+def _write_down(**about: str) -> "Callable[[EgressRecord], None]":
+    from .utils.egress_log import add_entry
 
     def write_down(record: "EgressRecord") -> None:
         if get_config().privacy.audit_log:

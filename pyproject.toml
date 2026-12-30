@@ -27,6 +27,7 @@ devtool = "devtool.main:app"
 
 [project.optional-dependencies]
 keyring = ["keyring>=24"]
+local-embed = ["fastembed>=0.7"]
 test = [
     "pytest>=7.0.0",
     "pytest-mock",

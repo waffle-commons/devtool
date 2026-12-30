@@ -106,7 +106,7 @@ def test_the_key_and_the_timeout_of_a_provider(
     provider = _change(provider, api_key="ENV:WORK_KEY", request_timeout=900)
     answer = {"message": {"content": "Hi"}}
     chat = {**answer, "choices": [answer]}
-    vectors = {"embedding": [0.1], "data": [{"embedding": [0.1]}]}
+    vectors = {"embeddings": [[0.1]], "data": [{"embedding": [0.1]}]}
     server.script = [reply(body=chat), reply(body=vectors)]
     llm = build_language_model(provider, "chat", LIMITS, timeout=42)
     assert llm.generate("question", "system") == "Hi"
@@ -276,7 +276,7 @@ def test_embeddings_of_tei(server: ScriptedAdapter) -> None:
     model = build_embedding_model(PRESETS["tei"], "BAAI/bge-small-en-v1.5", timeout=42)
     assert model.embed("text") == [0.1, 0.2]
     assert server.sent[0][0].url == "http://localhost:8080/v1/embeddings"
-    assert server.payload() == {"model": "BAAI/bge-small-en-v1.5", "input": "text"}
+    assert server.payload() == {"model": "BAAI/bge-small-en-v1.5", "input": ["text"]}
 
 
 # ── The model that the server runs ───────────────────────────────────────────
@@ -332,7 +332,7 @@ def test_list_models_gives_up_quickly(
 @pytest.mark.parametrize(
     ("provider", "message"),
     [
-        (_change(WORK, type="inprocess"), "no support for the type inprocess"),
+        (_change(WORK, type="later"), "no support for the type later"),
         (PRESETS["foundry-local"], "it needs a base_url"),
         (_change(WORK, base_url="ENV:WORK_URL"), "the variable WORK_URL"),
     ],

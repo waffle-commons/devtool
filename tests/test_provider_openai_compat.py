@@ -528,8 +528,27 @@ class TestEmbeddings:
         embedder = OpenAICompatEmbeddingModel(http, "embed-small")
         assert embedder.embed("text") == [0.1, 0.2]
         assert adapter.sent[0][0].url == f"{URL}/embeddings"
-        assert adapter.payload() == {"model": "embed-small", "input": "text"}
+        assert adapter.payload() == {"model": "embed-small", "input": ["text"]}
         assert embedder.info.capabilities.embeddings
+
+    @pytest.mark.parametrize(
+        ("numbers", "order"),
+        [
+            ((0, 1, 2), (0, 1, 2)),
+            ((2, 0, 1), (1, 2, 0)),  # nothing guarantees the order of the answer
+            ((None, None, None), (0, 1, 2)),
+        ],
+    )
+    def test_every_text_gets_its_own_vector(self, numbers, order):
+        data = [
+            {"embedding": [float(place)], **({} if n is None else {"index": n})}
+            for place, n in enumerate(numbers)
+        ]
+        http, adapter, _ = make(reply(body={"data": data}), url=URL)
+        embedder = OpenAICompatEmbeddingModel(http, "embed-small")
+        vectors = embedder.embed_batch(["a", "b", "c"])
+        assert vectors == [[float(place)] for place in order]
+        assert adapter.payload()["input"] == ["a", "b", "c"]
 
     @pytest.mark.parametrize(
         "body",
@@ -538,7 +557,11 @@ class TestEmbeddings:
             {"data": []},
             {"data": None},
             {"data": [{}]},
+            {"data": ["a"]},
             {"data": [{"embedding": []}]},
+            {"data": [{"embedding": ["a"]}]},
+            {"data": [{"embedding": [1]}] * 2},
+            {"data": [{"embedding": [1], "index": "a"}, {"embedding": [1]}]},
         ],
     )
     def test_no_vector(self, body):

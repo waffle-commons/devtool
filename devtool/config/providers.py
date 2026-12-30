@@ -16,13 +16,10 @@ from ..interfaces import GenerationOptions, Locality
 from ..utils.http_transport import classify_host
 from .bridges import BRIDGES, Bridge
 
-# The types that have an adapter. The others are part of the format already, so that a
-# config written for a later version still loads.
-AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic", *BRIDGES)
-PROVIDER_TYPES = (
-    *AVAILABLE_TYPES,
-    "inprocess",
-)
+# The types that have an adapter: all of them. One that only a later version supports goes
+# into the second list, so that a config written for that version still loads.
+AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic", "inprocess", *BRIDGES)
+PROVIDER_TYPES = AVAILABLE_TYPES
 
 # As a model name: whatever the server serves. Most local servers run a single model.
 SERVED_MODEL = "default"
@@ -46,6 +43,7 @@ class ProviderConfig:
     or form than usual. ``supports`` lists the ``OPTIONAL_FIELDS`` that the server knows.
     ``max_context`` is what all its models can read, in tokens, if its API does not tell.
     ``binary`` and ``accept_terms`` are for a bridge, which starts a program instead.
+    ``revision`` is for models that devtool runs itself: the commit that they come from.
     """
 
     name: str
@@ -65,6 +63,7 @@ class ProviderConfig:
     supports: tuple[str, ...] = ()
     max_context: int | None = None
     allow_insecure_http: bool = False
+    revision: str = ""
     binary: str = ""
     accept_terms: bool = False
 
@@ -116,6 +115,8 @@ class ProviderConfig:
             self.bridge
         ):  # the program is here, but the model is not, whatever is declared
             return "cloud"
+        if self.type == "inprocess":
+            return "local"
         if self.declared_locality:
             return self.declared_locality
         return "cloud" if self.gateway else classify_host(self.host)
@@ -147,6 +148,13 @@ class ProviderConfig:
             return f"this version of devtool has no support for the type {self.type}."
         if self.bridge:
             return "" if self.accept_terms else self._ask_for_consent(self.bridge)
+        if self.type == "inprocess":
+            if self.revision and self.model_for("embedding"):
+                return ""
+            return (
+                "it needs a model for embeddings, and its revision, which is the hash of "
+                "a commit on Hugging Face."
+            )
         if self.base_url.startswith("ENV:"):
             variable = self.base_url.removeprefix("ENV:")
             return f"its base_url is in the variable {variable}, which is not set."

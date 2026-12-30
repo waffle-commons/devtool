@@ -14,6 +14,7 @@ from typer.testing import CliRunner, Result
 
 from devtool.main import WITHOUT_MODELS, app
 from devtool.utils.index_files import list_indexes
+from devtool.utils.signatures import sign
 
 from .http_fakes import ScriptedAdapter, reply
 from .terminal import flat
@@ -170,7 +171,7 @@ def test_every_other_command_has_these_options() -> None:
         for name, command in commands.items()
         if {"model", "provider", "profile"} <= {p.name for p in command.params}
     }
-    assert set(commands) - with_options == {*WITHOUT_MODELS, "use"}
+    assert set(commands) - with_options == {*WITHOUT_MODELS, "models", "use"}
 
 
 @pytest.mark.parametrize("option", ["--provider", "--profile", "-m"])
@@ -387,7 +388,7 @@ def test_an_answer_that_was_cut_is_reported(
     subprocess.run(["git", "init", "-q"], check=True)
     (project / "a.py").write_text("x = 1")
     if "ask" in command:
-        server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
+        server.script = [reply(body={"embeddings": [[0.1, 0.2]]}) for _ in range(2)]
         assert _run("index").exit_code == 0
     end = {"message": {"content": "- a"}, "done": True, "done_reason": reason}
     server.script.append(reply(body=end))
@@ -431,20 +432,21 @@ def test_hints_about_an_index_work_when_they_are_followed(
     server.script = [reply(body={"message": {"content": "ok"}}) for _ in range(2)]
     assert _hint("repo-analysis", "my code", "--use-rag") == build
 
-    server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
+    server.script = [reply(body={"embeddings": [[0.1, 0.2]]}) for _ in range(2)]
     assert _run(*shlex.split(build)[1:]).exit_code == 0
     [index] = list_indexes(project / "my code")
     assert index.label == f"ollama/{model}:latest"
     manifest = index.folder / "manifest.json"
     content = json.loads(manifest.read_text())
     manifest.write_text(json.dumps({**content, "updated": "2025-01-01T00:00:00+00:00"}))
+    sign(index.folder)
     ask = ("ask", "?", "--dir", "my code", *options)
     server.script.append(reply(body={"message": {"content": "ok"}}))
     update = _hint(*ask[:4])
     assert update == shlex.join(["devtool", "index", "my code", "--update", *options])
     assert _run(*shlex.split(update)[1:]).exit_code == 0
     server.script = [
-        reply(body={"embedding": [0.1, 0.2]}),
+        reply(body={"embeddings": [[0.1, 0.2]]}),
         reply(body={"message": {"content": "ok"}}),
     ]
     result = _run(*ask)
@@ -459,7 +461,7 @@ def test_every_embedding_model_has_its_index(
     (project / "a.py").write_text("x = 1")
 
     def _embed(vector: list[float]) -> None:
-        server.script = [reply(body={"embedding": vector})]
+        server.script = [reply(body={"embeddings": [vector]})]
 
     _embed([0.1, 0.2])
     assert _run("index").exit_code == 0

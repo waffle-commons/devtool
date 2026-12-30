@@ -443,6 +443,28 @@ def test_a_server_keeps_the_name_that_the_project_relies_on(
     assert config.providers["team-gpu"].base_url == "http://10.0.0.5:8000/v1"
 
 
+def test_a_project_cannot_choose_the_files_of_my_model(
+    project: Path, user_file: Path
+) -> None:
+    """The revision decides which files devtool reads. It is for me to say."""
+    mine = f"""
+[providers.own]
+type = "inprocess"
+engine = "fastembed"
+revision = "{"a" * 40}"
+models = {{ embedding = "org/model" }}
+"""
+    user_file.write_text(mine)
+    file = project / ".devtool.toml"
+    file.write_text(mine)
+    assert load_config().warnings == ()
+    file.write_text(mine.replace("a" * 40, "b" * 40))
+    config = load_config()
+    [warning] = config.warnings
+    assert "ignores: providers.own.revision." in warning
+    assert config.providers["own"].revision == "a" * 40
+
+
 def test_only_the_setting_that_differs_is_named(project: Path) -> None:
     (project / ".devtool.toml").write_text(
         '[providers.ollama]\ntype = "ollama"\nmodels = { default = "x" }\n'

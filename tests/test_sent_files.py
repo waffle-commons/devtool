@@ -39,6 +39,8 @@ base_url = "http://10.0.0.5:11434"
 RULE = '[privacy]\nmode = "local-only"'
 REFUSAL = "client/.devtool.toml allows only models on this machine"
 ANSWER = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+VECTOR = {"embeddings": [[1.0, 0.0]]}
+VECTORS = {"embeddings": [[1.0, 0.0]] * 3}  # for the three files of the repository
 
 
 def _run(*arguments: str, answer: str = "n\n") -> Result:
@@ -131,26 +133,23 @@ def test_the_files_of_an_index(mono: Path, server: ScriptedAdapter) -> None:
 
 def test_the_files_that_a_question_finds(mono: Path, server: ScriptedAdapter) -> None:
     """The index was built here, but the answer would come from the cloud."""
-    server.script = [reply(body={"embedding": [1.0, 0.0]}) for _ in range(3)]
+    server.script = [reply(body=VECTORS)]
     assert _run("index").exit_code == 0
     server.sent.clear()
-    server.script = [reply(body={"embedding": [1.0, 0.0]})]
+    server.script = [reply(body=VECTOR)]
     result = _run("ask", "What is secret?")
     assert result.exit_code == 1
     assert REFUSAL in result.stderr
     [(request, _)] = server.sent  # the question itself, to this machine
     assert "localhost" in str(request.url)
 
-    server.script = [reply(body={"embedding": [1.0, 0.0]}), reply(body=ANSWER)]
+    server.script = [reply(body=VECTOR), reply(body=ANSWER)]
     _change(mono / "mine.py", staged=True, committed=True)
     assert REFUSAL in _run("review", "--use-rag").stderr
 
-    server.script = [reply(body={"embedding": [1.0, 0.0]})]
+    server.script = [reply(body=VECTOR)]
     result = _run("ask", "What is secret?", "-m", "ollama/tiny")
     assert REFUSAL not in result.stderr
-
-
-VECTOR = {"embedding": [1.0, 0.0]}
 
 
 @pytest.fixture
@@ -160,7 +159,7 @@ def indexed(mono: Path, server: ScriptedAdapter) -> Path:
     _git("checkout", "-b", "client-work")
     _git("add", ".")
     _git("commit", "-m", "ignore")
-    server.script = [reply(body=VECTOR) for _ in range(3)]
+    server.script = [reply(body=VECTORS)]
     assert _run("index").exit_code == 0
     _git("checkout", "-b", "without")
     _git("rm", "-r", "client")
@@ -219,7 +218,7 @@ def test_the_advice_about_a_distance_sends_nothing(
     indexed: Path, server: ScriptedAdapter
 ) -> None:
     """The closest chunk is protected, but only its distance is shown."""
-    server.script = [reply(body={"embedding": [0.0, 1.0]}) for _ in range(2)]
+    server.script = [reply(body={"embeddings": [[0.0, 1.0]]}) for _ in range(2)]
     result = _run("ask", "What is secret?", "--threshold", "0.1")
     assert "To accept it, raise the limit" in result.stdout
     assert REFUSAL not in result.stderr
@@ -232,15 +231,14 @@ def test_only_the_changed_files_of_an_index_are_sent_again(
     rule = mono / "client" / ".devtool.toml"
     rule.write_text("# No rule yet")
     before = rule.stat()
-    vector = {"embedding": [1.0, 0.0]}
-    server.script = [reply(body=vector) for _ in range(3)]
+    server.script = [reply(body=VECTORS)]
     assert _run("index", "-m", "embedding=gpu/vectors").exit_code == 0
     rule.write_text(RULE)
     os.utime(rule, ns=(before.st_atime_ns, before.st_mtime_ns))
     for file, is_sent in (("mine.py", True), ("client/app.py", False)):
         (mono / file).write_text("changed = 1\n")
         server.sent.clear()
-        server.script = [reply(body=vector) for _ in range(2)]
+        server.script = [reply(body=VECTOR)]
         result = _run("index", "--update", "-m", "embedding=gpu/vectors")
         assert (REFUSAL in result.stderr) is not is_sent
         assert bool(server.sent) is is_sent
