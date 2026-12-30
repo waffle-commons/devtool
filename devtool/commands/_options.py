@@ -79,8 +79,8 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
             path = signature.bind_partial(*args, **kwargs).arguments.get(target)
             container.apply_overrides(
                 models=model or (),
-                provider=provider or "",
-                profile=profile or "",
+                provider=provider,
+                profile=profile,
                 target=Path(path) if path else None,
             )
             show_config_warnings()

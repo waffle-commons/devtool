@@ -36,32 +36,29 @@ def repo_analysis_cmd(
     ),
 ) -> None:
     """Run a holistic architectural audit of the entire repository."""
-    show_routes(console, "embedding" if use_rag else "fast", "default")
-    gen_service = get_generation_service()
     target = Path(target_dir).resolve()
 
     if not target.exists() or not target.is_dir():
         console.print(f"[red]Error: Directory '{target}' does not exist.[/red]")
         raise typer.Exit(code=1)
 
+    if use_rag and not get_rag_service().find_index(target_dir):
+        console.print(
+            "[yellow]--use-rag was set but no index found. Run `devtool index` first. "
+            "Falling back to brute-force Map-Reduce.[/yellow]\n"
+        )
+        use_rag = False
+
+    show_routes(console, "embedding" if use_rag else "fast", "default")
+    gen_service = get_generation_service()
     console.print(f"[bold blue]Starting Repository Analysis on {target}[/bold blue]")
 
     # ── RAG-accelerated path ─────────────────────────────────────────────
     if use_rag:
         rag_svc = get_rag_service()
-        if not rag_svc.find_index(target_dir):
-            console.print(
-                "[yellow]--use-rag was set but no index found. Run `devtool index` first. "
-                "Falling back to brute-force Map-Reduce.[/yellow]\n"
-            )
-            use_rag = False
-            show_routes(console, "fast", "default")
-        else:
-            console.print(
-                "[cyan]Using FAISS index for accelerated analysis (skipping per-file summarisation).[/cyan]\n"
-            )
-
-    if use_rag:
+        console.print(
+            "[cyan]Using FAISS index for accelerated analysis (skipping per-file summarisation).[/cyan]\n"
+        )
         _PROBES: list[str] = [
             "Core domain logic, business rules, and service layer",
             "API endpoints, controllers, and route handlers",

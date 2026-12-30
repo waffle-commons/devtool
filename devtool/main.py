@@ -2,7 +2,7 @@ import typer
 from rich.console import Console
 
 from . import container
-from .commands._errors import handle_errors
+from .commands._errors import handle_errors, show_warning
 from .commands._options import ModelOption, ProfileOption, ProviderOption
 
 app = typer.Typer(
@@ -13,10 +13,13 @@ app = typer.Typer(
 )
 console = Console()
 
+WITHOUT_MODELS = ("anonymize", "config")
+
 
 @app.callback()
 @handle_errors
 def main(
+    context: typer.Context,
     model: ModelOption = None,
     provider: ProviderOption = None,
     profile: ProfileOption = None,
@@ -25,9 +28,12 @@ def main(
     devtool - local DevSecOps CLI
     """
     container.reset()
-    container.apply_overrides(
-        models=model or (), provider=provider or "", profile=profile or ""
-    )
+    container.apply_overrides(models=model or (), provider=provider, profile=profile)
+    command = context.invoked_subcommand
+    if (model or provider or profile) and command in WITHOUT_MODELS:
+        show_warning(
+            f"The options in front of {command} change nothing: it asks no model."
+        )
 
 
 from .commands.commit import commit_cmd  # noqa: E402

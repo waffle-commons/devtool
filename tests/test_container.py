@@ -7,6 +7,7 @@ import pytest
 
 from devtool import container
 from devtool.config import Selection
+from devtool.config.model import RouteConfig
 from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
 from devtool.services.faiss_store import FaissIndexStore
 from devtool.services.linear_store import LinearIndexStore
@@ -169,8 +170,8 @@ def test_every_selection_counts_and_the_strongest_wins(
 
     container.apply_overrides(models=["flags"])
     monkeypatch.setenv("DEVTOOL_MODEL", "env")
-    write_selection(Selection("repo", model="here"), project)
-    write_selection(Selection("global", model="everywhere"))
+    write_selection(Selection("repo", model=RouteConfig("ollama", "here")), project)
+    write_selection(Selection("global", model=RouteConfig("ollama", "everywhere")))
 
     assert _review() == ("flags", "-m")
     container.reset()

@@ -29,8 +29,8 @@ _used: set[str] = set()  # the purposes whose model was given to a command
 def apply_overrides(
     *,
     models: Iterable[str] = (),
-    provider: str = "",
-    profile: str = "",
+    provider: str | None = None,
+    profile: str | None = None,
     target: Path | None = None,
 ) -> None:
     """Take the command line into account. What a later call names wins.

@@ -5,9 +5,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import typer
 from typer.testing import CliRunner, Result
 
-from devtool.main import app
+from devtool.main import WITHOUT_MODELS, app
 
 from .http_fakes import ScriptedAdapter, reply
 
@@ -113,6 +114,68 @@ def test_an_option_without_effect_is_reported(ask_model: Any) -> None:
     warning = "-m review=x changes nothing here: this command uses default."
     assert warning in result.stderr
     assert "-m llama3" not in result.stderr
+
+
+def test_an_option_that_only_counts_without_an_index(
+    server: ScriptedAdapter, project: Path, user_file: Path
+) -> None:
+    """The analysis falls back on ``fast`` if there is no index: then the flag counts."""
+    (project / "a.py").write_text("x = 1")
+    server.script = [reply(body={"response": "ok"})]
+    result = _run("repo-analysis", ".", "--use-rag", "-m", "fast=tiny")
+    assert "no index found" in result.output
+    assert "fast → ollama/tiny (-m)" in result.output
+    assert "changes nothing" not in result.output
+    assert server.payload()["model"] == "gemma4"
+    assert server.payload(0)["model"] == "tiny"
+
+    user_file.write_text("""
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:9000/v1"
+api_key = "ENV:BOX_KEY"
+[models]
+embedding = "box/x"
+""")
+    server.sent.clear()
+    result = _run("repo-analysis", ".", "--use-rag")
+    assert result.exit_code == 1
+    assert "BOX_KEY" in result.stderr
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("name", ["config", "anonymize"])
+def test_options_in_front_of_a_command_that_asks_no_model(
+    name: str, project: Path
+) -> None:
+    (project / "a.py").write_text("x = 1")
+    command = {"config": ["config", "show"], "anonymize": ["anonymize", "a.py"]}[name]
+    assert "change nothing" not in _run(*command).stderr
+    for options in (["-m", "x"], ["--provider", "ollama"], ["--profile", "x"]):
+        result = _run(*options, *command)
+        assert result.exit_code == 0
+        assert f"The options in front of {name} change nothing" in result.stderr
+
+
+def test_every_other_command_has_these_options() -> None:
+    commands = typer.main.get_command(app).commands
+    with_options = {
+        name
+        for name, command in commands.items()
+        if {"model", "provider", "profile"} <= {p.name for p in command.params}
+    }
+    assert set(commands) - with_options == {*WITHOUT_MODELS, "use"}
+
+
+@pytest.mark.parametrize("option", ["--provider", "--profile", "-m"])
+def test_an_empty_name_is_refused(
+    ask_model: Any, server: ScriptedAdapter, option: str
+) -> None:
+    for arguments in ({}, {"before": (option, "")}):
+        result = ask_model(*([] if arguments else [option, ""]), **arguments)
+        assert result.exit_code == 1
+        assert f"{option} needs the name of a" in result.stderr
+    assert server.sent == []
 
 
 def test_a_provider_never_moves_the_index(
@@ -253,7 +316,6 @@ def test_a_name_is_never_read_as_markup(ask_model: Any) -> None:
         (["testgen", "a.py"], ["coding"]),
         (["testgen", "a.py", "--use-rag"], ["coding", "embedding"]),
         (["repo-analysis", "."], ["fast", "default"]),
-        (["repo-analysis", ".", "--use-rag"], ["embedding", "default"]),
         (["index"], ["embedding"]),
         (["ask", "?"], ["embedding", "default"]),
         (["mock-data", "a.sql"], ["default"]),

@@ -24,10 +24,14 @@ Source = Literal["flags", "env", "repo", "global"]
 
 @dataclass(frozen=True)
 class RouteConfig:
-    """A model of a given provider, written ``{ provider = "x", model = "y" }``."""
+    """A model of a given provider, written ``{ provider = "x", model = "y" }``.
+
+    Without a model, the provider picks its own for each purpose. The config files do not
+    use that: there, the name of the provider says the same.
+    """
 
     provider: str
-    model: str
+    model: str = ""
 
 
 # A name to look up (alias, provider, "provider/model", model), or the explicit form.
@@ -35,9 +39,9 @@ ModelRef = str | RouteConfig
 
 
 def to_ref(value: Any) -> ModelRef:
-    """Read a reference as the config files write it."""
+    """Read a reference as the files write it."""
     if isinstance(value, dict):
-        return RouteConfig(value["provider"], value["model"])
+        return RouteConfig(value["provider"], value.get("model", ""))
     return str(value)
 
 
@@ -67,12 +71,12 @@ class Selection:
     """What one source, such as the command line, asks to use instead of the config.
 
     For a given purpose, ``models`` wins over ``model``, then ``provider``, then
-    ``profile``.
+    ``profile``. In what ``devtool use`` has saved, a text is always the name of an alias.
     """
 
     source: Source
-    models: Mapping[str, str] = field(default_factory=dict)
-    model: str = ""
+    models: Mapping[str, ModelRef] = field(default_factory=dict)
+    model: ModelRef = ""
     provider: str = ""
     profile: str = ""
 

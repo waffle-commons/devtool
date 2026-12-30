@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from ..errors import ConfigError
 from .model import BUILTIN_PROVIDER, PURPOSES, Config, ModelRef, RouteConfig
 from .providers import SERVED_MODEL, ProviderConfig
+from .schema import KeyPath
 
 Target = tuple[ProviderConfig, str]
 
@@ -19,36 +20,76 @@ def find_names(ref: ModelRef) -> set[str]:
 def resolve_reference(ref: ModelRef, purpose: str, config: Config) -> Target:
     """Find the provider and the model that *ref* names.
 
-    A text is, in this order: an alias; a provider, meaning its model for *purpose*;
+    Raises:
+        ConfigError: If it names something that does not exist, or cannot be used here.
+    """
+    route = locate(ref, config)
+    provider = find_provider(route.provider, config)
+    if not route.model:
+        return _pick(provider, purpose, config)
+    return _served(provider, route.model, purpose, config)
+
+
+def locate(ref: ModelRef, config: Config) -> RouteConfig:
+    """Tell which provider *ref* means, and which of its models.
+
+    A text is, in this order: an alias; a provider, which then picks the model;
     ``provider/model``, cut at the first slash because models have slashes too; or else
     a model of the default provider.
 
     Raises:
-        ConfigError: If it names something that does not exist, or cannot be used here.
+        ConfigError: If it cannot be the name of a model.
     """
     if isinstance(ref, str):
         ref = config.aliases.get(ref, ref)
     if isinstance(ref, RouteConfig):
-        return _served(find_provider(ref.provider, config), ref.model, purpose, config)
+        return ref
     if ref in config.profiles:
         raise ConfigError(
-            f"{ref} is a profile, not a model.", hint=f"Use --profile {ref}."
+            f"{ref} is a profile, not a model.",
+            hint=f"Use it with --profile {ref}, or with `devtool use {ref}`.",
         )
-    provider = config.provider(ref)
-    if provider:
-        return _pick(provider, purpose, config)
-    name, _, model = ref.partition("/")
-    provider = config.provider(name) if model else None
-    if provider:
-        return _served(provider, model, purpose, config)
-    provider = find_provider(config.default_provider, config)
+    if config.provider(ref):
+        return RouteConfig(ref)
+    name, slash, model = ref.partition("/")
+    if slash and not model:
+        raise ConfigError(f"{ref} is not complete.", hint=f"Write {name}/<model>.")
+    if config.provider(name):
+        return RouteConfig(name, model)
+    default = config.default_provider
     if ref in PURPOSES and ref != SERVED_MODEL:
         raise ConfigError(
             f"{ref} is a purpose, not a model.",
             hint=f"Write {ref}=<model> to choose its model. If you meant a model called "
-            f"{ref}, write {provider.name}/{ref}.",
+            f"{ref}, write {default}/{ref}.",
         )
-    return _served(provider, ref, purpose, config)
+    return RouteConfig(default, ref)
+
+
+def pin(ref: ModelRef, config: Config) -> ModelRef:
+    """Write *ref* so that it can never mean another provider, whatever the config says.
+
+    An alias keeps its name: what it stands for is for the config to say.
+
+    Raises:
+        ConfigError: If it cannot be the name of a model.
+    """
+    return ref if ref in config.aliases else locate(ref, config)
+
+
+def find_alias(name: str, config: Config) -> ModelRef:
+    """Return what the alias called *name* stands for.
+
+    Raises:
+        ConfigError: If there is none.
+    """
+    if name in config.aliases:
+        return config.aliases[name]
+    known = ", ".join(sorted(config.aliases)) or "none"
+    raise ConfigError(
+        f"The alias {name!r} is not defined.",
+        hint=f"Yours: {known}. Add others under [aliases] in .devtool.toml.",
+    )
 
 
 def find_provider(name: str, config: Config) -> ProviderConfig:
@@ -105,20 +146,33 @@ def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str
     """
     profile = config.profiles.get(config.profile, {})
     if purpose in profile:
-        origin = f"config, profile {config.profile}"
+        origin = _name_origin(
+            config, ("routing", "profile"), ("profiles", config.profile, purpose)
+        )
+        origin = f"{origin}, profile {config.profile}"
         return *resolve_reference(profile[purpose], purpose, config), origin
     provider = find_provider(config.default_provider, config)
     listed = purpose
     if purpose != "embedding" and not {purpose} & {*config.models, *provider.models}:
         listed = "default"
     if listed in config.models:
-        by_project = config.origins.get(("models", listed)) in config.project_files
-        origin = "project config" if by_project else "config"
+        origin = _name_origin(config, ("models", listed))
         return *resolve_reference(config.models[listed], purpose, config), origin
+    decisive: list[KeyPath] = [("routing", "default_provider")]
     if purpose == "embedding" and not provider.model_for(purpose):
-        provider = find_provider(BUILTIN_PROVIDER, config)
-    origin = "config" if provider.name in config.providers else "built-in"
+        provider, decisive = find_provider(BUILTIN_PROVIDER, config), []
+    is_set = provider.name in config.providers or bool({*decisive} & {*config.origins})
+    table = ("providers", provider.name)
+    decisive += [(*table, key) for key in ("type", "preset", "base_url")]
+    decisive += [(*table, "models", key) for key in (purpose, "default")]
+    origin = _name_origin(config, *decisive) if is_set else "built-in"
     return *_pick(provider, purpose, config), origin
+
+
+def _name_origin(config: Config, *paths: KeyPath) -> str:
+    """Tell whose config decides. A project comes first: its settings are not mine."""
+    files = {config.origins.get(path) for path in paths}
+    return "project config" if files & {*config.project_files} else "config"
 
 
 def _served(

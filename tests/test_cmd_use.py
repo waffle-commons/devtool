@@ -166,6 +166,48 @@ def test_an_alias_follows_the_config(user_file: Path) -> None:
 def test_embeddings_only_move_by_name() -> None:
     assert _models(_use("box"))["embedding"] == "ollama/nomic-embed-text"
     assert _models(_use("embedding=box"))["embedding"] == "box/vectors"
+    models = _models(_use("small"))
+    assert models["fast"] == "ollama/tiny"
+    assert models["embedding"] == "box/vectors"
+
+
+def test_long_names_are_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two of them often differ only at the end."""
+    monkeypatch.setenv("COLUMNS", "80")
+    name = "ollama/hf.co/some-organization/a-model-with-a-long-name-30B-GGUF:Q4_K_M"
+    lines = _use(f"coding={name}").stdout.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("coding"))
+    end = next(i for i, line in enumerate(lines) if line.startswith("review"))
+    column = lines[start].index("ollama/")
+    shown = "".join(line[column:].split(" ")[0] for line in lines[start:end])
+    assert shown == name
+
+
+def test_a_provider_that_is_gone_is_not_replaced(
+    user_file: Path, server: ScriptedAdapter, project: Path
+) -> None:
+    """``box/x`` must not become a model called ``box/x`` of another provider."""
+    _use("box/x", "coding=box", "fast=small")
+    user_file.write_text("""
+[routing]
+default_provider = "claude"
+[privacy]
+allow_cloud = true
+[providers.claude]
+type = "openai_compat"
+base_url = "https://claude.example.com/v1"
+models = { default = "sonnet" }
+""")
+    Path("schema.sql").write_text("CREATE TABLE t (id INT);")
+    result = runner.invoke(app, ["mock-data", "schema.sql"])
+    assert result.exit_code == 1
+    assert "The provider 'box' is not defined." in result.stderr
+    assert "To forget this choice: `devtool use --reset`." in result.stderr
+    assert server.sent == []
+    result = _use()
+    for purpose in ("default", "fast", "coding", "review"):
+        assert re.search(rf"^{purpose} +none *$", result.stdout, re.MULTILINE)
+    assert "The alias 'small' is not defined." in result.stderr
 
 
 def test_the_model_that_the_provider_picks() -> None:
@@ -261,6 +303,27 @@ def test_a_choice_that_does_not_exist_anymore(user_file: Path, project: Path) ->
     assert result.exit_code == 1
     assert "`devtool use --reset`" in result.stderr
     assert _models(_use("small-model"))["fast"] == "ollama/small-model"
+
+
+def test_a_broken_choice_does_not_prevent_another_one(user_file: Path) -> None:
+    _use("box", "coding=claude/x", answer="y")
+    user_file.write_text(MINE.replace("providers.box", "providers.renamed"))
+    result = _use("review=ollama/x")
+    assert result.exit_code == 0
+    assert re.search(r"^review +ollama/x +local ", result.stdout, re.MULTILINE)
+    assert re.search(r"^fast +none *$", result.stdout, re.MULTILINE)
+    assert QUESTION in _use("claude", answer="n").stdout
+    assert "To forget this choice: `devtool use --reset`." in result.stderr
+
+    user_file.write_text(MINE + '[privacy]\nmode = "local-only"')
+    result = _use("fast=ollama/y")
+    assert result.exit_code == 0
+    assert _table(result)["coding"] == ("claude/x", "☁ cloud, refused", GLOBAL)
+    warning = " ".join(result.stderr.split())
+    assert warning.count("⚠") == 1
+    assert "~/.devtool.toml allows only models on this machine" in warning
+    assert "or `devtool use coding=ollama/<model>`." in warning
+    assert "To forget this choice: `devtool use --reset`." in warning
 
 
 # ── The cloud ────────────────────────────────────────────────────────────────

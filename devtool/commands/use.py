@@ -99,17 +99,14 @@ def _remember(asked: Selection, repo: Path | None) -> list[str]:
         config = user
     before = read_selection(repo)
     chosen = amend(before, asked, config)
-    routes = _find_routes(chosen, config)
+    # Only what is asked now has to work. An earlier choice may be broken, and like a
+    # flag, there is nothing to undo yet.
+    new = replace(amend(Selection("flags"), asked, config), source="flags")
+    decided = find_covered(new, config)
+    routes = [resolve_route(purpose, config, (new,)) for purpose in decided]
     _confirm_cloud(routes, before, config)
     write_selection(chosen, repo)
-    return find_covered(amend(Selection(asked.source), asked, config), config)
-
-
-def _find_routes(selection: Selection, config: Config) -> list[Route]:
-    """Resolve a choice that is not saved yet: like a flag, there is nothing to undo."""
-    typed = replace(selection, source="flags")
-    covered = find_covered(selection, config)
-    return [resolve_route(purpose, config, (typed,)) for purpose in covered]
+    return decided
 
 
 def _confirm_cloud(routes: list[Route], before: Selection, config: Config) -> None:
@@ -125,15 +122,10 @@ def _confirm_cloud(routes: list[Route], before: Selection, config: Config) -> No
             check_route(route, config)
         except CloudConsentRequired as error:
             refusal = error.hint
-    try:
-        known = {(r.purpose, r.label) for r in _find_routes(before, config)}
-    except ConfigError:  # it names something that does not exist anymore
-        known = set()
     new = [
         route
         for route in routes
-        if route.provider.locality == "cloud"
-        and (route.purpose, route.label) not in known
+        if route.provider.locality == "cloud" and not _is_chosen(route, before, config)
     ]
     if not new:
         return
@@ -147,6 +139,15 @@ def _confirm_cloud(routes: list[Route], before: Selection, config: Config) -> No
         raise typer.Exit(code=1)
 
 
+def _is_chosen(route: Route, before: Selection, config: Config) -> bool:
+    """Tell whether an earlier choice sends this work to the same model."""
+    try:
+        earlier = resolve_route(route.purpose, config, (before,))
+    except ConfigError:  # it names something that does not exist anymore
+        return False
+    return (earlier.label, earlier.origin) == (route.label, SAVED[before.source])
+
+
 def _show_routes(config: Config) -> dict[str, str]:
     """Show the model of each purpose, then what prevents using them.
 
@@ -158,7 +159,7 @@ def _show_routes(config: Config) -> dict[str, str]:
     """
     table = Table(box=None, pad_edge=False, padding=(0, 3, 0, 0))
     for title in ("purpose", "model", "where", "set by"):
-        table.add_column(title, header_style="dim")
+        table.add_column(title, header_style="dim", overflow="fold")
     container.get_selections()  # a file that is damaged stops everything
     origins: dict[str, str] = {}
     problems: dict[tuple[str, str], DevtoolError] = {}

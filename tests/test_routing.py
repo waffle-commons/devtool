@@ -20,6 +20,7 @@ from devtool.config.providers import PRESETS, ProviderConfig
 from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
 from devtool.interfaces import GenerationOptions
 from devtool.services.routing import (
+    SAVED,
     amend,
     check_route,
     find_covered,
@@ -54,8 +55,25 @@ CONFIG = Config(
 )
 
 
+LAN = Selection("flags", {p: "gpu/x" for p in PURPOSES})
+CLOUD = Selection("flags", {p: "claude/x" for p in PURPOSES})
+
+
 def _routes(*selections: Selection, config: Config = CONFIG) -> dict[str, str]:
     return {p: resolve_route(p, config, selections).label for p in PURPOSES}
+
+
+def _from(source: Source, selection: Selection) -> Selection:
+    """Say the same as *selection* from another source."""
+    if source not in SAVED:
+        return replace(selection, source=source)
+    name = selection.model or selection.provider or selection.profile
+    return _save(Selection(source, selection.models, name))
+
+
+def _save(asked: Selection, config: Config = CONFIG) -> Selection:
+    """Return what ``devtool use`` writes down, if nothing was chosen before."""
+    return amend(Selection(asked.source), asked, config)
 
 
 UNTOUCHED = {
@@ -110,7 +128,7 @@ ORIGINS = {
 def test_every_source_and_scope(
     source: Source, selection: Selection, moved: dict[str, str]
 ) -> None:
-    selection = replace(selection, source=source)
+    selection = _from(source, selection)
     assert _routes(selection) == {**UNTOUCHED, **moved}
     for purpose in PURPOSES:
         origin = resolve_route(purpose, CONFIG, [selection]).origin
@@ -131,7 +149,7 @@ def test_the_stronger_source_wins_for_each_purpose(
     """Whatever its scope is: a profile in a flag beats a model in a variable."""
     selections = [
         Selection(strong, profile="mixed"),
-        Selection(weak, {"review": "weak", "coding": "weak"}),
+        _from(weak, Selection("flags", {"review": "weak", "coding": "weak"})),
     ]
     assert _routes(*selections) == {
         **UNTOUCHED,
@@ -145,8 +163,8 @@ def test_all_sources_together() -> None:
     selections = [
         Selection("flags", {"fast": "flag"}),
         Selection("env", {"fast": "env", "review": "env"}),
-        Selection("repo", {"fast": "repo", "review": "repo", "default": "repo"}),
-        Selection("global", {p: "global" for p in PURPOSES if p != "embedding"}),
+        _save(Selection("repo", {"fast": "repo", "review": "repo", "default": "repo"})),
+        _save(Selection("global", dict.fromkeys(GENERATION_PURPOSES, "global"))),
     ]
     assert _routes(*selections) == {
         "fast": "ollama/flag",
@@ -183,7 +201,7 @@ def test_embeddings_never_move_by_accident(
     source: Source, selection: Selection
 ) -> None:
     """Even to a provider that could do them: the index would not match any more."""
-    route = resolve_route("embedding", CONFIG, [replace(selection, source=source)])
+    route = resolve_route("embedding", CONFIG, [_from(source, selection)])
     assert (route.label, route.origin) == ("ollama/nomic-embed-text", "config")
 
 
@@ -233,32 +251,123 @@ def test_an_error_about_an_earlier_choice_says_how_to_undo_it(
     assert caught.value.hint == (f"{hint} {undo}" if undo else hint)
 
 
+@pytest.mark.parametrize(
+    ("source", "undo"),
+    [
+        ("flags", ""),
+        ("env", "This choice comes from a DEVTOOL_… variable."),
+        ("repo", "To forget this choice: `devtool use --reset --here`."),
+        ("global", "To forget this choice: `devtool use --reset`."),
+    ],
+)
+@pytest.mark.parametrize(
+    "privacy", [PrivacyConfig(), PrivacyConfig(local_only_by="x.toml")]
+)
+def test_so_does_a_refusal(source: Source, undo: str, privacy: PrivacyConfig) -> None:
+    """The rules may have changed since."""
+    config = replace(CONFIG, privacy=privacy)
+    route = resolve_route("fast", config, [_from(source, CLOUD)])
+    with pytest.raises(PolicyError) as caught:
+        check_route(route, config)
+    assert undo in caught.value.hint
+    assert ("devtool use --reset" in caught.value.hint) == (source in SAVED)
+
+
 # ── What `devtool use` remembers ─────────────────────────────────────────────
 
-BEFORE = Selection("global", {"review": "a"}, provider="gpu")
+GPU = RouteConfig("gpu")
+BEFORE = Selection("global", {"review": "opus"}, GPU)
 
 
 @pytest.mark.parametrize(
     ("asked", "remembered"),
     [
-        ({"models": {"fast": "b"}}, {"models": {"review": "a", "fast": "b"}}),
-        ({"models": {"review": "b"}}, {"models": {"review": "b"}}),
-        ({"model": "opus"}, {"model": "opus", "provider": ""}),
-        ({"model": "gpu/x"}, {"model": "gpu/x", "provider": ""}),
-        ({"model": "claude"}, {"provider": "claude"}),
-        ({"model": "groq"}, {"provider": "groq"}),
-        ({"model": "mixed"}, {"provider": "", "profile": "mixed"}),
         (
-            {"model": "mixed", "models": {"fast": "b"}},
-            {"models": {"fast": "b"}, "provider": "", "profile": "mixed"},
+            Selection("global", {"fast": "b"}),
+            Selection(
+                "global", {"review": "opus", "fast": RouteConfig("ollama", "b")}, GPU
+            ),
+        ),
+        (
+            Selection("global", {"review": "gpu"}),
+            Selection("global", {"review": GPU}, GPU),
+        ),
+        (Selection("global", model="opus"), Selection("global", model="opus")),
+        (
+            Selection("global", model="gpu/x"),
+            Selection("global", model=RouteConfig("gpu", "x")),
+        ),
+        (
+            Selection("global", model="org/x"),
+            Selection("global", model=RouteConfig("ollama", "org/x")),
+        ),
+        (
+            Selection("global", model="default"),
+            Selection("global", model=RouteConfig("ollama", "default")),
+        ),
+        (
+            Selection("global", model="groq"),
+            Selection("global", model=RouteConfig("groq")),
+        ),
+        (Selection("global", model="mixed"), Selection("global", profile="mixed")),
+        (
+            Selection("global", {"fast": "claude/b"}, "mixed"),
+            Selection("global", {"fast": RouteConfig("claude", "b")}, profile="mixed"),
         ),
     ],
 )
-def test_amend(asked: dict[str, object], remembered: dict[str, object]) -> None:
+def test_amend(asked: Selection, remembered: Selection) -> None:
     """A name replaces the whole choice, and ``purpose=model`` only one part of it."""
-    kept = {"models": {"review": "a"}} if "model" not in asked else {"models": {}}
-    expected = replace(BEFORE, **{**kept, **remembered})
-    assert amend(BEFORE, Selection("global", **asked), CONFIG) == expected
+    assert amend(BEFORE, asked, CONFIG) == remembered
+
+
+@pytest.mark.parametrize(
+    ("name", "embedding"),
+    [
+        ("claude", "gpu/other"),
+        ("opus", "gpu/other"),
+        ("x", "gpu/other"),
+        ("mixed", "gpu/other"),
+        ("vectors", "gpu/vectors"),
+    ],
+)
+def test_the_model_for_embeddings_is_kept(name: str, embedding: str) -> None:
+    """Unless it is named, or in the new profile: the index would not match any more."""
+    before = _save(Selection("repo", {"embedding": "gpu/other", "fast": "x"}))
+    chosen = amend(before, Selection("repo", model=name), CONFIG)
+    assert set(chosen.models) <= {"embedding"}
+    assert resolve_route("embedding", CONFIG, [chosen]).label == embedding
+    chosen = amend(before, Selection("repo", {"embedding": "y"}, name), CONFIG)
+    assert resolve_route("embedding", CONFIG, [chosen]).label == "ollama/y"
+
+
+@pytest.mark.parametrize(
+    ("asked", "lost"),
+    [
+        (Selection("global", model="gpu"), "The provider 'gpu' is not defined."),
+        (Selection("global", model="gpu/x"), "The provider 'gpu' is not defined."),
+        (Selection("global", {"fast": "gpu"}), "The provider 'gpu' is not defined."),
+        (Selection("global", {"fast": "gpu/x"}), "The provider 'gpu' is not defined."),
+        (Selection("global", model="opus"), "The alias 'opus' is not defined."),
+        (Selection("global", {"fast": "opus"}), "The alias 'opus' is not defined."),
+        (Selection("global", model="mixed"), "The profile 'mixed' is not defined."),
+    ],
+)
+def test_a_choice_never_changes_its_meaning(asked: Selection, lost: str) -> None:
+    """Otherwise ``gpu/x`` would become a model of the default provider: in the cloud."""
+    providers = {"claude": CONFIG.providers["claude"]}
+    later = Config(providers, "claude", privacy=PrivacyConfig(allow_cloud=True))
+    with pytest.raises(ConfigError) as caught:
+        resolve_route("fast", later, [_save(asked)])
+    assert caught.value.message == lost
+    assert "`devtool use --reset`" in caught.value.hint
+
+
+def test_a_plain_model_stays_with_its_provider() -> None:
+    chosen = _save(Selection("global", {"review": "org/y"}, "x"))
+    later = replace(CONFIG, default_provider="claude")
+    assert resolve_route("fast", later, [chosen]).label == "ollama/x"
+    assert resolve_route("review", later, [chosen]).label == "ollama/org/y"
 
 
 def test_find_covered() -> None:
@@ -295,8 +404,6 @@ def test_a_name_that_only_a_project_defines(name: str) -> None:
 
 # ── What the privacy rules allow ─────────────────────────────────────────────
 
-LAN = Selection("flags", {p: "gpu/x" for p in PURPOSES})
-CLOUD = Selection("flags", {p: "claude/x" for p in PURPOSES})
 PRIVACY = {
     "by default": (PrivacyConfig(), True, False),
     "with consent": (PrivacyConfig(allow_cloud=True), True, True),
@@ -321,7 +428,7 @@ def test_where_the_work_may_go(
     check_route(resolve_route(purpose, config), config)  # this machine: always
     cloud = cloud and purpose != "embedding"
     for selection, allowed in ((LAN, lan), (CLOUD, cloud)):
-        route = resolve_route(purpose, config, [replace(selection, source=source)])
+        route = resolve_route(purpose, config, [_from(source, selection)])
         if allowed:
             check_route(route, config)
         else:
@@ -350,34 +457,35 @@ def test_a_gateway_may_forward_so_it_counts_as_cloud() -> None:
             PrivacyConfig(local_only_by="client.toml"),
             "http://10.0.0.5",
             "fast",
-            "Choose a model on this machine: -m fast=ollama/<model>.",
+            "Choose a model on this machine, with -m fast=ollama/<model> or `devtool use "
+            "fast=ollama/<model>`.",
         ),
         (  # there, that would not help either
             "http://10.0.0.5:11434",
             PrivacyConfig(local_only_by="client.toml"),
             "http://gpu.example.com",
             "fast",
-            "Choose a model on this machine: -m fast=<provider>/<model>. If "
-            'gpu.example.com is this machine, set locality = "local" under '
-            "[providers.gpu] in your own config.",
+            "Choose a model on this machine, with -m fast=<provider>/<model> or `devtool "
+            "use fast=<provider>/<model>`. If gpu.example.com is this machine, set "
+            'locality = "local" under [providers.gpu] in your own config.',
         ),
         (
             "http://localhost:11434",
             PrivacyConfig(allow_cloud=True, cloud_forbidden_by="client.toml"),
             "http://gpu.example.com",
             "fast",
-            "Choose a model on this machine: -m fast=ollama/<model>. If "
-            'gpu.example.com is your own server, set locality = "lan" under '
-            "[providers.gpu] in your own config.",
+            "Choose a model on this machine, with -m fast=ollama/<model> or `devtool use "
+            "fast=ollama/<model>`. If gpu.example.com is your own server, set locality = "
+            '"lan" under [providers.gpu] in your own config.',
         ),
         (
             "http://localhost:11434",
             PrivacyConfig(allow_cloud=True),
             "http://gpu.example.com",
             "embedding",
-            "Choose a model on this machine: -m embedding=ollama/<model>. If "
-            'gpu.example.com is your own server, set locality = "lan" under '
-            "[providers.gpu] in your own config.",
+            "Choose a model on this machine, with -m embedding=ollama/<model> or `devtool "
+            "use embedding=ollama/<model>`. If gpu.example.com is your own server, set "
+            'locality = "lan" under [providers.gpu] in your own config.',
         ),
         (
             "http://localhost:11434",
@@ -400,7 +508,7 @@ def test_a_refusal_says_what_helps(
         },
         privacy=privacy,
     )
-    route = resolve_route(purpose, config, [Selection("env", {purpose: "gpu/m"})])
+    route = resolve_route(purpose, config, [Selection("flags", {purpose: "gpu/m"})])
     with pytest.raises(PolicyError) as caught:
         check_route(route, config)
     assert caught.value.hint == expected

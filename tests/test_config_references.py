@@ -48,12 +48,12 @@ CONFIG = Config(
         ("openrouter/anthropic/claude", "fast", "openrouter/anthropic/claude"),
         ("qwen2.5-coder:7b", "fast", "ollama/qwen2.5-coder:7b"),
         ("unknown/model", "fast", "ollama/unknown/model"),
-        ("gpu/", "fast", "ollama/gpu/"),
         ("default", "review", "ollama/gemma4"),
         ("ollama/review", "review", "ollama/review"),
         ("ollama", "embedding", "ollama/nomic-embed-text"),
         (RouteConfig("gpu", "best"), "fast", "gpu/best"),
         (RouteConfig("gpu", "default"), "review", "gpu/org/huge"),
+        (RouteConfig("gpu"), "review", "gpu/org/huge"),
     ],
 )
 def test_resolve_reference(ref: str, purpose: str, expected: str) -> None:
@@ -64,7 +64,8 @@ def test_resolve_reference(ref: str, purpose: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("ref", "purpose", "message", "hint"),
     [
-        ("mixed", "fast", "mixed is a profile", "--profile mixed"),
+        ("mixed", "fast", "mixed is a profile", "`devtool use mixed`"),
+        ("gpu/", "fast", "gpu/ is not complete", "Write gpu/<model>"),
         ("bare", "fast", "bare has no model for the purpose 'fast'", "bare/<model>"),
         ("gpu", "embedding", "gpu has no model for the purpose 'embedding'", "gpu/"),
         ("second/default", "fast", "second has no model", "[providers.second]"),
@@ -145,6 +146,53 @@ def test_profile_then_models_then_default_provider() -> None:
         # gpu cannot embed, so embeddings stay where they are without a config.
         "embedding": "ollama/nomic-embed-text (config)",
     }
+
+
+@pytest.mark.parametrize(
+    ("origins", "expected"),
+    [
+        ({}, "llamacpp/default (built-in)"),
+        ({("routing", "default_provider"): "mine"}, "llamacpp/default (config)"),
+        (
+            {("routing", "default_provider"): "theirs"},
+            "llamacpp/default (project config)",
+        ),
+        (
+            {
+                ("routing", "default_provider"): "mine",
+                ("providers", "llamacpp", "models", "default"): "theirs",
+            },
+            "llamacpp/default (project config)",
+        ),
+        (
+            {
+                ("routing", "default_provider"): "mine",
+                ("providers", "llamacpp", "keep_alive"): "theirs",
+            },
+            "llamacpp/default (config)",
+        ),
+    ],
+)
+def test_who_chose_the_default_provider(
+    origins: dict[tuple[str, ...], str], expected: str
+) -> None:
+    config = Config(
+        default_provider="llamacpp", origins=origins, project_files=("theirs",)
+    )
+    assert _routes(config) == {
+        **dict.fromkeys(PURPOSES, expected),
+        "embedding": "ollama/nomic-embed-text (built-in)",
+    }
+
+
+def test_who_chose_the_profile() -> None:
+    config = Config(
+        profiles={"mixed": {"fast": "x"}},
+        profile="mixed",
+        origins={("routing", "profile"): "theirs"},
+        project_files=("theirs",),
+    )
+    assert _routes(config)["fast"] == "ollama/x (project config, profile mixed)"
 
 
 # ── Providers ────────────────────────────────────────────────────────────────

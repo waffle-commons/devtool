@@ -11,7 +11,6 @@ from ..config.model import (
     BUILTIN_PROVIDER,
     PURPOSES,
     Config,
-    ModelRef,
     Selection,
     Source,
 )
@@ -19,12 +18,15 @@ from ..config.providers import ProviderConfig
 from ..config.references import (
     Target,
     config_route,
+    find_alias,
     find_names,
     find_profile,
+    pin,
     provider_target,
     resolve_reference,
 )
-from ..errors import CloudConsentRequired, ConfigError, PolicyError
+from ..config.selections import SETTINGS
+from ..errors import CloudConsentRequired, ConfigError, DevtoolError, PolicyError
 from ..interfaces import GenerationOptions, Locality
 
 # How a route says that it comes from a saved choice.
@@ -38,21 +40,21 @@ _UNDO: Mapping[Source, str] = {
     "repo": "To forget this choice: `devtool use --reset --here`.",
     "global": "To forget this choice: `devtool use --reset`.",
 }
-_SETTINGS: dict[Source, tuple[str, str, str]] = {  # for a model, a provider, a profile
-    "flags": ("-m", "--provider", "--profile"),
-    "env": ("DEVTOOL_MODEL", "DEVTOOL_PROVIDER", "DEVTOOL_PROFILE"),
-}
 
 
 @dataclass(frozen=True)
 class Route:
-    """The model for one purpose, and what chose it."""
+    """The model for one purpose, and what chose it.
+
+    ``undo`` says how to undo that choice, if it was made before this command.
+    """
 
     purpose: str
     provider: ProviderConfig
     model: str
     options: GenerationOptions
     origin: str
+    undo: str = ""
 
     @property
     def label(self) -> str:
@@ -73,11 +75,13 @@ def resolve_route(
     Raises:
         ConfigError: If a name leads nowhere.
     """
+    undo = ""
     for selection in selections:
+        undo = _UNDO.get(selection.source, "")
         try:
             chosen = _choose(selection, purpose, config)
         except ConfigError as error:
-            error.hint = _join(error.hint, _UNDO.get(selection.source, ""))
+            error.hint = _join(error.hint, undo)
             raise
         if chosen:
             (provider, model), part = chosen
@@ -85,8 +89,9 @@ def resolve_route(
             break
     else:
         provider, model, origin = config_route(purpose, config)
+        undo = ""
     options = _merge_options(purpose, provider, model, config)
-    return Route(purpose, provider, model, options, origin)
+    return Route(purpose, provider, model, options, origin, undo)
 
 
 def check_route(route: Route, config: Config) -> None:
@@ -97,8 +102,17 @@ def check_route(route: Route, config: Config) -> None:
         PolicyError: If the work may not go there.
         CloudConsentRequired: If the user has not allowed cloud providers.
     """
+    try:
+        route.provider.check()
+        _check_place(route, config)
+    except DevtoolError as error:
+        error.hint = _join(error.hint, route.undo)
+        raise
+
+
+def _check_place(route: Route, config: Config) -> None:
+    """Apply the privacy rules to the place where the work would go."""
     provider, privacy = route.provider, config.privacy
-    provider.check()
     where, details = provider.locality, {"provider_name": provider.name}
     is_open_gateway = provider.gateway and provider.may_be_nearer
     place = "is in the cloud" if where == "cloud" else "is on another machine"
@@ -147,7 +161,10 @@ def check_route(route: Route, config: Config) -> None:
 def _suggest_local_model(purpose: str, config: Config) -> str:
     ollama = config.provider(BUILTIN_PROVIDER)
     name = BUILTIN_PROVIDER if ollama and ollama.locality == "local" else "<provider>"
-    return f"Choose a model on this machine: -m {purpose}={name}/<model>."
+    choice = f"{purpose}={name}/<model>"
+    return (
+        f"Choose a model on this machine, with -m {choice} or `devtool use {choice}`."
+    )
 
 
 def _correct_place(provider: ProviderConfig, place: Locality, config: Config) -> str:
@@ -179,15 +196,23 @@ def amend(current: Selection, asked: Selection, config: Config) -> Selection:
     """Return what to remember when the user asks for *asked* from now on.
 
     A name replaces the whole choice, while ``purpose=model`` only changes that purpose.
+    The model for embeddings only changes when it is named: an index does not work with
+    another one.
+
+    Raises:
+        ConfigError: If a name cannot be that of a model.
     """
-    name = asked.model
-    if not name:
-        return replace(current, models={**current.models, **asked.models})
-    if name in config.profiles:
-        return replace(asked, model="", profile=name)
-    if config.provider(name):
-        return replace(asked, model="", provider=name)
-    return asked
+    models = {purpose: pin(ref, config) for purpose, ref in asked.models.items()}
+    if not asked.model:
+        return replace(current, models={**current.models, **models})
+    if asked.model in config.profiles:
+        chosen = Selection(asked.source, models, profile=str(asked.model))
+    else:
+        chosen = Selection(asked.source, models, pin(asked.model, config))
+    kept = current.models.get("embedding")
+    if kept and "embedding" not in config.profiles.get(chosen.profile, {}):
+        chosen = replace(chosen, models={"embedding": kept, **models})
+    return chosen
 
 
 def refuse_foreign_names(asked: Selection, user: Config, here: Config) -> None:
@@ -248,7 +273,7 @@ def _choose_part(selection: Selection, purpose: str, config: Config) -> str:
 def _name_origin(selection: Selection, part: str) -> str:
     if selection.source in SAVED:
         return SAVED[selection.source]
-    by_model, by_provider, by_profile = _SETTINGS[selection.source]
+    by_model, by_provider, by_profile = SETTINGS[selection.source]
     if part == "profile":
         return f"{by_profile} {selection.profile}"
     return by_provider if part == "provider" else by_model
@@ -262,11 +287,12 @@ def _choose(
         return None
     if part == "provider":
         return provider_target(selection.provider, purpose, config), part
-    ref: ModelRef = selection.model
     if part == "profile":
         ref = find_profile(selection.profile, config)[purpose]
-    elif part != "model":
-        ref = selection.models[purpose]
+        return resolve_reference(ref, purpose, config), part
+    ref = selection.model if part == "model" else selection.models[purpose]
+    if selection.source in SAVED and isinstance(ref, str):
+        ref = find_alias(ref, config)
     return resolve_reference(ref, purpose, config), part
 
 

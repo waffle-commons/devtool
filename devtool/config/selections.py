@@ -8,12 +8,13 @@ from ..errors import ConfigError
 from .model import PURPOSES, Selection, Source
 from .schema import is_text
 
-# How each source is called when it says something wrong.
-_MODEL_SETTING: dict[Source, str] = {
-    "flags": "-m",
-    "env": "DEVTOOL_MODEL",
-    "repo": "devtool use",
-    "global": "devtool use",
+# How each source is called when it says something wrong: for a model, a provider, a
+# profile. `devtool use` takes the names of all three.
+SETTINGS: dict[Source, tuple[str, str, str]] = {
+    "flags": ("-m", "--provider", "--profile"),
+    "env": ("DEVTOOL_MODEL", "DEVTOOL_PROVIDER", "DEVTOOL_PROFILE"),
+    "repo": ("devtool use",) * 3,
+    "global": ("devtool use",) * 3,
 }
 
 
@@ -21,8 +22,8 @@ def make_selection(
     source: Source,
     models: Iterable[str] = (),
     *,
-    provider: str = "",
-    profile: str = "",
+    provider: str | None = None,
+    profile: str | None = None,
 ) -> Selection:
     """Read a choice of models.
 
@@ -30,13 +31,17 @@ def make_selection(
         source: Where the choice comes from.
         models: References to models. ``purpose=ref`` is for one purpose, and a plain
             ``ref`` for all of them except ``embedding``.
-        provider: The provider to use for all purposes except ``embedding``.
+        provider: The provider to use for all purposes except ``embedding``. An empty
+            name is a mistake: it often comes from a variable that is not set.
         profile: The profile to apply.
 
     Raises:
         ConfigError: If it makes no sense, whatever the config says.
     """
-    setting = _MODEL_SETTING[source]
+    setting, *others = SETTINGS[source]
+    for other, kind, name in zip(others, ("provider", "profile"), (provider, profile)):
+        if name is not None and not is_text(name):
+            raise ConfigError(f"{other} needs the name of a {kind}, not {name!r}.")
     plain = ""
     by_purpose: dict[str, str] = {}
     for text in map(str.strip, models):
@@ -57,7 +62,7 @@ def make_selection(
             by_purpose[purpose] = ref
         else:
             plain = ref
-    return Selection(source, by_purpose, plain, provider, profile)
+    return Selection(source, by_purpose, plain, provider or "", profile or "")
 
 
 def read_environment() -> Selection:
@@ -68,8 +73,8 @@ def read_environment() -> Selection:
     return make_selection(
         "env",
         os.environ.get("DEVTOOL_MODEL", "").split(),
-        provider=os.environ.get("DEVTOOL_PROVIDER", "").strip(),
-        profile=os.environ.get("DEVTOOL_PROFILE", "").strip(),
+        provider=os.environ.get("DEVTOOL_PROVIDER", "").strip() or None,
+        profile=os.environ.get("DEVTOOL_PROFILE", "").strip() or None,
     )
 
 
