@@ -171,6 +171,24 @@ theirs = "ollama"
         assert reason in warning
 
 
+def test_a_common_reason_is_given_once(project: Path) -> None:
+    (project / ".devtool.toml").write_text("""
+[models]
+default = "claude"
+review = "claude/opus"
+fast = "gpu/x"
+[providers.new]
+type = "ollama"
+[routing]
+profile = "away"
+""")
+    [warning] = load_config().warnings
+    assert (
+        "ignores: models.default, models.review (claude is in the cloud); "
+        "models.fast (you do not use gpu for this); providers.new, routing. To accept"
+    ) in warning
+
+
 def test_repeating_what_is_in_effect_is_not_reported(project: Path) -> None:
     """Many projects have a copy of the example file."""
     (project / ".devtool.toml").write_text("""
@@ -298,6 +316,7 @@ def test_a_trusted_project_keeps_its_own_words(project: Path) -> None:
     _trust(file)
     after = load_config()
     assert _where(after) == _where(before)
-    assert replace(after, models={}, origins={}) == replace(
-        before, models={}, origins={}
+    written_differently = {"models": {}, "origins": {}, "written": {}}
+    assert replace(after, **written_differently) == replace(
+        before, **written_differently
     )

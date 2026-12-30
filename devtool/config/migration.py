@@ -1,5 +1,6 @@
 """Converts files from the format before RFC 028 (``devtool config migrate``)."""
 
+import tomllib
 from pathlib import Path
 
 from ..errors import ConfigError
@@ -8,6 +9,7 @@ from ..utils.private_files import replace_file
 from ..utils.toml_writer import dumps
 from .building import Merged, build
 from .files import ConfigFile, find_project_files, read_project_file, read_user_file
+from .summary import hide_secrets
 
 _HEADER = """\
 # Settings of devtool. .devtool.toml.example describes all of them.
@@ -28,9 +30,26 @@ def find_old_files() -> list[ConfigFile]:
     return [file for file in (user_file, *files) if file and file.legacy]
 
 
-def convert(file: ConfigFile) -> str:
-    """Return the content of an old *file* in the current format."""
-    return _HEADER.format(backup=_free_backup(file.path).name) + dumps(file.data)
+def adds_consent(file: ConfigFile) -> bool:
+    """Tell whether the conversion of *file* has to allow the cloud.
+
+    The old format did not ask, so a file that sends code there must keep working.
+    """
+    before, after = tomllib.loads(file.text), file.data
+    return "allow_cloud" in after.get("privacy", {}) and "allow_cloud" not in (
+        before.get("privacy", {})
+    )
+
+
+def convert(file: ConfigFile, *, hidden: bool = False) -> str:
+    """Return the content of an old *file* in the current format.
+
+    Args:
+        file: The file to convert.
+        hidden: Leave out its keys and passwords, to show the result.
+    """
+    data = hide_secrets(file.data) if hidden else file.data
+    return _HEADER.format(backup=_free_backup(file.path).name) + dumps(data)
 
 
 def write_converted(file: ConfigFile) -> str:

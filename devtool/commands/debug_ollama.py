@@ -7,6 +7,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from ..config import PURPOSES
+from ..config.secrets import hide_password
 from ..container import find_route, list_models
 from ..services.routing import Route
 from ..utils.providers.ollama import full_name
@@ -41,7 +42,7 @@ def debug_ollama_cmd() -> None:
 def _check(routes: list[Route]) -> list[str]:
     """Show one server, and return the models that *routes* need but it does not have."""
     provider = routes[0].provider
-    lines = [f"Endpoint: [cyan]{escape(provider.base_url)}[/cyan]"]
+    lines = [f"Endpoint: [cyan]{escape(hide_password(provider.base_url))}[/cyan]"]
     lines += [f"{r.purpose}: [bold]{escape(r.model)}[/bold]" for r in routes]
     title = f"[bold blue]Ollama Configuration ({escape(provider.name)})[/bold blue]"
     console.print(Panel.fit("\n".join(lines), title=title))

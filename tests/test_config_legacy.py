@@ -442,10 +442,10 @@ def test_an_old_project_file_cannot_move_the_work(
     (project / ".devtool.toml").write_text(EXAMPLE_4)
     after = load_config()
     assert _routes(after) == _routes(before)
-    assert replace(after, warnings=(), project_files=(), models={}, origins={}) == (
-        replace(before, warnings=(), models={}, origins={})
-    )
+    same = {"warnings": (), "models": {}, "origins": {}, "written": {}}
+    assert replace(after, project_files=(), **same) == replace(before, **same)
     [refusal] = [w for w in after.warnings if "not trusted" in w]
     assert "providers.openai" in refusal
-    assert "models.default (the project defines openai itself)" not in refusal
-    assert "models.default (openai is not one of your providers)" in refusal
+    assert "models.default" in refusal
+    assert "(openai is not one of your providers)" in refusal
+    assert "the project defines openai itself" not in refusal

@@ -11,16 +11,9 @@ from typing import Any
 
 from ..errors import ConfigError
 from .files import ConfigFile
-from .model import (
-    BUILTIN_PROVIDER,
-    Config,
-    ModelRef,
-    PrivacyConfig,
-    RouteConfig,
-    to_ref,
-)
-from .providers import PRESETS, api_root
-from .references import config_route, resolve_reference
+from .model import BUILTIN_PROVIDER, Config, ModelRef, PrivacyConfig, to_ref
+from .providers import api_root
+from .references import config_route, find_names, resolve_reference
 from .schema import Problem, format_path
 from .secrets import is_key_reference
 
@@ -33,7 +26,7 @@ def is_trusted(file: ConfigFile, trusted: Mapping[str, str]) -> bool:
     return trusted.get(str(file.path.resolve())) == file.digest
 
 
-def restrict(file: ConfigFile, user: Config) -> tuple[dict[str, Any], list[str]]:
+def restrict(file: ConfigFile, user: Config) -> tuple[dict[str, Any], dict[str, str]]:
     """Keep what an untrusted project may set, and list what it may not.
 
     Args:
@@ -41,10 +34,11 @@ def restrict(file: ConfigFile, user: Config) -> tuple[dict[str, Any], list[str]]
         user: The config without that file.
 
     Returns:
-        The settings that apply, and the other ones, each with a reason if it needs one.
+        The settings that apply, and the names of the others, each with the reason if it
+        is not obvious.
     """
     allowed: dict[str, Any] = {}
-    refused: list[str] = []
+    refused: dict[str, str] = {}
     theirs = {
         name
         for section in ("providers", "aliases", "profiles")
@@ -61,20 +55,18 @@ def restrict(file: ConfigFile, user: Config) -> tuple[dict[str, Any], list[str]]
                     _check_names(ref, theirs, user)
                     routes[purpose] = _check_route(ref, purpose, user)
                 except ConfigError as error:
-                    refused.append(f"models.{purpose} ({error.message.rstrip('.')})")
+                    refused[f"models.{purpose}"] = error.message.rstrip(".")
         elif section == "providers":
             for name, declared in content.items():
-                refused += _find_changes(name, declared, user)
+                refused |= dict.fromkeys(_find_changes(name, declared, user), "")
         elif section not in ("privacy", "schema_version"):
-            refused.append(section)
+            refused[section] = ""
     return allowed, refused
 
 
 def _check_names(ref: ModelRef, theirs: set[str], user: Config) -> None:
     """Refuse a name that only the project defines: without it, it means a model."""
-    names = {ref.provider} if isinstance(ref, RouteConfig) else {ref, ref.split("/")[0]}
-    mine = {*user.aliases, *user.profiles, *user.providers, *PRESETS}
-    for name in (names & theirs) - mine:
+    for name in (find_names(ref) & theirs) - user.names:
         raise ConfigError(f"the project defines {name} itself")
 
 
@@ -127,6 +119,12 @@ def _find_changes(name: str, declared: Mapping[str, Any], user: Config) -> list[
     return changes
 
 
+def list_sensitive(file: ConfigFile) -> dict[str, Any]:
+    """Return the settings of a project file that may need the user's trust."""
+    harmless = (*_HARMLESS, "privacy", "schema_version")
+    return {name: part for name, part in file.data.items() if name not in harmless}
+
+
 def find_written_keys(file: ConfigFile) -> list[Problem]:
     """Find the keys that a project file contains, instead of naming where they are."""
     message = "A key does not belong in the file of a project. Use ENV:NAME instead."
@@ -137,13 +135,17 @@ def find_written_keys(file: ConfigFile) -> list[Problem]:
     ]
 
 
-def describe_refused(file: ConfigFile, refused: Sequence[str]) -> list[str]:
+def describe_refused(file: ConfigFile, refused: Mapping[str, str]) -> list[str]:
     """Say what is ignored, and how to accept it. The answer is empty if nothing is."""
     if not refused:
         return []
+    by_reason: dict[str, list[str]] = {}
+    for setting, reason in refused.items():
+        by_reason.setdefault(f" ({reason})" if reason else "", []).append(setting)
+    listed = "; ".join(f"{', '.join(names)}{why}" for why, names in by_reason.items())
     return [
         f"{file.label} belongs to a project that you have not trusted, so devtool "
-        f"ignores: {', '.join(refused)}. To accept them, run `devtool config trust`."
+        f"ignores: {listed}. To accept them, run `devtool config trust`."
     ]
 
 

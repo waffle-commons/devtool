@@ -48,6 +48,12 @@ _OPTIONS = {
 }
 
 
+def show_config_warnings() -> None:
+    """Load the config, and show what the user should know about it."""
+    for warning in container.get_config().warnings:
+        show_warning(warning)
+
+
 def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
     """Add the options that choose a model to a command, and report its errors.
 
@@ -77,8 +83,7 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
                 profile=profile or "",
                 target=Path(path) if path else None,
             )
-            for warning in container.get_config().warnings:
-                show_warning(warning)
+            show_config_warnings()
             command(*args, **kwargs)
 
         options = [

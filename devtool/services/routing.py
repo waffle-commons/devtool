@@ -3,11 +3,12 @@
 Everything here is pure: the config and the selections are read elsewhere.
 """
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from ..config.model import (
     BUILTIN_OPTIONS,
+    PURPOSES,
     Config,
     ModelRef,
     Selection,
@@ -17,14 +18,25 @@ from ..config.providers import PRESETS, ProviderConfig
 from ..config.references import (
     Target,
     config_route,
+    find_names,
     find_profile,
     provider_target,
     resolve_reference,
 )
-from ..errors import CloudConsentRequired, PolicyError
+from ..errors import CloudConsentRequired, ConfigError, PolicyError
 from ..interfaces import GenerationOptions
 
-_SAVED = {"repo": "devtool use, this repository", "global": "devtool use, global"}
+# How a route says that it comes from a saved choice.
+SAVED: Mapping[Source, str] = {
+    "repo": "devtool use, this repository",
+    "global": "devtool use, global",
+}
+# How to undo a choice that was made earlier, when it does not work anymore.
+_UNDO: Mapping[Source, str] = {
+    "env": "This choice comes from a DEVTOOL_… variable.",
+    "repo": "To forget this choice: `devtool use --reset --here`.",
+    "global": "To forget this choice: `devtool use --reset`.",
+}
 _SETTINGS: dict[Source, tuple[str, str, str]] = {  # for a model, a provider, a profile
     "flags": ("-m", "--provider", "--profile"),
     "env": ("DEVTOOL_MODEL", "DEVTOOL_PROVIDER", "DEVTOOL_PROFILE"),
@@ -61,7 +73,11 @@ def resolve_route(
         ConfigError: If a name leads nowhere.
     """
     for selection in selections:
-        chosen = _choose(selection, purpose, config)
+        try:
+            chosen = _choose(selection, purpose, config)
+        except ConfigError as error:
+            error.hint = f"{error.hint} {_UNDO.get(selection.source, '')}".strip()
+            raise
         if chosen:
             (provider, model), part = chosen
             origin = _name_origin(selection, part)
@@ -73,13 +89,15 @@ def resolve_route(
 
 
 def check_route(route: Route, config: Config) -> None:
-    """Refuse a route that the privacy rules forbid.
+    """Refuse a route that cannot work, or that the privacy rules forbid.
 
     Raises:
+        ConfigError: If the provider cannot be used.
         PolicyError: If the work may not go there.
         CloudConsentRequired: If the user has not allowed cloud providers.
     """
     provider, privacy = route.provider, config.privacy
+    provider.check()
     where, details = provider.locality, {"provider_name": provider.name}
     if privacy.local_only_by and where != "local":
         place = "in the cloud" if where == "cloud" else "on another machine"
@@ -120,6 +138,45 @@ def check_route(route: Route, config: Config) -> None:
         )
 
 
+def amend(current: Selection, asked: Selection, config: Config) -> Selection:
+    """Return what to remember when the user asks for *asked* from now on.
+
+    A name replaces the whole choice, while ``purpose=model`` only changes that purpose.
+    """
+    name = asked.model
+    if not name:
+        return replace(current, models={**current.models, **asked.models})
+    if name in config.profiles:
+        return replace(asked, model="", profile=name)
+    if config.provider(name):
+        return replace(asked, model="", provider=name)
+    return asked
+
+
+def refuse_foreign_names(asked: Selection, user: Config, here: Config) -> None:
+    """Refuse to use everywhere what only the config of this project defines.
+
+    Args:
+        asked: What the user asks for.
+        user: The config that applies everywhere.
+        here: The config that applies in the current folder.
+
+    Raises:
+        ConfigError: If a name would mean something else in the other folders.
+    """
+    for ref in (asked.model, *asked.models.values()):
+        for name in (find_names(ref) & here.names) - user.names:
+            raise ConfigError(
+                f"Only the config of this project defines {name}.",
+                hint="Add --here to use it in this repository.",
+            )
+
+
+def find_covered(selection: Selection, config: Config) -> list[str]:
+    """List the purposes that *selection* decides about."""
+    return [p for p in PURPOSES if _choose_part(selection, p, config)]
+
+
 def find_unused(
     selection: Selection, purposes: Iterable[str], config: Config
 ) -> list[str]:
@@ -152,8 +209,8 @@ def _choose_part(selection: Selection, purpose: str, config: Config) -> str:
 
 
 def _name_origin(selection: Selection, part: str) -> str:
-    if selection.source in _SAVED:
-        return _SAVED[selection.source]
+    if selection.source in SAVED:
+        return SAVED[selection.source]
     by_model, by_provider, by_profile = _SETTINGS[selection.source]
     if part == "profile":
         return f"{by_profile} {selection.profile}"

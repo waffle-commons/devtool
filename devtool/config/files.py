@@ -32,14 +32,17 @@ _DEPRECATED = (
 
 @dataclass(frozen=True)
 class ConfigFile:
-    """One file. ``data`` is always in the current format, whatever the file uses."""
+    """One file. ``data`` is always in the current format, whatever the file uses.
+
+    ``ignored`` lists the settings that mean nothing, which only an old file may have.
+    """
 
     path: Path
     text: str
     digest: str
     data: dict[str, Any]
     legacy: bool = False
-    notes: tuple[str, ...] = ()
+    ignored: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -127,20 +130,21 @@ def _read(path: Path, user: Config | None) -> ConfigFile:
         (unknown if legacy and problem.unknown else wrong).append(problem)
     file = ConfigFile(path, text, hashlib.sha256(raw).hexdigest(), data)
     raise_problems(wrong, file.locate)
-    notes = [
+    if not legacy:
+        return file
+    ignored = tuple(
         f"{file.locate(p.path)}: {format_path(p.path)} is ignored. {p.message}"
         for p in unknown
-    ]
-    if legacy:
-        file = replace(file, data=upgrade(data, _locate_endpoint, user), legacy=True)
-        if set(data) - {"privacy"}:
-            notes.append(_DEPRECATED.format(label))
-    return replace(file, notes=tuple(notes))
+    )
+    data = upgrade(data, _locate_endpoint, user)
+    return replace(file, data=data, legacy=True, ignored=ignored)
 
 
 def list_notes(file: ConfigFile) -> list[str]:
     """List what the user should know about a file that is valid."""
-    notes = list(file.notes)
+    notes = list(file.ignored)
+    if file.legacy:
+        notes.append(_DEPRECATED.format(file.label))
     inactive = find_inactive(file.data)
     if inactive:
         listed = ", ".join(inactive)

@@ -17,6 +17,15 @@ from .model import Config
 from .projects import describe_refused, find_written_keys, is_trusted, restrict, tighten
 
 
+def load_user_config() -> Config:
+    """Read the user's own file only: what applies in every folder.
+
+    Raises:
+        ConfigError: If the file is not valid.
+    """
+    return build(Merged(read_user_file()))
+
+
 def load_config(target: Path | None = None) -> Config:
     """Read the user's file and those of the current project, then merge them.
 
@@ -42,7 +51,7 @@ def load_config(target: Path | None = None) -> Config:
         merged.add(user_file, user_file.data)
     for project in projects:
         data = project.data
-        refused: list[str] = []
+        refused: dict[str, str] = {}
         if is_trusted(project, trusted):
             raise_problems(find_written_keys(project), project.locate)
         else:

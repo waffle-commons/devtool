@@ -49,6 +49,8 @@ CONFIG = Config(
         ("qwen2.5-coder:7b", "fast", "ollama/qwen2.5-coder:7b"),
         ("unknown/model", "fast", "ollama/unknown/model"),
         ("gpu/", "fast", "ollama/gpu/"),
+        ("default", "review", "ollama/gemma4"),
+        ("ollama/review", "review", "ollama/review"),
         ("ollama", "embedding", "ollama/nomic-embed-text"),
         (RouteConfig("gpu", "best"), "fast", "gpu/best"),
         (RouteConfig("gpu", "default"), "review", "gpu/org/huge"),
@@ -67,6 +69,8 @@ def test_resolve_reference(ref: str, purpose: str, expected: str) -> None:
         ("gpu", "embedding", "gpu has no model for the purpose 'embedding'", "gpu/"),
         ("second/default", "fast", "second has no model", "[providers.second]"),
         (RouteConfig("nope", "x"), "fast", "'nope' is not defined", "bare, gpu"),
+        ("review", "fast", "review is a purpose, not a model", "review=<model>"),
+        ("embedding", "fast", "embedding is a purpose", "ollama/embedding"),
     ],
 )
 def test_references_that_cannot_work(

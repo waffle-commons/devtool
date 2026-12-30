@@ -19,7 +19,14 @@ from devtool.config.model import (
 from devtool.config.providers import PRESETS, ProviderConfig
 from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
 from devtool.interfaces import GenerationOptions
-from devtool.services.routing import check_route, find_unused, resolve_route
+from devtool.services.routing import (
+    amend,
+    check_route,
+    find_covered,
+    find_unused,
+    refuse_foreign_names,
+    resolve_route,
+)
 
 SOURCES: tuple[Source, ...] = get_args(Source)  # the strongest first
 LOCAL = "http://localhost:1/v1"
@@ -206,6 +213,84 @@ def test_the_active_profile_of_the_config() -> None:
 def test_names_that_lead_nowhere(selection: Selection, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         resolve_route("review", CONFIG, [selection])
+
+
+@pytest.mark.parametrize(
+    ("source", "undo"),
+    [
+        ("flags", None),
+        ("env", "This choice comes from a DEVTOOL_… variable."),
+        ("repo", "To forget this choice: `devtool use --reset --here`."),
+        ("global", "To forget this choice: `devtool use --reset`."),
+    ],
+)
+def test_an_error_about_an_earlier_choice_says_how_to_undo_it(
+    source: Source, undo: str | None
+) -> None:
+    hint = "Yours: mixed, vectors. Add others under [profiles.<name>] in .devtool.toml."
+    with pytest.raises(ConfigError) as caught:
+        resolve_route("review", CONFIG, [Selection(source, profile="gone")])
+    assert caught.value.hint == (f"{hint} {undo}" if undo else hint)
+
+
+# ── What `devtool use` remembers ─────────────────────────────────────────────
+
+BEFORE = Selection("global", {"review": "a"}, provider="gpu")
+
+
+@pytest.mark.parametrize(
+    ("asked", "remembered"),
+    [
+        ({"models": {"fast": "b"}}, {"models": {"review": "a", "fast": "b"}}),
+        ({"models": {"review": "b"}}, {"models": {"review": "b"}}),
+        ({"model": "opus"}, {"model": "opus", "provider": ""}),
+        ({"model": "gpu/x"}, {"model": "gpu/x", "provider": ""}),
+        ({"model": "claude"}, {"provider": "claude"}),
+        ({"model": "groq"}, {"provider": "groq"}),
+        ({"model": "mixed"}, {"provider": "", "profile": "mixed"}),
+        (
+            {"model": "mixed", "models": {"fast": "b"}},
+            {"models": {"fast": "b"}, "provider": "", "profile": "mixed"},
+        ),
+    ],
+)
+def test_amend(asked: dict[str, object], remembered: dict[str, object]) -> None:
+    """A name replaces the whole choice, and ``purpose=model`` only one part of it."""
+    kept = {"models": {"review": "a"}} if "model" not in asked else {"models": {}}
+    expected = replace(BEFORE, **{**kept, **remembered})
+    assert amend(BEFORE, Selection("global", **asked), CONFIG) == expected
+
+
+def test_find_covered() -> None:
+    assert find_covered(Selection("global"), CONFIG) == []
+    assert find_covered(Selection("global", model="a"), CONFIG) == [
+        *GENERATION_PURPOSES
+    ]
+    assert find_covered(Selection("global", profile="mixed"), CONFIG) == [
+        "fast",
+        "review",
+    ]
+    assert find_covered(Selection("global", {"embedding": "a"}), CONFIG) == [
+        "embedding"
+    ]
+
+
+@pytest.mark.parametrize("name", ["best", "team", "server"])
+def test_a_name_that_only_a_project_defines(name: str) -> None:
+    here = replace(
+        CONFIG,
+        aliases={"best": "ollama/x"},
+        profiles={"team": {}},
+        providers={**CONFIG.providers, "server": CONFIG.providers["gpu"]},
+    )
+    asked = [Selection("global", model=name), Selection("global", {"review": name})]
+    if name == "server":
+        asked.append(Selection("global", model="server/x"))
+    for selection in asked:
+        with pytest.raises(ConfigError, match=f"Only .* this project defines {name}"):
+            refuse_foreign_names(selection, CONFIG, here)
+        refuse_foreign_names(selection, here, here)
+    refuse_foreign_names(Selection("global", {"fast": "gpu/x"}, "opus"), CONFIG, here)
 
 
 # ── What the privacy rules allow ─────────────────────────────────────────────

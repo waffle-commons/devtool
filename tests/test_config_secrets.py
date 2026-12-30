@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from devtool.config.providers import ProviderConfig
-from devtool.config.secrets import resolve_key
+from devtool.config.secrets import hide_password, resolve_key
 from devtool.errors import ConfigError
 
 
@@ -23,6 +23,20 @@ def _fake_keyring(monkeypatch: pytest.MonkeyPatch, entries: dict[str, str]) -> N
     monkeypatch.setitem(
         sys.modules, "keyring", SimpleNamespace(get_password=get_password)
     )
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("http://localhost:11434", "http://localhost:11434"),
+        ("https://me:p@ss@gpu.lan:1/v1?a=@", "https://(hidden)@gpu.lan:1/v1?a=@"),
+        ("http://token@gpu.lan", "http://(hidden)@gpu.lan"),
+        ("ENV:MY_URL", "ENV:MY_URL"),
+        ("", ""),
+    ],
+)
+def test_an_address_is_shown_without_its_password(url: str, shown: str) -> None:
+    assert hide_password(url) == shown
 
 
 def test_keys_that_need_no_lookup() -> None:

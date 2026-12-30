@@ -50,6 +50,14 @@ def test_round_trip(data: dict[str, object]) -> None:
     assert tomllib.loads(dumps(data)) == data
 
 
+def test_what_cannot_be_seen_is_escaped() -> None:
+    """In a terminal, it could make a text look like another one."""
+    data = {"a\x1b[2K": "x\u202ey\u200bz\x7f"}
+    text = dumps(data)
+    assert text == '"a\\u001b[2K" = "x\\U0000202ey\\U0000200bz\\U0000007f"\n'
+    assert tomllib.loads(text) == data
+
+
 def test_other_types_are_refused() -> None:
     with pytest.raises(TypeError, match="NoneType"):
         dumps({"a": None})

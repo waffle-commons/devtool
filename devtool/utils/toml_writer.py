@@ -35,12 +35,13 @@ def _lines(table: Mapping[str, Any], path: tuple[str, ...]) -> Iterator[str]:
         yield f"[{'.'.join(map(format_key, path))}]"
     for key, value in table.items():
         if key not in nested:
-            yield f"{format_key(key)} = {_format(value)}"
+            yield f"{format_key(key)} = {format_value(value)}"
     for key, value in nested.items():
         yield from _lines(value, (*path, key))
 
 
-def _format(value: Any) -> str:
+def format_value(value: Any) -> str:
+    """Write a value as TOML does, on one line."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
@@ -48,13 +49,17 @@ def _format(value: Any) -> str:
     if isinstance(value, str):
         return _quote(value)
     if isinstance(value, Mapping):
-        pairs = ", ".join(f"{format_key(k)} = {_format(v)}" for k, v in value.items())
+        pairs = ", ".join(
+            f"{format_key(k)} = {format_value(v)}" for k, v in value.items()
+        )
         return f"{{ {pairs} }}" if pairs else "{}"
     if isinstance(value, (list, tuple)):
-        return f"[{', '.join(map(_format, value))}]"
+        return f"[{', '.join(map(format_value, value))}]"
     raise TypeError(f"TOML has no form for {type(value).__name__}")
 
 
 def _quote(text: str) -> str:
-    # The escapes of JSON are valid in TOML, which wants one more character escaped.
-    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+    # The escapes of JSON are valid in TOML. What cannot be seen is escaped too: in a
+    # terminal, it could make a text look like another one.
+    quoted = json.dumps(text, ensure_ascii=False)
+    return "".join(c if c.isprintable() else f"\\U{ord(c):08x}" for c in quoted)

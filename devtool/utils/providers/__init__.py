@@ -12,7 +12,7 @@ from typing import Any
 
 from ...config.providers import SERVED_MODEL, ProviderConfig
 from ...config.secrets import resolve_key
-from ...errors import ConfigError, ModelNotFoundError
+from ...errors import ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
 from ..http_transport import HttpTransport
 from .ollama import OllamaEmbeddingModel, OllamaLanguageModel
@@ -85,12 +85,7 @@ def _served_model(provider: ProviderConfig, model: str) -> str:
 
 
 def _connect(provider: ProviderConfig, model: str, timeout: float) -> HttpTransport:
-    if provider.problem:
-        raise ConfigError(
-            f"{provider.name} cannot be used: {provider.problem}",
-            provider_name=provider.name,
-            hint=f"See [providers.{provider.name}] in .devtool.toml.",
-        )
+    provider.check()
     key = resolve_key(provider)
     return HttpTransport(
         provider.base_url,

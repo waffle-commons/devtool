@@ -32,6 +32,10 @@ class TestMainApp:
         # Verify the help output contains the app help text or description
         assert "devtool" in result.output.lower() or "help" in result.output.lower()
 
+    def test_a_crash_report_shows_no_variables(self) -> None:
+        """One of them could be a key. Older versions of Typer show them by default."""
+        assert app.pretty_exceptions_show_locals is False
+
     def test_unknown_command_exits_two(self) -> None:
         """Test: unknown command exits with code 2 (Typer default)."""
         result = runner.invoke(app, ["unknown-command"])

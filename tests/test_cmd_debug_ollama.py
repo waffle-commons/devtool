@@ -98,6 +98,16 @@ review = "big/gemma4"
     assert "Ollama Configuration (big)" in result.output
 
 
+def test_a_password_in_the_address_is_not_shown(
+    servers: MagicMock, user_file: Path
+) -> None:
+    """People paste this output into bug reports."""
+    user_file.write_text('[providers.ollama]\nbase_url = "http://me:hunter2@gpu.lan:1"')
+    result = runner.invoke(app, ["debug-ollama"])
+    assert "Endpoint: http://(hidden)@gpu.lan:1" in result.output
+    assert "hunter2" not in result.output
+
+
 def test_nothing_uses_ollama(servers: MagicMock, user_file: Path) -> None:
     """Diagnosing never needs the consent to use the cloud."""
     user_file.write_text("""

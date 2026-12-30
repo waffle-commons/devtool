@@ -6,7 +6,10 @@ from .commands._errors import handle_errors
 from .commands._options import ModelOption, ProfileOption, ProviderOption
 
 app = typer.Typer(
-    help="devtool - A privacy-first, local DevSecOps CLI tool", no_args_is_help=True
+    help="devtool - A privacy-first, local DevSecOps CLI tool",
+    no_args_is_help=True,
+    # A crash report must not contain a key. Older versions of Typer show variables.
+    pretty_exceptions_show_locals=False,
 )
 console = Console()
 
@@ -67,3 +70,11 @@ app.command("anonymize")(anonymize_cmd)
 from .commands.mock_data import mock_data_cmd  # noqa: E402
 
 app.command("mock-data")(mock_data_cmd)
+
+from .commands.use import use_cmd  # noqa: E402
+
+app.command("use")(use_cmd)
+
+from .commands.config import app as config_app  # noqa: E402
+
+app.add_typer(config_app, name="config")

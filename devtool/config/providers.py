@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Mapping
 from urllib.parse import urlsplit
 
+from ..errors import ConfigError
 from ..interfaces import GenerationOptions, Locality
 from ..utils.http_transport import classify_host
 
@@ -69,6 +70,19 @@ class ProviderConfig:
         if not self.base_url:
             return "it has no fixed address, so it needs a base_url."
         return ""
+
+    def check(self) -> None:
+        """Make sure that this provider can be used.
+
+        Raises:
+            ConfigError: If it cannot, with the reason.
+        """
+        if self.problem:
+            raise ConfigError(
+                f"{self.name} cannot be used: {self.problem}",
+                provider_name=self.name,
+                hint=f"See [providers.{self.name}] in .devtool.toml.",
+            )
 
     def model_for(self, purpose: str) -> str:
         """Return this provider's pick for *purpose*, or an empty string.

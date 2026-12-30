@@ -3,10 +3,17 @@
 from collections.abc import Mapping
 
 from ..errors import ConfigError
-from .model import BUILTIN_PROVIDER, Config, ModelRef, RouteConfig
+from .model import BUILTIN_PROVIDER, PURPOSES, Config, ModelRef, RouteConfig
 from .providers import SERVED_MODEL, ProviderConfig
 
 Target = tuple[ProviderConfig, str]
+
+
+def find_names(ref: ModelRef) -> set[str]:
+    """Return what *ref* could name, besides a model. See :attr:`Config.names`."""
+    if isinstance(ref, RouteConfig):
+        return {ref.provider}
+    return {ref, ref.split("/")[0]}
 
 
 def resolve_reference(ref: ModelRef, purpose: str, config: Config) -> Target:
@@ -34,7 +41,14 @@ def resolve_reference(ref: ModelRef, purpose: str, config: Config) -> Target:
     provider = config.provider(name) if model else None
     if provider:
         return _served(provider, model, purpose, config)
-    return find_provider(config.default_provider, config), ref
+    provider = find_provider(config.default_provider, config)
+    if ref in PURPOSES and ref != SERVED_MODEL:
+        raise ConfigError(
+            f"{ref} is a purpose, not a model.",
+            hint=f"Write {ref}=<model> to choose its model. If you meant a model called "
+            f"{ref}, write {provider.name}/{ref}.",
+        )
+    return _served(provider, ref, purpose, config)
 
 
 def find_provider(name: str, config: Config) -> ProviderConfig:

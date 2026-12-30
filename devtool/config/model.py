@@ -84,8 +84,9 @@ class Selection:
 class Config:
     """The merged configuration. Without any file, everything runs on a local Ollama.
 
-    ``warnings`` are for the user. ``origins`` maps the path of each setting to the file
-    it comes from, and ``project_files`` are those that belong to a project.
+    ``warnings`` are for the user. ``written`` has the settings of all files, merged but
+    otherwise as written, ``origins`` maps the path of each one to its file, and
+    ``project_files`` are the files that belong to a project.
     """
 
     providers: Mapping[str, ProviderConfig] = field(default_factory=dict)
@@ -101,8 +102,14 @@ class Config:
     request_timeout: float = 300
     index_backend: str = "faiss"
     warnings: tuple[str, ...] = ()
+    written: Mapping[str, Any] = field(default_factory=dict, repr=False)
     origins: Mapping[tuple[str, ...], str] = field(default_factory=dict)
     project_files: tuple[str, ...] = ()
+
+    @property
+    def names(self) -> set[str]:
+        """Everything that a reference can name, besides a model."""
+        return {*self.aliases, *self.profiles, *self.providers, *PRESETS}
 
     def provider(self, name: str) -> ProviderConfig | None:
         """Return the provider called *name*: a declared one, or else a preset."""

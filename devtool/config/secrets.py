@@ -4,10 +4,12 @@ A missing key must not break the commands that do not need it.
 """
 
 import os
+from urllib.parse import urlsplit
 
 from ..errors import ConfigError
 from .providers import ProviderConfig
 
+HIDDEN = "(hidden)"
 _ENV = "ENV:"
 _KEYCHAIN = "KEYCHAIN:"
 
@@ -15,6 +17,14 @@ _KEYCHAIN = "KEYCHAIN:"
 def is_key_reference(key: str) -> bool:
     """Tell whether *key* only says where the key is."""
     return key.startswith((_ENV, _KEYCHAIN))
+
+
+def hide_password(url: str) -> str:
+    """Return *url* as it can be shown: without the password that it may contain."""
+    netloc = urlsplit(url).netloc
+    if "@" not in netloc:
+        return url
+    return url.replace(netloc, f"{HIDDEN}@{netloc.rpartition('@')[2]}", 1)
 
 
 def resolve_key(provider: ProviderConfig) -> str:

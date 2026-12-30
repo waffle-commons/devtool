@@ -130,6 +130,7 @@ def build(merged: Merged) -> Config:
         request_timeout=general.get("request_timeout", Config.request_timeout),
         index_backend=data.get("rag", {}).get("index_backend", Config.index_backend),
         warnings=tuple(merged.notes),
+        written=data,
         origins={path: file.label for path, file in merged.origins.items()},
     )
     problems += _find_misfits(config, set(data.get("providers", {})))
