@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+import pytest
+
+from devtool.errors import ConfigError
 from devtool.utils.anonymizer import AnonymizationDictionary, Anonymizer
 
 
@@ -151,3 +154,54 @@ JWT = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP
         assert "sk_live_abcdef123456789012345" not in result
         assert "[SSH_PRIVATE_KEY_START]" in result or "[SSH_PRIVATE_KEY" in result
         assert "JWT" in result  # Variable name preserved
+
+
+# ── The list of names, and host names (review of RFC 028) ────────────────────
+
+
+def _hide(text: str, terms: str = "") -> str:
+    dictionary = Path("terms.toml")
+    dictionary.write_text(f"redact_terms = [{terms}]")
+    return Anonymizer(dictionary, ignored=[]).anonymize(text)
+
+
+def test_a_term_can_start_or_end_with_a_sign() -> None:
+    terms = '"Acme", "Acme Inc.", "Yahoo!", "@acme-corp", "Müller & Söhne (Berlin)"'
+    text = (
+        'Acme Inc. and "Yahoo!", @acme-corp/x, Müller & Söhne (Berlin); Acme, Acmeology'
+    )
+    hidden = _hide(text, terms)
+    assert hidden.count("[COMPANY_NAME_") == 5
+    assert "Inc." not in hidden and "Yahoo" not in hidden and "Müller" not in hidden
+    assert hidden.endswith("Acmeology")
+
+
+@pytest.mark.parametrize(
+    "name", ["DB1.SHOP.INTERNAL", "SHOP.COM", "HTTPS://Shop.Example/x"]
+)
+def test_a_host_name_in_capitals(name: str) -> None:
+    hidden = _hide(f"connect to {name}")
+    assert "[DOMAIN_1]" in hidden and "shop" not in hidden.lower()
+
+
+@pytest.mark.parametrize(
+    "code", ["STATUS.ONLINE", "using System.Net;", "Foo.Store", "X.DE"]
+)
+def test_names_in_code_are_no_hosts(code: str) -> None:
+    assert _hide(f"x = {code}") == f"x = {code}"
+
+
+def test_a_long_line_of_signs_is_fast() -> None:
+    """Every start in it was tried once, up to its end."""
+    text = "1.2-3.4-" * 40_000
+    assert _hide(text) == text
+
+
+@pytest.mark.parametrize("content", ["redact_terms = [1]", "names = []", "["])
+def test_a_list_that_is_not_one(content: str) -> None:
+    Path("terms.toml").write_text(content)
+    with pytest.raises(ConfigError, match="terms.toml") as caught:
+        Anonymizer(Path("terms.toml"), ignored=[])
+    assert "redact_terms" in (caught.value.hint or "")
+    Path("terms.toml").write_text("# nothing yet")
+    assert Anonymizer(Path("terms.toml"), ignored=[]).blocklist == []

@@ -97,7 +97,8 @@ embedding = "nomic-embed-text:latest"
 #api_key = "ENV:GROQ_WORK_KEY"
 #models = { default = "openai/gpt-oss-20b" }
 #
-# On Azure, everybody has an address of their own, and gives the models their names:
+# On Azure, everybody has an address of their own, and gives the models their names. Use
+# the address that ends in /openai/v1, and not the one of a deployment:
 #[providers.azure-openai]
 #base_url = "https://my-resource.openai.azure.com/openai/v1"
 #api_key = "ENV:AZURE_OPENAI_API_KEY"
@@ -189,7 +190,10 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 # How much a task may read and write, in tokens. These are the values without a file.
 # "context_window" is the limit for both together. What does not fit is left out, and
 # devtool tells you. Ollama needs more memory for a longer one. Without a setting, all
-# other providers use what the model can read.
+# other providers use what the model can read. If nobody tells that, devtool assumes a
+# careful value, and says so when a text does not fit. An answer that reaches
+# "max_output_tokens" is not complete. Except with Ollama, it gets half of
+# "context_window" at most.
 # "temperature" (from 0 to 2) can be set here as well.
 #
 # "reasoning" says how much a model reasons before it answers: off, low, medium, high or
@@ -208,6 +212,10 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 #[options.review]
 #max_output_tokens = 4096
 #context_window = 12288
+
+# The same for one provider, such as a server with more memory. [options] wins over it.
+#[providers.gpu.options.review]
+#context_window = 32768
 
 # The same for one model, whatever the task. [options] wins over it.
 #[model_options."gpu/gemma3:27b"]

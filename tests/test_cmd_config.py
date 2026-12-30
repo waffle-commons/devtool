@@ -136,6 +136,23 @@ def test_where_each_setting_comes_from(user_file: Path, project: Path) -> None:
         assert len(list(groupby(groups))) == len(set(map(tuple, groups)))
 
 
+def test_a_built_in_window_that_nobody_uses_is_not_shown(user_file: Path) -> None:
+    """The window of an old file is only for Ollama, and so is the built-in one."""
+    limits = "[ollama]\nnum_ctx_coding = 32768\nnum_predict_review = 5\n"
+    _write(user_file, limits)
+    shown = _shown(_config("show"))
+    mine, builtin = "~/.devtool.toml", "built-in, for ollama only"
+    here = "providers.ollama.options"
+    assert shown[f"{here}.coding.context_window"] == ("32768", mine)
+    assert shown[f"{here}.review.max_output_tokens"] == ("5", mine)
+    assert "options.coding.context_window" not in shown
+    assert shown["options.review.context_window"] == ("12288", builtin)
+    assert shown["options.review.max_output_tokens"] == ("4096", "built-in")
+    another = '[providers.gpu]\ntype = "ollama"\nbase_url = "http://10.0.0.5:11434"\n'
+    _write(user_file, f"{another}[providers.ollama.options.fast]\ncontext_window = 9")
+    assert _shown(_config("show"))["options.fast.context_window"] == ("4096", builtin)
+
+
 def test_no_secret_is_shown(user_file: Path) -> None:
     _write(user_file, MINE)
     result = _config("show")

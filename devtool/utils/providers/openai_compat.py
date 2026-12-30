@@ -2,11 +2,14 @@
 
 import re
 from contextlib import suppress
-from itertools import chain
 from typing import Any, Collection, Iterable, Iterator, Sequence
 
 from ...config.providers import OPTIONAL_FIELDS
-from ...errors import ProviderError, RequestRefusedError
+from ...errors import (
+    ContextLengthExceededError,
+    ProviderError,
+    RequestRefusedError,
+)
 from ...interfaces import (
     Capabilities,
     ChatRequest,
@@ -19,7 +22,7 @@ from ...interfaces import (
     Usage,
 )
 from ..http_transport import HttpTransport
-from ..sse import parse_ndjson, parse_sse
+from ..sse import SSE_DONE, parse_ndjson, parse_sse
 from ._shared import AskedCapabilities, given, to_events, to_vectors
 
 _LIMIT_FIELDS = ("max_tokens", "max_completion_tokens")
@@ -40,6 +43,8 @@ _EFFORTS = {
     "high": ("high",),
     "max": ("max", "high"),
 }
+# How servers call the ends of an answer that have a name of our own.
+_STOP_REASONS = {"stop": "end", "model_length": "window", "abort": "aborted"}
 # How servers call the context window in their list of models.
 _CONTEXT_FIELDS = (
     "max_model_len",
@@ -56,7 +61,8 @@ class OpenAICompatLanguageModel(ILanguageModel):
 
     Not all models accept the same fields. When the server says that it refuses one, the
     request is sent again with the other name of that field, or without it, and so are
-    those that follow.
+    those that follow. The same goes for an output limit that takes too much of the context
+    window: some servers refuse a text that does not fit together with the longest answer.
 
     Args:
         http: Transport bound to the API root, version segment included (``…/v1``).
@@ -78,12 +84,13 @@ class OpenAICompatLanguageModel(ILanguageModel):
         options: GenerationOptions = GenerationOptions(),
         max_tokens_field: str = "max_tokens",
         supports: Collection[str] = (),
-        max_context: int | None = None,
+        least_context: int | None = None,
     ) -> None:
         capabilities = AskedCapabilities(
-            lambda: max_context or find_context_window(http, model),
+            lambda: None if least_context else find_context_window(http, model),
             reasoning_stream=True,
             list_models=True,
+            least_context=least_context,
         )
         self.info = _model_info(http, model, capabilities)
         self._http = http
@@ -91,6 +98,7 @@ class OpenAICompatLanguageModel(ILanguageModel):
         self._limit_fields = dict.fromkeys((max_tokens_field, *_LIMIT_FIELDS))
         self._supports = supports
         self._refused: set[str] = set()  # names of fields, and levels of reasoning
+        self._highest_limit: int | None = None  # for the answer
 
     def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
         """Answer step by step, as the model writes."""
@@ -106,13 +114,13 @@ class OpenAICompatLanguageModel(ILanguageModel):
         Raises:
             ProviderError: If the server cannot be reached, or refuses the key.
         """
-        answer = self._http.request_json("GET", "/models")
+        answer = self._http.request_json("GET", "/models", list_field="data")
         if "data" not in answer:
             raise self._http.malformed_answer()
         return answer["data"] or []
 
     def _answer(self, request: ChatRequest, *, stream: bool) -> Iterator[StreamEvent]:
-        """Send *request* until the server refuses none of its fields anymore."""
+        """Send *request* until the server refuses none of its settings anymore."""
         started = False
         while True:
             payload = self._payload(request, stream=stream)
@@ -126,21 +134,53 @@ class OpenAICompatLanguageModel(ILanguageModel):
                 if started or refused <= self._refused:
                     raise
                 self._refused |= refused
+            except ContextLengthExceededError:
+                if started or not self._leave_room(payload):
+                    raise
+
+    def _leave_room(self, payload: dict[str, Any]) -> bool:
+        """Give the answer half of the context window at most, if it can have more now."""
+        asked = max(payload.get(field) or 0 for field in _LIMIT_FIELDS)
+        half = (self.info.capabilities.max_context or 0) // 2
+        if not 0 < half < asked or half == self._highest_limit:
+            return False
+        self._highest_limit = half
+        return True
 
     def _send(self, payload: dict[str, Any]) -> Iterator[StreamEvent]:
         if not payload.get("stream"):
             answer = self._http.request_json("POST", "/chat/completions", payload)
             return to_events(self._http, [answer], _convert)
         lines = self._http.stream_lines("POST", "/chat/completions", payload)
-        # Every `data:` line is a whole JSON object here, and some servers leave out the
-        # blank line that should end each event. Adding one keeps the stream live.
-        ended = chain.from_iterable((line, "") for line in lines)
-        parts = parse_ndjson(event.data for event in parse_sse(ended))
-        return to_events(self._http, parts, _convert)
+        return self._until_the_end(lines)
+
+    def _until_the_end(self, lines: Iterable[str]) -> Iterator[StreamEvent]:
+        """Map a stream. One that neither says why nor that it ends has broken off.
+
+        Some servers end every answer by closing the connection, so this looks the same as
+        an answer in the middle of which they failed.
+        """
+        is_over = False
+
+        def _separate() -> Iterator[str]:
+            # Every `data:` line is a whole JSON object here, and some servers leave out
+            # the blank line that should end each event. Adding one keeps the stream live.
+            nonlocal is_over
+            for line in lines:
+                is_over = is_over or line.removeprefix("data:").strip() == SSE_DONE
+                yield from (line, "")
+
+        parts = parse_ndjson(event.data for event in parse_sse(_separate()))
+        for event in to_events(self._http, parts, _convert):
+            if event.kind == "done" and not event.stop_reason and not is_over:
+                raise self._http.cut_answer()
+            yield event
 
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
         options = request.options.with_defaults(self._options)
         limit = options.max_output_tokens
+        if limit and self._highest_limit:
+            limit = min(limit, self._highest_limit)
         stream = stream and "stream" not in self._refused
         settings: dict[str, Any] = {
             "stream": stream,
@@ -215,7 +255,7 @@ def find_context_window(http: HttpTransport, model: str) -> int | None:
         places |= {"../props": _read_props, "../api/v1/models": _read_lmstudio_list}
     for path, read in places.items():
         with suppress(ProviderError, AttributeError, LookupError, TypeError):
-            size = read(http.request_json("GET", path), model)
+            size = read(http.request_json("GET", path, list_field="data"), model)
             if isinstance(size, int) and size > 0:
                 return size
     return None
@@ -288,7 +328,7 @@ def _convert(part: dict[str, Any]) -> list[StreamEvent] | None:
         events += _convert_content(message.get("content"))
         reason = choice.get("finish_reason")
         if reason:
-            stop_reason = "end" if reason == "stop" else reason
+            stop_reason = _STOP_REASONS.get(reason, reason)
             events.append(StreamEvent("done", stop_reason=stop_reason))
     counts = part.get("usage")
     if counts:

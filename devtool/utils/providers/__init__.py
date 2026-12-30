@@ -72,7 +72,7 @@ def build_language_model(
         options=options,
         max_tokens_field=provider.max_tokens_field,
         supports=provider.supports,
-        max_context=provider.max_context,
+        least_context=provider.max_context,
     )
 
 
@@ -136,22 +136,32 @@ def check_settings(provider: ProviderConfig) -> None:
         _connect(provider, "", _LIST_MODELS_TIMEOUT, None).close()
 
 
+def is_named_by_server(provider: ProviderConfig, model: str) -> bool:
+    """Tell whether the server has to be asked which model this is, to build it."""
+    has_servers = not provider.bridge and provider.type not in ("ollama", "inprocess")
+    return has_servers and model == SERVED_MODEL
+
+
 def _served_model(
     provider: ProviderConfig, model: str, on_egress: OnEgress | None
 ) -> str:
-    """Replace ``default`` by the first model that the server lists."""
-    if model != SERVED_MODEL or provider.type == "ollama":
+    """Replace ``default`` by the first model that the server lists and runs itself.
+
+    One that it passes on to a cloud needs the consent of the user, who has to name it.
+    """
+    if not is_named_by_server(provider, model):
         return model
-    models = list_models(provider, on_egress)
-    names = (str(served.get("id") or "") for served in models)
-    name = next(filter(None, names), "")
-    if name:
-        return name
-    raise ModelNotFoundError(
-        f"{provider.name} does not say which model it serves.",
-        provider_name=provider.name,
-        hint=f"Name it: {provider.name}/<model>.",
-    )
+    listed = (str(m.get("id") or "") for m in list_models(provider, on_egress))
+    names = [name for name in listed if name]
+    for name in names:
+        if not provider.forwards(name):
+            return name
+    message = f"{provider.name} does not say which model it serves."
+    hint = f"Name it: {provider.name}/<model>."
+    if names:
+        message = f"{provider.name} only lists models that run in the cloud."
+        hint = f"To use one of them, name it: {provider.name}/{names[0]}."
+    raise ModelNotFoundError(message, provider_name=provider.name, hint=hint)
 
 
 def _build_bridge(

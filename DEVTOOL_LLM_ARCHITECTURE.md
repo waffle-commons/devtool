@@ -15,11 +15,11 @@ command ─▶ GenerationService ─▶ guard ─▶ adapter ─▶ HttpTranspor
 1. `@uses_models()` (`commands/_options.py`) gives a command `-m`, `--provider`, `--profile` and the options about privacy, and hands them to the container.
 2. `show_routes()` prints which model does what, and why. `resolve_route()` (`services/routing.py`) decides that: options, then variables, then `devtool use`, then the config. `check_route()` refuses a place that the privacy rules forbid.
 3. `fit()` shortens what the model cannot read (`services/budget.py`), and says so. The size of a text is estimated from the words, digits and signs in it, because its length says little: a lock file takes twice as many tokens as code.
-4. `preflight()` shows how much goes to another machine, and asks if it is a lot.
+4. `preflight()` shows how much goes to another machine, and asks if it is a lot. It also refuses if a model would write placeholders into a file of the user: for that, a command names the files that the model updates (`documents`), or says that the answer must fit the code (`exact`, for `--fix`).
 5. `container.get_language_model(purpose)` builds the adapter, with the guard in front of it if the model is on another machine.
 6. The adapter turns the answer into `StreamEvent`s. `StreamProcessor` (`stream.py`) separates the reasoning from the text, and `ReviewRenderer` (`view.py`) shows both.
 
-Steps 3 and 4 are for the user. If a command forgets one, the guard still refuses what may not leave.
+If a command forgets step 3 or 4, the guard still refuses what may not leave. But it does not know that an answer goes into a file, so only step 4 keeps placeholders out of there.
 
 ## The contracts (`interfaces.py`)
 
@@ -31,7 +31,7 @@ Steps 3 and 4 are for the user. If a command forgets one, the guard still refuse
 | `ChatRequest`, `GenerationOptions` | What is asked, and its limits. An option that is None is left to the server |
 | `StreamEvent` | A piece of `text` or `thinking`, the `usage`, or `done` with the reason why the answer ends |
 
-What goes wrong is a `DevtoolError` (`errors.py`) with a hint for the user. Services and adapters raise it and never print. `@handle_errors` shows it, and the exit code is 1. `REQUEST_SPECIFIC_ERRORS` are those after which a batch can go on with the next file.
+What goes wrong is a `DevtoolError` (`errors.py`) with a hint for the user. Services and adapters raise it and never print. `@handle_errors` shows it, and the exit code is 1. After `REQUEST_SPECIFIC_ERRORS` and `TEXT_SPECIFIC_ERRORS`, a batch can go on with the next file.
 
 ## The adapters (`utils/providers/`)
 
@@ -62,7 +62,7 @@ Nothing in `commands/` or `services/` has to change. A test fails if the name of
 ## Privacy
 
 - **Where a server is** follows from its address: `local`, `lan` or `cloud`. A name that says nothing counts as cloud, and so does a gateway, because it may pass the code on.
-- **`EgressGuard`** (`services/egress_guard.py`) stands in front of every model that is not on this machine. It asks for consent, looks for secrets, replaces names, and wants an agreement for a lot of text. The container puts it there, not the command.
+- **`EgressGuard`** (`services/egress_guard.py`) stands in front of every model that is not on this machine. It asks for consent, looks for secrets, replaces names, and wants an agreement for a lot of text. The container puts it there, not the command. Half of a key does not look like one, so a text is never cut inside of a secret (`cut()` in `services/budget.py`), and the parts of an index are cleaned with the whole file in view (`redact_parts()`).
 - **`utils/egress_log.py`** writes one line before each request. The transport calls it, and sends nothing if that fails.
 - **A project can only make these rules stricter.** Its config may choose among what the user already has. The rest needs `devtool config trust`.
 

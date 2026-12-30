@@ -4,10 +4,15 @@ from pathlib import Path
 from typing import Optional
 
 from ..errors import DevtoolError
+from .text_files import decode, unify_lines
 
 # Whatever the settings of the user are, a diff and the list of its files say the same:
-# with paths from the root of the repository, and without the content of submodules.
-_DIFF = ("git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff")
+# with paths from the root of the repository, and without the content of submodules. Its
+# lines are those of the repository: tools for encrypted files let git show the secrets.
+_DIFF = (
+    *("git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff"),
+    *("--no-textconv", "--no-ext-diff", "--no-color"),
+)
 
 
 def has_staged_changes() -> bool:
@@ -26,15 +31,15 @@ def has_staged_changes() -> bool:
 def get_staged_diff() -> Optional[str]:
     """Retrieve the staged diff."""
     try:
-        result = subprocess.run(
-            [*_DIFF, "--staged", "--"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
+        return _read_diff("--staged")
     except subprocess.SubprocessError:
         return None
+
+
+def _read_diff(scope: str) -> str:
+    """Return what ``git diff`` shows. Each file in it can have an encoding of its own."""
+    raw = subprocess.run([*_DIFF, scope, "--"], capture_output=True, check=True).stdout
+    return unify_lines("\n".join(map(decode, raw.split(b"\n")))).strip()
 
 
 def get_staged_files() -> list[Path]:
@@ -66,6 +71,49 @@ def _list_files(scope: str) -> list[Path]:
         raise DevtoolError("git cannot list the files of this diff.") from error
     root = Path(os.fsdecode(top.rstrip(b"\r\n")))
     return [root / os.fsdecode(name) for name in names.split(b"\0") if name]
+
+
+def read_old_files(name: str, base: str) -> list[tuple[Path, str, bytes]]:
+    """Return the files called *name* that a diff can be about, but that are not here.
+
+    A diff also has what was deleted, and what a sparse checkout leaves out.
+
+    Args:
+        name: The name, without a folder.
+        base: What the diff compares with: a branch, or ``HEAD`` for the last commit.
+
+    Returns:
+        The path of each one, the commit that has it, and what it contains there.
+
+    Raises:
+        DevtoolError: If git fails.
+    """
+    found: list[tuple[Path, str, bytes]] = []
+    try:
+        root = Path(
+            os.fsdecode(_read_git("rev-parse", "--show-toplevel").rstrip(b"\r\n"))
+        )
+        commits = ["HEAD"]
+        if base != "HEAD":
+            commits.insert(0, _read_git("merge-base", base, "HEAD").decode().strip())
+        elif not branch_exists("HEAD"):  # nothing was committed yet
+            return []
+        for commit in commits:
+            listed = _read_git(
+                "ls-tree", "-r", "-z", "--name-only", "--full-tree", commit
+            )
+            for path in map(os.fsdecode, listed.split(b"\0")):
+                if Path(path).name == name and not os.path.lexists(root / path):
+                    content = _read_git("show", f"{commit}:{path}")
+                    found.append((root / path, commit, content))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DevtoolError(f"git cannot find the old {name} files.") from error
+    return found
+
+
+def _read_git(*arguments: str) -> bytes:
+    command = ["git", *arguments]
+    return subprocess.run(command, capture_output=True, check=True).stdout
 
 
 def stage_all() -> bool:
@@ -131,13 +179,7 @@ def get_branch_diff(
 
     try:
         if target_branch == "HEAD":
-            result = subprocess.run(
-                [*_DIFF, "HEAD", "--"],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            return result.stdout.strip(), "HEAD"
+            return _read_diff("HEAD"), "HEAD"
 
         rev_check = subprocess.run(
             ["git", "rev-parse", "--verify", target_branch], capture_output=True
@@ -145,13 +187,7 @@ def get_branch_diff(
         if rev_check.returncode != 0:
             return None, target_branch
 
-        result = subprocess.run(
-            [*_DIFF, f"{target_branch}...HEAD", "--"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip(), target_branch
+        return _read_diff(f"{target_branch}...HEAD"), target_branch
     except subprocess.SubprocessError:
         return None, target_branch
 

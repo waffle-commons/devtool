@@ -653,6 +653,64 @@ def test_options_are_merged_field_by_field() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("provider", "purpose", "temperature", "limit"),
+    [
+        ("gpu", "review", 0.5, 9),
+        ("gpu", "fast", 0.4, 7),  # these are not for this task
+        ("ollama", "review", None, 9),
+    ],
+)
+def test_the_options_of_a_task_at_one_provider(
+    provider: str, purpose: str, temperature: float | None, limit: int
+) -> None:
+    """They win over those of the model and of the provider, but not over [options]."""
+    gpu = replace(
+        CONFIG.providers["gpu"],
+        models={"default": "m"},
+        options=GenerationOptions(temperature=0.3, max_output_tokens=7),
+        purpose_options={
+            "review": GenerationOptions(temperature=0.5, max_output_tokens=8)
+        },
+    )
+    config = replace(
+        CONFIG,
+        providers={"gpu": gpu},
+        options={"review": GenerationOptions(max_output_tokens=9)},
+        model_options={"gpu/m": GenerationOptions(temperature=0.4)},
+    )
+    chosen = [Selection("flags", provider=provider)]
+    options = resolve_route(purpose, config, chosen).options
+    assert (options.temperature, options.max_output_tokens) == (temperature, limit)
+
+
+@pytest.mark.parametrize(
+    ("window", "limit", "asked"),
+    [
+        (4096, None, 2048),  # the built-in limit is 4096
+        (4096, 2048, 2048),
+        (4096, 2049, 2048),
+        (16384, 12000, 8192),
+        (4096, -1, -1),
+        (None, 12000, 12000),
+        (1, 10, 1),
+    ],
+)
+def test_the_answer_may_take_half_of_the_window(
+    window: int | None, limit: int | None, asked: int
+) -> None:
+    """vLLM refuses a request if its text and the longest answer do not fit together."""
+    chosen = GenerationOptions(context_window=window, max_output_tokens=limit)
+    config = replace(CONFIG, options={"coding": chosen})
+    gpu = [Selection("flags", model="gpu/huge")]
+    options = resolve_route("coding", config, gpu).options
+    assert options == replace(chosen, max_output_tokens=asked)
+    # Ollama has one window for both, and refuses nothing.
+    ollama = [Selection("flags", model="ollama/a")]
+    options = resolve_route("coding", config, ollama).options
+    assert options.max_output_tokens == (limit or 4096)
+
+
 def test_a_switch_keeps_the_budget_of_each_task() -> None:
     """Except for the context windows: those suit a model on this machine."""
     for purpose in GENERATION_PURPOSES:

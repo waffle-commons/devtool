@@ -99,7 +99,7 @@ def judge_failure(provider: ProviderConfig, error: DevtoolError) -> Finding:
         error, (InvalidRequestError, ModelNotFoundError, ProviderResponseError)
     ):
         text = f"{provider.name} does not tell which models it has: {error.message}"
-        return Finding("doubtful", text)
+        return Finding("doubtful", text, error.hint or "")
     return Finding.from_error(error, provider.name)
 
 

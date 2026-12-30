@@ -161,18 +161,29 @@ class TestMockDataCommand:
         assert "saved to" not in result.output
 
     @pytest.mark.parametrize("save", [True, False])
-    def test_half_of_the_data_does_not_pass_for_the_whole(self, tmp_path, save):
+    @pytest.mark.parametrize(
+        ("reason", "said"),
+        [
+            ("length", "they reached the output limit"),
+            ("content_filter", "they ran into a content filter"),
+            ("insufficient_system_resource", "they ran out of resources"),
+        ],
+    )
+    def test_half_of_the_data_does_not_pass_for_the_whole(
+        self, tmp_path, save, reason, said
+    ):
         schema_file, output = tmp_path / "schema.sql", tmp_path / "data.sql"
         schema_file.write_text("CREATE TABLE test (id INT);")
         output.write_text("from an earlier run")
         options = ["--output", str(output)] if save else []
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
-            half = Completion("INSERT INTO test VAL", stop_reason="length")
+            half = Completion("INSERT INTO test VAL", stop_reason=reason)
             mock_gen.return_value.generate_text.return_value = half
             result = runner.invoke(app, ["mock-data", str(schema_file), *options])
         assert result.exit_code == 1
         assert "INSERT INTO test VAL" in result.stdout  # it took minutes: show it
-        assert "[options.default]" in result.stderr
+        assert f"The data stop here because {said}" in flat(result.stderr)
+        assert ("[options.default]" in result.stderr) is (reason == "length")
         assert "Generated 50 rows" not in result.stdout
         assert ("was not written" in flat(result.stdout)) is save
         assert output.read_text() == "from an earlier run"

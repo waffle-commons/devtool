@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from ..utils.anonymizer import Anonymizer
+from ..utils.text_files import read_source
 from ._errors import handle_errors
 
 console = Console()
@@ -35,7 +36,7 @@ def anonymize_cmd(
     if input_path.is_file():
         # Anonymize single file
         console.print(f"[blue]Anonymizing file: {path}...[/blue]")
-        content = input_path.read_text(encoding="utf-8")
+        content = read_source(input_path)
         anonymized = anonymizer.anonymize(content)
 
         if export:
@@ -62,7 +63,7 @@ def anonymize_cmd(
             combined = ""
             for file in python_files:
                 try:
-                    content = file.read_text(encoding="utf-8")
+                    content = read_source(file)
                     anonymized = anonymizer.anonymize(content)
                     combined += f"\n\n# --- File: {file.relative_to(input_path)} ---\n\n{anonymized}"
                 except Exception as e:
@@ -76,7 +77,7 @@ def anonymize_cmd(
         else:
             for file in python_files:
                 try:
-                    content = file.read_text(encoding="utf-8")
+                    content = read_source(file)
                     anonymized = anonymizer.anonymize(content)
                     console.print(f"\n[bold cyan]File: {file}[/bold cyan]")
                     console.print(anonymized)

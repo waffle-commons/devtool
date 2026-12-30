@@ -119,7 +119,8 @@ def test_an_answer(program: FakeProgram) -> None:
     info = model.info
     assert (info.provider_name, info.provider_type) == ("plan", "antigravity")
     assert (info.locality, info.access_mode) == ("cloud", "subscription")
-    assert info.capabilities.max_context == 128_000
+    known = info.capabilities
+    assert (known.max_context, known.least_context) == (None, 128_000)
 
 
 def test_an_agent_without_tools(program: FakeProgram) -> None:

@@ -4,6 +4,7 @@ The packages that this needs are optional, so small ones take their place here.
 """
 
 import json
+import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
@@ -189,6 +190,16 @@ def test_a_model_without_a_server(hub: Hub, folder: Path) -> None:
         "local_files_only": True,
     }
     assert hub.requests == []
+
+
+def test_the_time_that_it_takes(folder: Path, project: Path, user_file: Path) -> None:
+    """There is no host to name."""
+    user_file.write_text(CONFIG)
+    (project / "a.py").write_text("x = 1")
+    result = runner.invoke(app, ["index", "--verbose"])
+    assert result.exit_code == 0
+    [line] = [line for line in result.stderr.splitlines() if "in all" in line]
+    assert re.fullmatch(r"embedding → own/org/Tiny · \d+\.\ds in all · end", line)
 
 
 @pytest.mark.parametrize("missing", [*NEEDED, "all of them"])

@@ -8,7 +8,7 @@ import pytest
 
 from devtool.config.legacy import is_legacy
 from devtool.config.loader import load_config
-from devtool.config.model import PURPOSES, Config, PrivacyConfig
+from devtool.config.model import PURPOSES, Config, PrivacyConfig, Selection
 from devtool.config.references import config_route
 from devtool.errors import ConfigError
 from devtool.interfaces import GenerationOptions
@@ -406,7 +406,8 @@ num_predict_coding = 7
 num_predict_review = "8"
 """)
     config = load_config()
-    assert config.options == {
+    assert config.options == {}
+    assert config.providers["ollama"].purpose_options == {
         "default": GenerationOptions(context_window=1, max_output_tokens=5),
         "fast": GenerationOptions(context_window=2, max_output_tokens=-1),
         "coding": GenerationOptions(context_window=3, max_output_tokens=7),
@@ -612,7 +613,81 @@ def test_only_ollama_had_an_output_limit(user_file: Path) -> None:
     assert limits == {"default": -1, "fast": -1, "review": 4096}
 
 
+# The table that the README of 0.1.0-alpha3 showed, with one other value.
+LIMITS = """
+[ollama]
+num_ctx = 8192
+num_ctx_fast = 4096
+num_ctx_coding = 32768
+num_ctx_review = 12288
+num_predict_default = 4096
+num_predict_fast = 512
+num_predict_coding = 4096
+num_predict_review = 4096
+"""
+SERVER = '{ provider = "openai", endpoint = "http://localhost:8000", model = "m" }'
+
+
+def test_the_limits_of_ollama_are_not_for_other_servers(user_file: Path) -> None:
+    """They got the whole text and no limit. Now they decide about the window."""
+    user_file.write_text(f"{LIMITS}[models]\nfast = 'tiny'\ncoding = {SERVER}")
+    config = load_config()
+    coding = resolve_route("coding", config).options
+    assert (coding.context_window, coding.max_output_tokens) == (None, -1)
+
+    def switch(model: str, purpose: str) -> tuple[int | None, int | None]:
+        chosen = [Selection("flags", model=model)]
+        options = resolve_route(purpose, config, chosen).options
+        return options.context_window, options.max_output_tokens
+
+    assert switch("ollama/other", "coding") == (32768, 4096)
+    assert switch("ollama/other", "fast") == (4096, 512)
+    for purpose in ("coding", "fast"):  # the adapter knows the usual limit
+        assert switch("anthropic", purpose) == (None, -1)
+
+
+@pytest.mark.parametrize(
+    ("models", "limited"),
+    [
+        ("fast = 'tiny'", ["ollama"]),
+        (f"coding = {SERVER}", ["ollama"]),
+        (
+            "fast = { endpoint = 'http://10.0.0.5:11434' }",
+            ["ollama", "ollama-10-0-0-5"],
+        ),
+    ],
+)
+def test_every_ollama_server_has_the_limits(
+    user_file: Path, models: str, limited: list[str]
+) -> None:
+    user_file.write_text(f"{LIMITS}[models]\n{models}")
+    providers = load_config().providers
+    wide = {"coding": GenerationOptions(context_window=32768)}  # the rest is built-in
+    found = {name: provider.purpose_options for name, provider in providers.items()}
+    assert {name: o for name, o in found.items() if o} == dict.fromkeys(limited, wide)
+
+
+def test_only_an_openai_server_and_the_limits_of_ollama(user_file: Path) -> None:
+    """The limits count as soon as Ollama does some work."""
+    default = 'provider = "openai"\nendpoint = "http://localhost:8000"'
+    user_file.write_text(f"{LIMITS}[inference.default]\n{default}")
+    config = load_config()
+    assert resolve_route("coding", config).options.context_window is None
+    chosen = [Selection("flags", model="ollama/a")]
+    assert resolve_route("coding", config, chosen).options.context_window == 32768
+
+
 # ── The old file of a project ────────────────────────────────────────────────
+
+
+def test_the_old_limits_of_a_project_count(project: Path, user_file: Path) -> None:
+    """Even those that are built-in: they replaced what the user's file said."""
+    user_file.write_text("[ollama]\nnum_ctx_review = 99")
+    (project / ".devtool.toml").write_text(LIMITS)
+    config = load_config()
+    route = resolve_route("review", config)
+    assert route.options.context_window == 12288
+    assert route.options.max_output_tokens == 4096
 
 
 def test_an_old_project_file_still_chooses_all_models(

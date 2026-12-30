@@ -15,6 +15,7 @@ from devtool.config.loader import load_config
 from devtool.config.model import PURPOSES, Config
 from devtool.config.references import config_route
 from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
+from devtool.interfaces import GenerationOptions
 from devtool.services.routing import check_route, resolve_route
 from devtool.utils.trust_store import read_trusted, write_trusted
 
@@ -357,6 +358,8 @@ def test_an_untrusted_project_can_set_limits(project: Path) -> None:
 max_output_tokens = 100
 keep_alive = "1h"
 request_timeout = 5
+[providers.gpu.options.fast]
+context_window = 200
 [providers.unknown]
 type = "ollama"
 keep_alive = "1h"
@@ -364,6 +367,7 @@ keep_alive = "1h"
     config = load_config()
     gpu = config.providers["gpu"]
     assert gpu.options.max_output_tokens == 100
+    assert gpu.purpose_options == {"fast": GenerationOptions(context_window=200)}
     assert (gpu.keep_alive, gpu.request_timeout) == ("1h", 5)
     assert (gpu.base_url, gpu.api_key) == ("http://10.0.0.5:8000/v1", "ENV:GPU_KEY")
     [warning] = config.warnings

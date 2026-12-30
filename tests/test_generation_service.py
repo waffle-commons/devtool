@@ -71,8 +71,17 @@ class TestEveryTask:
         setting = f"max_output_tokens under [options.{purpose}]"
         assert setting in caught.value.hint
 
+    def test_an_answer_that_was_stopped_at_its_start(self, method, args, purpose):
+        service, _ = _service("", stop_reason="content_filter")
+        with pytest.raises(EmptyAnswerError, match="into a content filter") as caught:
+            _run(service, method, args)
+        assert "leave out the content" in caught.value.hint
+        assert "max_output_tokens" not in caught.value.hint
 
-@pytest.mark.parametrize(("reason", "is_cut"), [("length", True), ("end", False)])
+
+@pytest.mark.parametrize(
+    ("reason", "is_cut"), [("length", True), ("error", True), ("end", False)]
+)
 def test_a_truncated_answer_is_still_an_answer(reason, is_cut):
     service, _ = _service("feat: x", stop_reason=reason)
     for answer in (

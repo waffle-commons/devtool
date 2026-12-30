@@ -155,7 +155,8 @@ def test_a_gateway_that_wants_other_headers(server: ScriptedAdapter) -> None:
 def test_what_a_preset_knows_is_not_asked(server: ScriptedAdapter) -> None:
     provider = _change(PRESETS["cerebras"], api_key="not-a-real-key")
     model = build_language_model(provider, "m", LIMITS, timeout=42)
-    assert model.info.capabilities.max_context == 64_000
+    known = model.info.capabilities
+    assert (known.max_context, known.least_context) == (None, 64_000)
     assert server.sent == []
 
 
@@ -262,7 +263,10 @@ def test_who_decides_which_company_runs_a_model(
 
 def test_transformers_serve_refuses_unknown_fields(server: ScriptedAdapter) -> None:
     """It does not know how much a model should reason, so it is not told."""
-    server.script = [reply(body=b'data: {"choices": [{"delta": {"content": "Hi"}}]}')]
+    event = (
+        b'data: {"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]}'
+    )
+    server.script = [reply(body=event)]
     options = GenerationOptions(reasoning="low")
     local = PRESETS["transformers-serve"]
     model = build_language_model(local, "Qwen/Qwen3-0.6B", options, timeout=42)
@@ -304,6 +308,26 @@ def test_a_server_that_does_not_say(
     with pytest.raises(ModelNotFoundError) as caught:
         build_embedding_model(WORK, "default", timeout=42)
     assert "work/<model>" in caught.value.hint
+
+
+def test_a_model_that_is_passed_on_to_a_cloud_has_to_be_named(
+    server: ScriptedAdapter,
+) -> None:
+    """Ollama lists those of its cloud too. Using one needs the consent of the user."""
+    ollama = _change(WORK, base_url="http://localhost:11434/v1")
+    cloud = {"id": "gpt-oss:120b-cloud"}
+    lists = [[cloud, {"id": "gemma4"}], [{}, cloud], [cloud]]
+    server.script = [reply(body={"data": models}) for models in lists]
+    model = build_language_model(ollama, "default", LIMITS, timeout=42)
+    assert model.info.model == "gemma4"
+    with pytest.raises(
+        ModelNotFoundError, match="only lists models that run"
+    ) as caught:
+        build_embedding_model(ollama, "default", timeout=42)
+    assert "work/gpt-oss:120b-cloud" in caught.value.hint
+    # This provider is in the cloud itself, so the consent covers all that it lists.
+    model = build_language_model(WORK, "default", LIMITS, timeout=42)
+    assert model.info.model == cloud["id"]
 
 
 def test_ollama_may_have_a_model_called_default(server: ScriptedAdapter) -> None:

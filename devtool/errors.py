@@ -41,6 +41,12 @@ class ConfigError(DevtoolError):
     title = "Configuration error"
 
 
+class UnreadableFileError(DevtoolError):
+    """A file that the command works on cannot be read."""
+
+    title = "File not readable"
+
+
 # ── Provider errors: the model could not answer ──────────────────────────────
 
 
@@ -182,6 +188,16 @@ class ConfirmationRequired(PolicyError):
     """The payload is large enough to need an explicit confirmation."""
 
     title = "Confirmation required"
+
+
+class PlaceholderError(PolicyError):
+    """A file of the user would get placeholders in the place of what is in it."""
+
+    title = "File not changed"
+
+
+# These depend on what is in a text, so the next one may still be sent.
+TEXT_SPECIFIC_ERRORS = (ConfirmationRequired, PlaceholderError, SecretsDetectedError)
 
 
 class InsecureTransportError(PolicyError):

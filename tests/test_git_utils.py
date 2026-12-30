@@ -23,6 +23,7 @@ from devtool.utils.git_utils import (  # noqa: E402
 
 # The settings of the user may not change what a diff contains.
 DIFF = ["git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff"]
+DIFF += ["--no-textconv", "--no-ext-diff", "--no-color"]
 
 
 # ── has_staged_changes() ──────────────────────────────────────────────────────
@@ -74,17 +75,14 @@ class TestGetStagedDiff:
         """Return stdout stripped of whitespace when command succeeds."""
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.return_value = MagicMock(
-            stdout="  diff --git a/foo.py\n+print('hello')\n  "
+            stdout=b"  diff --git a/foo.py\n+print('hello')\n  "
         )
 
         result = get_staged_diff()
 
         assert result == "diff --git a/foo.py\n+print('hello')"
         mock_run.assert_called_once_with(
-            [*DIFF, "--staged", "--"],
-            capture_output=True,
-            text=True,
-            check=True,
+            [*DIFF, "--staged", "--"], capture_output=True, check=True
         )
 
     def test_returns_none_on_subprocess_error(self, mocker) -> None:
@@ -99,7 +97,7 @@ class TestGetStagedDiff:
     def test_returns_empty_string_when_no_diff(self, mocker) -> None:
         """Return empty string when stdout is empty."""
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="")
+        mock_run.return_value = MagicMock(stdout=b"")
 
         result = get_staged_diff()
 
@@ -258,14 +256,14 @@ class TestGetBranchDiff:
         """Use HEAD as target when current branch is main."""
         mocker.patch("devtool.utils.git_utils.get_current_branch", return_value="main")
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="diff content\n")
+        mock_run.return_value = MagicMock(stdout=b"diff content\n")
 
         diff, target = get_branch_diff()
 
         assert target == "HEAD"
         assert diff == "diff content"
         mock_run.assert_called_once_with(
-            [*DIFF, "HEAD", "--"], capture_output=True, text=True, check=True
+            [*DIFF, "HEAD", "--"], capture_output=True, check=True
         )
 
     def test_uses_head_when_on_master_branch(self, mocker) -> None:
@@ -274,7 +272,7 @@ class TestGetBranchDiff:
             "devtool.utils.git_utils.get_current_branch", return_value="master"
         )
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="diff content\n")
+        mock_run.return_value = MagicMock(stdout=b"diff content\n")
 
         diff, target = get_branch_diff()
 
@@ -293,7 +291,7 @@ class TestGetBranchDiff:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.side_effect = [
             MagicMock(returncode=0),  # rev-parse for main
-            MagicMock(stdout="diff content\n"),  # git diff
+            MagicMock(stdout=b"diff content\n"),  # git diff
         ]
 
         diff, target = get_branch_diff()
@@ -313,7 +311,7 @@ class TestGetBranchDiff:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.side_effect = [
             MagicMock(returncode=0),  # rev-parse for master
-            MagicMock(stdout="diff content\n"),  # git diff
+            MagicMock(stdout=b"diff content\n"),  # git diff
         ]
 
         diff, target = get_branch_diff()
@@ -338,7 +336,7 @@ class TestGetBranchDiff:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.side_effect = [
             MagicMock(returncode=0),  # rev-parse for develop
-            MagicMock(stdout="diff content\n"),  # git diff
+            MagicMock(stdout=b"diff content\n"),  # git diff
         ]
 
         diff, target = get_branch_diff(target_branch="develop")
@@ -363,14 +361,14 @@ class TestGetBranchDiff:
     def test_returns_head_diff_directly(self, mocker) -> None:
         """Return diff directly when target_branch is HEAD."""
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="diff content\n")
+        mock_run.return_value = MagicMock(stdout=b"diff content\n")
 
         diff, target = get_branch_diff(target_branch="HEAD")
 
         assert target == "HEAD"
         assert diff == "diff content"
         mock_run.assert_called_once_with(
-            [*DIFF, "HEAD", "--"], capture_output=True, text=True, check=True
+            [*DIFF, "HEAD", "--"], capture_output=True, check=True
         )
 
     def test_returns_none_diff_on_subprocess_error_during_diff(self, mocker) -> None:
@@ -391,7 +389,7 @@ class TestGetBranchDiff:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.side_effect = [
             MagicMock(returncode=0),  # rev-parse for develop
-            MagicMock(stdout="diff content\n"),  # git diff
+            MagicMock(stdout=b"diff content\n"),  # git diff
         ]
 
         diff, target = get_branch_diff(target_branch="develop")
@@ -513,7 +511,7 @@ class TestGitArgumentInjectionDefense:
 
     def test_get_staged_diff_appends_double_dash(self, mocker) -> None:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="")
+        mock_run.return_value = MagicMock(stdout=b"")
 
         get_staged_diff()
 
@@ -522,7 +520,7 @@ class TestGitArgumentInjectionDefense:
 
     def test_get_branch_diff_head_path_appends_double_dash(self, mocker) -> None:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
-        mock_run.return_value = MagicMock(stdout="")
+        mock_run.return_value = MagicMock(stdout=b"")
 
         get_branch_diff(target_branch="HEAD")
 
@@ -536,7 +534,7 @@ class TestGitArgumentInjectionDefense:
         mock_run = mocker.patch("devtool.utils.git_utils.subprocess.run")
         mock_run.side_effect = [
             MagicMock(returncode=0),  # rev-parse succeeds
-            MagicMock(stdout="diff content\n"),  # git diff
+            MagicMock(stdout=b"diff content\n"),  # git diff
         ]
 
         get_branch_diff(target_branch="develop")

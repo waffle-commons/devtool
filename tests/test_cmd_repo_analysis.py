@@ -296,11 +296,13 @@ class TestRepoAnalysisCommand:
 class TestFailedSummaries:
     """Summaries are requested one file at a time."""
 
-    def _analyze(self, tmp_path, *summaries):
+    def _analyze(self, tmp_path, *summaries, report=None):
         for name in ("a.py", "b.py"):
             (tmp_path / name).write_text("x = 1")
         mock_gen = _make_gen_service_mock()
         mock_gen.summarize_file.side_effect = summaries
+        if report:
+            mock_gen.repo_architect_stream.return_value = report
         module = "devtool.commands.repo_analysis"
         with (
             patch(f"{module}.get_generation_service", return_value=mock_gen),
@@ -333,6 +335,23 @@ class TestFailedSummaries:
         result, _ = self._analyze(tmp_path, whole, whole)
         assert "too early" not in result.stderr
 
+    def test_each_reason_for_a_cut_summary_is_named(self, tmp_path):
+        reasons = ("content_filter", "length")
+        halves = [Completion("a", stop_reason=reason) for reason in reasons]
+        result, _ = self._analyze(tmp_path, *halves)
+        warnings = flat(result.stderr)
+        for cause in ("ran into a content filter", "reached the output limit"):
+            assert f"1 of 2 summaries end too early: they {cause}" in warnings
+        assert warnings.count("[options.fast]") == 1
+
+    def test_the_question_says_that_the_report_is_not_complete(self, tmp_path):
+        for reason, is_named in (("end", False), ("window", True)):
+            report = answer("# Report", stop_reason=reason)
+            result, _ = self._analyze(tmp_path, *[Completion("a")] * 2, report=report)
+            assert result.exit_code == 0
+            question = "The report is not complete. Do you want to save this report"
+            assert (question in flat(result.output)) is is_named
+
     def test_a_failure_that_every_file_would_have_stops_the_analysis(self, tmp_path):
         result, mock_gen = self._analyze(tmp_path, ProviderUnavailable("down"))
         assert result.exit_code == 1
@@ -341,15 +360,16 @@ class TestFailedSummaries:
         mock_gen.repo_architect_stream.assert_not_called()
 
     def test_an_unreadable_file_does_not_stop_the_others(self, tmp_path, monkeypatch):
-        read_text = Path.read_text
+        read_bytes = Path.read_bytes
 
-        def _read_text(path, *args, **kwargs):
+        def _read_bytes(path):
             if path.name == "a.py":
                 raise PermissionError("denied")
-            return read_text(path, *args, **kwargs)
+            return read_bytes(path)
 
-        monkeypatch.setattr(Path, "read_text", _read_text)
+        monkeypatch.setattr(Path, "read_bytes", _read_bytes)
         result, mock_gen = self._analyze(tmp_path, Completion("Summary of b"))
         assert result.exit_code == 0
-        assert "Could not read a.py: denied" in result.output
+        assert "Warning: Error reading" in result.output
+        assert "a.py: denied." in result.output.replace("\n", "")
         assert mock_gen.summarize_file.call_count == 1

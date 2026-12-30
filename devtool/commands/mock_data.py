@@ -11,12 +11,13 @@ from rich.markup import escape
 
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
+from ..utils.text_files import read_source
 from ._llm_helpers import (
     fit,
     preflight,
     show_routes,
     wait_for_answer,
-    warn_about_limit,
+    warn_about_cut,
 )
 from ._options import uses_models
 
@@ -41,7 +42,7 @@ def mock_data_cmd(
         console.print(f"[red]Error: Schema file not found: {schema_file}[/red]")
         raise typer.Exit(code=1)
 
-    schema_content = schema_path.read_text(encoding="utf-8")
+    schema_content = read_source(schema_path)
     [schema_content] = fit(console, "default", "The schema", schema_content)
     gen_service = get_generation_service()
 
@@ -95,8 +96,8 @@ Generate the {rows} rows now:"""
         console.print(f"\n[bold cyan]Generated {file_type} Data:[/bold cyan]")
         console.print(generated, markup=False)
 
-    if answer.is_cut:  # half of the rows must not pass for the whole
-        warn_about_limit("The data stop here because they", "default")
+    if answer.cut:  # half of the rows must not pass for the whole
+        warn_about_cut("The data stop here because they", answer.cut, "default")
         if output:
             console.print(
                 f"[red]{escape(output)} was not written: it would be incomplete.[/red]"

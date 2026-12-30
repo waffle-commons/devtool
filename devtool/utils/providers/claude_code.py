@@ -19,7 +19,7 @@ from ...interfaces import Capabilities, GenerationOptions, StreamEvent
 from ..http_transport import _mentions_context
 from ._bridge import MAX_DETAIL, BridgeLanguageModel, Failure, clean
 from ._claude_events import ClaudeEvents
-from ._claude_models import window_of
+from ._claude_models import LEAST_WINDOW
 
 # It writes one JSON object per line, asks no question, and keeps nothing on the disk.
 # "--tools" with an empty value removes its own tools, "--safe-mode" all that the user or
@@ -64,7 +64,7 @@ class ClaudeCodeLanguageModel(BridgeLanguageModel):
         "DISABLE_AUTOUPDATER": "1",
     }
     capabilities = Capabilities(
-        reasoning_stream=True, list_models=True, max_context=window_of("claude")
+        reasoning_stream=True, list_models=True, least_context=LEAST_WINDOW
     )
 
     def list_models(self) -> list[dict[str, Any]]:

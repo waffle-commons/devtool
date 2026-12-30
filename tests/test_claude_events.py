@@ -65,7 +65,7 @@ def test_something_else_is_not_an_event(part: dict[str, Any]) -> None:
         ("end_turn", "end"),
         ("stop_sequence", "end"),
         ("max_tokens", "length"),
-        ("model_context_window_exceeded", "length"),
+        ("model_context_window_exceeded", "window"),
         ("refusal", "refusal"),
         ("pause_turn", "pause_turn"),
         ("something_new", "something_new"),

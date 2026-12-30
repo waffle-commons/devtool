@@ -16,7 +16,7 @@ _STOP_REASONS = {
     "end_turn": "end",
     "stop_sequence": "end",
     "max_tokens": "length",
-    "model_context_window_exceeded": "length",
+    "model_context_window_exceeded": "window",
 }
 _INPUT_COUNTS = (
     "input_tokens",

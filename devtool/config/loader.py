@@ -1,11 +1,13 @@
 """Loads the configuration: the user's own file, and those of the project (RFC 028 §5)."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from ..utils.trust_store import read_trusted
 from .building import Merged, build
 from .files import (
+    ConfigFile,
     find_project_files,
     find_rules,
     is_config_chosen,
@@ -36,12 +38,13 @@ def load_user_config() -> Config:
     return build(Merged(read_user_file()))
 
 
-def load_config(*targets: Path) -> Config:
+def load_config(*targets: Path, old_rules: Sequence[ConfigFile] = ()) -> Config:
     """Read the user's file and those of the current project, then merge them.
 
     Args:
         targets: The files and folders that the command works on. If a folder around one
             of them allows local models only, that holds wherever the command runs.
+        old_rules: Files of older commits. Only their privacy rules count.
 
     Raises:
         ConfigError: If a file is not valid. Guessing could send code to the wrong place.
@@ -71,7 +74,7 @@ def load_config(*targets: Path) -> Config:
     if user_file and is_last:
         merged.add(user_file, user_file.data, whole=True)
 
-    watched = [*projects, *map(read_project_file, around)]
+    watched = [*projects, *map(read_project_file, around), *old_rules]
     privacy, loosened = tighten(user.privacy, watched)
     config = build(merged)
     labels = tuple(project.label for project in projects)

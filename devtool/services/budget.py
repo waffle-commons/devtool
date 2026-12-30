@@ -5,10 +5,15 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import islice
+from typing import Literal
 
 from ..interfaces import GenerationOptions
+from ..utils.secrets_scanner import SecretsScanner
+
+Source = Literal["setting", "model", "assumption"]
 
 CAREFUL_WINDOW = 8192  # for a model about which nothing is known
+_SMALL_WINDOW = 4096  # what one's own server may be set up for, to save memory
 INSTRUCTIONS = 1200  # no prompt of devtool adds more to what it is about
 
 # Each model has its own tokens. This finds about as many as the most wasteful of three
@@ -42,15 +47,22 @@ class Budget:
     """What fits into a request.
 
     ``window`` is what the request and its answer may take together, and ``room`` what
-    that leaves for the text, besides the instructions of devtool.
+    that leaves for the text, besides the instructions of devtool. ``source`` tells what
+    decides about the window: the settings, what the model can read, or an assumption,
+    because nobody knows that.
     """
 
     window: int
     room: int
+    source: Source
 
 
 def make_budget(
-    options: GenerationOptions, find_limit: Callable[[], int | None], needed: int
+    options: GenerationOptions,
+    find_limit: Callable[[], int | None],
+    needed: int,
+    least: int | None = None,
+    own_server: bool = False,
 ) -> Budget:
     """Find out how much text a request may contain.
 
@@ -60,26 +72,29 @@ def make_budget(
         find_limit: Returns the window of the model itself, if it is known. That can take
             a request to the server, so it is only called for a text that may not fit.
         needed: The size of what is waiting to be sent.
+        least: What the model can read in any case, if its window is not known.
+        own_server: Whether it runs on a machine of the user, or of the same network.
     """
-    window = options.context_window or CAREFUL_WINDOW
-    budget = _divide(min(window, CAREFUL_WINDOW), options)
+    setting = options.context_window
+    usual = _SMALL_WINDOW if own_server and not setting else CAREFUL_WINDOW
+    budget = _divide(min(setting or usual, usual), options, "assumption")
     if needed <= budget.room:
         return budget
     limit = find_limit()
-    if options.context_window:
-        window = min(window, limit or window)
-    else:
-        window = limit or CAREFUL_WINDOW
-    return _divide(window, options)
+    if setting and (limit is None or setting < limit):
+        return _divide(setting, options, "setting")
+    if limit:
+        return _divide(limit, options, "model")
+    return _divide(least or CAREFUL_WINDOW, options, "assumption")
 
 
-def _divide(window: int, options: GenerationOptions) -> Budget:
+def _divide(window: int, options: GenerationOptions, source: Source) -> Budget:
     """Leave room for the instructions and for the answer."""
     answer = options.max_output_tokens or 0
     if answer <= 0:  # there is no limit
         answer = window // 4
     answer = min(answer, window // 2)
-    return Budget(window, window - answer - min(INSTRUCTIONS, window // 8))
+    return Budget(window, window - answer - min(INSTRUCTIONS, window // 8), source)
 
 
 def fit_payload(texts: Sequence[str], tokens: int) -> list[str]:
@@ -101,7 +116,19 @@ def shorten(text: str, tokens: int) -> str:
     """Return the start of *text*, with a mark that the rest is missing."""
     if len(text) <= tokens or _find_end(text, tokens) == len(text):
         return text
-    return text[: _find_end(text, tokens - estimate_tokens(_MARK))] + _MARK
+    return cut(text, _find_end(text, tokens - estimate_tokens(_MARK))) + _MARK
+
+
+def cut(text: str, length: int) -> str:
+    """Return the start of *text*, with at most *length* characters.
+
+    It never ends inside of a secret: half of a key does not look like one anymore, so
+    nothing would stop it later.
+    """
+    if len(text) <= length:
+        return text
+    secret = SecretsScanner([]).find_split(text, length)
+    return text[: length if secret is None else secret]
 
 
 def _find_end(text: str, tokens: int) -> int:

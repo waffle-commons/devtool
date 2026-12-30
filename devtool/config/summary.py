@@ -1,7 +1,7 @@
 """Lists the settings in effect, for ``devtool config show`` (RFC 028 §8)."""
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..interfaces import GenerationOptions
@@ -80,12 +80,16 @@ def _list_builtin(config: Config) -> Iterator[tuple[KeyPath, Any]]:
     yield ("general", "request_timeout"), Config.request_timeout
     yield ("general", "show_thoughts"), Config.show_thoughts
     yield ("rag", "index_backend"), Config.index_backend
+    names = dict.fromkeys([BUILTIN_PROVIDER, *config.providers])
+    providers = {name: found for name in names if (found := config.provider(name))}
+    limits = [p.purpose_options for p in providers.values() if p.takes_window]
     for purpose, options in BUILTIN_OPTIONS.items():
+        own = [one.get(purpose, GenerationOptions()).context_window for one in limits]
+        if all(own):  # then nobody uses this one
+            options = replace(options, context_window=None)
         yield from _list_options(("options", purpose), options)
-    for name in dict.fromkeys([BUILTIN_PROVIDER, *config.providers]):
-        provider = config.provider(name)
-        if provider:
-            yield from _list_provider(("providers", name), provider)
+    for name, provider in providers.items():
+        yield from _list_provider(("providers", name), provider)
 
 
 def _list_provider(

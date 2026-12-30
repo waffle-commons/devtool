@@ -67,7 +67,7 @@ class AntigravityLanguageModel(BridgeLanguageModel):
     variables = {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
     # An estimate on the safe side. The documentation only gives the size of two models,
     # "up to 512K tokens", and Antigravity has others.
-    capabilities = Capabilities(list_models=True, max_context=128_000)
+    capabilities = Capabilities(list_models=True, least_context=128_000)
 
     def list_models(self) -> list[dict[str, Any]]:
         """Return the models of the user's plan.

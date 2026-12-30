@@ -6,8 +6,16 @@ import typer
 from rich.console import Console
 
 from ..container import get_generation_service, protect
+from ..services.budget import cut
 from ..utils import git_utils
-from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
+from ._llm_helpers import (
+    fit,
+    model_label,
+    preflight,
+    render_answer,
+    require_exact,
+    show_routes,
+)
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -34,7 +42,7 @@ def pre_review_cmd(
     ),
 ) -> None:
     """Analyze the current branch against a target branch for code smells and SOLID violations."""
-    show_routes(console, "review", *(["embedding"] if use_rag else []), exact=fix)
+    show_routes(console, "review", *(["embedding"] if use_rag else []))
     gen_service = get_generation_service()
 
     if target_branch:
@@ -64,7 +72,10 @@ def pre_review_cmd(
             f"[yellow]No differences found compared to '{resolved_branch}'.[/yellow]"
         )
         raise typer.Exit(code=0)
-    protect(git_utils.get_branch_files(resolved_branch or "HEAD"))
+    base = resolved_branch or "HEAD"
+    protect(git_utils.get_branch_files(base), base=base)
+    if fix:
+        require_exact("review")
 
     console.print(
         f"[blue]Requesting AI code review from {model_label('review')}"
@@ -76,7 +87,7 @@ def pre_review_cmd(
     # ── RAG context injection ────────────────────────────────────────────
     rag_context: Optional[str] = None
     if use_rag:
-        query = f"Classes, interfaces, and modules related to: {diff[:500]}"
+        query = f"Classes, interfaces, and modules related to: {cut(diff, 500)}"
         rag_context = fetch_rag_context(query, console, label="architectural context")
 
     diff, rag_context = fit(console, "review", "The diff", diff, rag_context or "")

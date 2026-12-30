@@ -9,6 +9,7 @@ from devtool import errors
 from devtool.commands._docgen_helpers import run_single_docgen
 
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def test_leaves_a_document_alone_that_it_cannot_read(tmp_path, docgen_stream, ca
     path.write_bytes(b"R\xe9sum\xe9")  # Latin-1
     assert _run(folder) == {"type": "Tutorial", "path": str(path), "status": "error"}
     assert path.read_bytes() == b"R\xe9sum\xe9"
-    assert "Error reading" in capsys.readouterr().out
+    assert "Error reading" in capsys.readouterr().err
     docgen_stream.assert_not_called()
 
 
@@ -77,6 +78,20 @@ def test_an_empty_answer_leaves_the_old_document_alone(tmp_path, docgen_stream):
     docgen_stream.return_value = failing(errors.EmptyAnswerError("Nothing."))
     assert _run(tmp_path)["status"] == "error"
     assert path.read_text() == "Old content"
+
+
+@pytest.mark.parametrize("reason", ["length", "window", "content_filter"])
+@pytest.mark.parametrize("before", ["Old content, to its end", None])
+def test_half_a_document_is_not_saved(tmp_path, docgen_stream, capsys, reason, before):
+    path = tmp_path / "tutorial" / "example.md"
+    if before:
+        path.parent.mkdir()
+        path.write_text(before)
+    docgen_stream.return_value = answer("# Guide\n\nCont", stop_reason=reason)
+    assert _run(tmp_path)["status"] == "error"
+    assert (path.read_text() if path.exists() else None) == before
+    shown = flat(capsys.readouterr().out)
+    assert "example.md was not written: it would be incomplete." in shown
 
 
 @pytest.mark.parametrize(

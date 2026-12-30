@@ -6,9 +6,12 @@ RFC 014: High-Entropy Secrets Scanner (Pre-LLM)
 import math
 import re
 from bisect import bisect_right
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
+
+from ..errors import ConfigError
+from .path_utils import short_path
 
 IGNORE_FILE = ".devtool-ignore-secrets"
 
@@ -20,7 +23,34 @@ _LONGEST_KEY = 20_000  # characters
 # start and stop anywhere.
 _AFTER_BEGIN = re.compile(r"""[-+\w/=:,.\\"' ]*\s*""")
 _BEFORE_END = re.compile(r"[^\w\n]*[\w+/]{16,}[^\w\n]*(?:n[^\w\n]*)?\n")
-_LONG_WORD = re.compile(r"""["']([A-Za-z0-9+/=_-]{32,})["']""")
+_LAST_LINES = re.compile(r"[^\w\n]*[\w+/]{1,15}[^\w\n]*(?:n[^\w\n]*)?\n")  # one or two
+# What shows that a key follows its first line, or is in front of its last one. Code that
+# only looks for keys, or a template for one, has nothing like that.
+_KEY_MATERIAL = re.compile(r"[A-Za-z0-9+/]{16,}")
+_HEADERS = 400  # characters that can be in between, such as the version of PGP
+
+# How a name and its value are written: name = "x", "name": "x", 'name' => 'x', name := "x",
+# name 'x' in SQL, <name>x</name>, and all that inside of another text, with \" for ".
+_QUOTE = r"\\?['\"]"
+_IS = rf"(?:{_QUOTE})?(?:[ \t]*(?:=>|:=|[=:])[ \t]*|[ \t]+(?={_QUOTE})|>[ \t]*)"
+_REST_IN_QUOTES = r"(?:(?!(?P=q))(?:\\.|[^\n]))*(?:(?P=q))?"
+_REST = r"[^\s'\"<>]{0,200}"
+# A value with a digit or a sign in it: no word, and not the name of a field or a variable.
+_MIXED = (
+    r"(?![$]|\.{0,2}/\w+/)"  # a variable, or a path
+    r"(?=[0-9]|[^\s'\"][^\s'\"]{0,200}?[0-9!@#%^&*])[\w!@#$%^&*.+/=-]{12,}"
+)
+# Without quotes, a value can also be code: a call, an index, or an attribute.
+_NO_CODE = r"(?![\w!@#$%^&*(.\[/+=-])"
+_NAME = r"[a-z_-]++(?:[0-9]{1,3}+[a-z_-]*+)?+"
+_ATTRIBUTE = rf"(?:{_NAME}\.)+{_NAME}{_NO_CODE}"
+_PASSWORD = r"(?:pass(?:word|wd|phrase)|(?-i:_PASS|_PWD))"
+
+_LONG_WORD = re.compile(
+    r"""["']([A-Za-z0-9+/=_-]{32,})["']"""
+    rf"|(?:secret|token|key){_IS}([A-Za-z0-9+/=_-]{{32,}}){_NO_CODE}",
+    re.IGNORECASE,
+)
 # As random as a key, but public: the checksum of a package, and the alphabet.
 _HARMLESS = re.compile(r"sha(?:256|384|512)-|.*abcdefghijklmnopqrstuvwxyz", re.I)
 
@@ -49,11 +79,27 @@ def read_patterns(path: Path) -> list[str]:
 
     Args:
         path: A file with one regular expression per line. It may not exist.
+
+    Raises:
+        ConfigError: If a line is no regular expression.
     """
     if not path.is_file():
         return []
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    return [line.strip() for line in lines if line.strip()]
+    patterns = []
+    for number, line in enumerate(map(str.strip, lines), 1):
+        if not line:
+            continue
+        try:
+            re.compile(line)
+        except re.error as error:
+            raise ConfigError(
+                f"{short_path(path)}, line {number}: {line} is no regular expression: "
+                f"{error}.",
+                hint="Put a \\ in front of signs that mean themselves, such as . * + ? [ (",
+            ) from error
+        patterns.append(line)
+    return patterns
 
 
 class SecretsScanner:
@@ -62,12 +108,16 @@ class SecretsScanner:
     # Known patterns for common secrets
     PATTERNS = {
         "aws_key": r"AKIA[0-9A-Z]{16}",
-        "aws_secret": r"aws_secret_access_key[ \t]*=[ \t]*['\"]?[A-Za-z0-9/+=]{40}['\"]?",
+        "aws_secret": rf"(?:aws_)?secret_?access_?key{_IS}(?:{_QUOTE})?"
+        rf"[A-Za-z0-9/+=]{{40}}(?![A-Za-z0-9/+=])(?:{_QUOTE})?",
         "stripe_key": r"sk_(?:live|test)_[A-Za-z0-9]{20,}",
         "github_token": r"gh[pousr]_[A-Za-z0-9_]{36,255}|github_pat_[A-Za-z0-9_]{50,}",
         "gitlab_token": r"glpat-[A-Za-z0-9_-]{20,}",
         "jwt_token": r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.?[A-Za-z0-9_-]*",
         _PRIVATE_KEY: _KEY_BEGINS,
+        # The same in base64, as in a secret of Kubernetes, but no public key or certificate.
+        "encoded_key": r"(?-i:LS0tLS1CRUdJTi(?!BD|BQVUJM)[A-Za-z0-9+/=]{40,})"
+        r"(?:\n[-+ \t\"']*[A-Za-z0-9+/=]{20,}[\"',\\]*)*",
         "anthropic_key": r"sk-ant-[A-Za-z0-9_-]{20,}",
         # Names in style sheets start with "sk-" too, but have no capitals and digits.
         "openai_key": r"(?-i:\bsk-(?=[\w-]*[0-9])(?=[\w-]*[A-Z])[A-Za-z0-9_-]{20,})",
@@ -76,12 +126,17 @@ class SecretsScanner:
         "huggingface_token": r"(?-i:\bhf_[A-Za-z0-9]{30,})",
         "groq_key": r"\bgsk_[A-Za-z0-9]{40,}",
         "xai_key": r"\bxai-[A-Za-z0-9]{40,}",
-        "api_key": r"api[_-]?key[ \t]*[=:][ \t]*['\"]?[A-Za-z0-9]{32,}['\"]?",
+        "api_key": rf"api[_-]?key{_IS}(?:(?P<q>{_QUOTE})(?=[\w-]*[0-9])[\w-]{{32,}}"
+        rf"{_REST_IN_QUOTES}|(?=\w*[0-9])[A-Za-z0-9]{{32,}}{_REST})",
         "slack_token": r"xox[abeoprs]-(?:[0-9]+-){1,3}[A-Za-z0-9-]{20,}",
         "docker_config": r"\"auth\":\s*\"[A-Za-z0-9+/=]{20,}\"",
-        # Without quotes, it can also be code, such as a function that is called.
-        "password": r"password[ \t]*[=:][ \t]*(?:['\"][A-Za-z0-9!@#$%^&*]{12,}['\"]?"
-        r"|[A-Za-z0-9!@#$%^&*]{12,}(?![\w!@#$%^&*(.\[]))",
+        "password": rf"{_PASSWORD}{_IS}(?:(?P<q>{_QUOTE})"
+        rf"(?:[A-Za-z0-9!@#$%^&*]{{12,}}(?=(?P=q)|\s|$)|{_MIXED}){_REST_IN_QUOTES}"
+        rf"|(?!{_ATTRIBUTE}){_MIXED}{_NO_CODE}{_REST})",
+        # In a call, as in put("password", "x"). A longer list only has names of fields.
+        "password_argument": rf"\([ \t]*{_QUOTE}[\w.-]*{_PASSWORD}{_QUOTE}[ \t]*,[ \t]*"
+        rf"(?P<q>{_QUOTE}){_MIXED}{_REST_IN_QUOTES}(?=[ \t]*\))",
+        "password_in_url": rf"(?<=://)[^\s/:@'\"]*:(?=[^\s/@'\"]*@){_MIXED}(?=@)",
     }
 
     def __init__(self, ignored: Iterable[str] | None = None) -> None:
@@ -116,15 +171,53 @@ class SecretsScanner:
             The text without the secrets, and what was found.
         """
         spans = list(self._find(content))
-        parts: list[str] = []
-        position = 0
+        places = [(span.start, span.end, span.pattern_name) for span in spans]
+        return _blank(content, places), [self._describe(content, s) for s in spans]
+
+    def redact_parts(
+        self, whole: str, parts: Sequence[str]
+    ) -> list[tuple[str, list[SecretMatch]]]:
+        """Replace the secrets in parts of a text, such as those of an index.
+
+        A part can start or end inside of a secret, and then has a piece that does not look
+        like one anymore. So the secrets are looked for in the whole text.
+
+        Args:
+            whole: The text.
+            parts: What was cut out of it, as it is.
+
+        Returns:
+            For each part, its text without the secrets, and what was found. The lines are
+            those of the whole text.
+        """
+        spans = list(self._find(whole))
+        return [
+            self._redact_part(whole, part, spans) if part else ("", [])
+            for part in parts
+        ]
+
+    def _redact_part(
+        self, whole: str, part: str, spans: Sequence[_Span]
+    ) -> tuple[str, list[SecretMatch]]:
+        places: list[tuple[int, int, str]] = []
+        found: list[SecretMatch] = []
         for span in spans:
-            lines = content.count("\n", span.start, span.end)
-            parts += [content[position : span.start], f"[{span.pattern_name}]"]
-            parts.append("\n" * lines)
-            position = span.end
-        parts.append(content[position:])
-        return "".join(parts), [self._describe(content, span) for span in spans]
+            last = span.end - 1 + len(part)
+            start = whole.find(part, max(0, span.start - len(part) + 1), last)
+            if start >= 0:
+                found.append(self._describe(whole, span))
+            while start >= 0:  # the same text can be there more than once
+                low, high = max(0, span.start - start), min(len(part), span.end - start)
+                places.append((low, high, span.pattern_name))
+                start = whole.find(part, start + 1, last)
+        return _blank(part, sorted(places)), found
+
+    def find_split(self, content: str, position: int) -> int | None:
+        """Return where the secret starts that a cut at *position* would split, if any."""
+        for span in self._find(content):
+            if span.start < position < span.end:
+                return span.start
+        return None
 
     @staticmethod
     def _describe(content: str, span: _Span) -> SecretMatch:
@@ -159,18 +252,22 @@ class SecretsScanner:
                     if name == _PRIVATE_KEY:
                         end = self._find_end_of_key(content, end)
                         whole_keys.add(end)
+                        near = min(end, match.end() + _HEADERS)
+                        if not _KEY_MATERIAL.search(content, match.end(), near):
+                            continue
                     yield name, match.start(), end
         for match in _KEY_ENDS.finditer(content):
             if match.end() not in whole_keys and not self._is_ignored(match.group()):
                 start = self._find_start_of_key(content, match.start())
-                yield _PRIVATE_KEY, start, match.end()
+                if _KEY_MATERIAL.search(content, start, match.start()):
+                    yield _PRIVATE_KEY, start, match.end()
         # Look for quoted or assigned values
         for match in _LONG_WORD.finditer(content):
-            value = match.group(1)
+            value = match.group(1) or match.group(2)
             # Threshold: 4.5 bits per character suggests randomness
             is_random = self._calculate_entropy(value) > 4.5
             if is_random and not _HARMLESS.match(value) and not self._is_ignored(value):
-                yield "high_entropy", match.start(1), match.end(1)
+                yield "high_entropy", *match.span(match.lastindex or 0)
 
     @staticmethod
     def _find_end_of_key(content: str, position: int) -> int:
@@ -189,12 +286,16 @@ class SecretsScanner:
     @staticmethod
     def _find_start_of_key(content: str, position: int) -> int:
         """Return where the key starts whose last line starts at *position*."""
-        start = line = content.rfind("\n", 0, position) + 1
-        while line:
-            line = content.rfind("\n", 0, line - 1) + 1
-            if not _BEFORE_END.fullmatch(content, line, start):
+        start = below = content.rfind("\n", 0, position) + 1
+        short = 0
+        while below:
+            line = content.rfind("\n", 0, below - 1) + 1
+            if _BEFORE_END.fullmatch(content, line, below):
+                start = line
+            elif short == 2 or not _LAST_LINES.fullmatch(content, line, below):
                 break
-            start = line
+            short += start != line
+            below = line
         return start
 
     def _is_ignored(self, value: str) -> bool:
@@ -233,3 +334,23 @@ class SecretsScanner:
             entropy -= probability * math.log2(probability)
 
         return entropy
+
+
+def _blank(text: str, places: Iterable[tuple[int, int, str]]) -> str:
+    """Put names in the place of secrets. The lines keep their numbers.
+
+    Args:
+        text: What contains them.
+        places: Where each one starts and ends, and its name, in their order.
+    """
+    parts: list[str] = []
+    position = 0
+    for start, end, name in places:
+        if end <= position:
+            continue
+        lines = text.count("\n", max(start, position), end)
+        if start >= position:
+            parts += [text[position:start], f"[{name}]"]
+        parts.append("\n" * lines)
+        position = end
+    return "".join([*parts, text[position:]])

@@ -32,10 +32,11 @@ OPTIONAL_FIELDS = ("stream_options", "reasoning_effort")
 class ProviderConfig:
     """Where models run, and how to reach them.
 
-    ``models`` is the provider's pick per purpose. ``api_key`` stays as written in the
-    config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used. So do
-    the values of ``extra_headers``, which are sent with every request.
-    ``allow_insecure_http`` accepts that others can read what is sent on its way.
+    ``models`` is the provider's pick per purpose. ``purpose_options`` are for one purpose
+    too, and win over ``options``. ``api_key`` stays as written in the config, often a
+    reference such as ``ENV:HF_TOKEN``, until the provider is used. So do the values of
+    ``extra_headers``, which are sent with every request. ``allow_insecure_http`` accepts
+    that others can read what is sent on its way.
 
     ``auth_header`` and ``auth_scheme`` are for servers that want the key in another place
     or form than usual. ``supports`` lists the ``OPTIONAL_FIELDS`` that the server knows.
@@ -52,6 +53,7 @@ class ProviderConfig:
     gateway: bool = False
     models: Mapping[str, str] = field(default_factory=dict)
     options: GenerationOptions = GenerationOptions()
+    purpose_options: Mapping[str, GenerationOptions] = field(default_factory=dict)
     keep_alive: str | int | None = None
     request_timeout: float | None = None
     max_tokens_field: str = "max_tokens"

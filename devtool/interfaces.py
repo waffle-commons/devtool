@@ -70,14 +70,49 @@ class StreamEvent:
     ``text_was_thinking`` corrects the past: all text so far was in fact reasoning. It
     happens with models that send ``</think>`` without ever opening the block.
 
-    ``stop_reason`` is ``"end"`` when the model had finished, ``"length"`` when it hit the
-    output limit, None when the server did not say. Other values are the provider's own.
+    ``stop_reason`` is ``"end"`` when the model had finished, one of ``CUTS`` when it had
+    not, None when the server did not say. Other values are the provider's own.
     """
 
     kind: Literal["text", "thinking", "text_was_thinking", "usage", "done"]
     text: str = ""
     usage: Usage | None = None
     stop_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Cut:
+    """Why an answer is not complete, and what the user can do about it.
+
+    ``cause`` completes a sentence such as "The answer …". ``advice`` can name a setting
+    under ``[options.{purpose}]``.
+    """
+
+    cause: str
+    advice: str
+
+
+# The stop reasons of answers that are not complete. No others count: servers have names
+# of their own for a normal end, such as "eos_token" or "stop_sequence".
+CUTS: Mapping[str, Cut] = {
+    "length": Cut(
+        "reached the output limit",
+        "To raise it, set max_output_tokens under [options.{purpose}] in .devtool.toml.",
+    ),
+    "window": Cut(
+        "filled the context window of the model",
+        "Send less code, or use a model with a larger context window.",
+    ),
+    "content_filter": Cut(
+        "ran into a content filter of the provider",
+        "Use another model for this, or leave out the content that the filter stops.",
+    ),
+    "insufficient_system_resource": Cut(
+        "ran out of resources on the server", "Try again later."
+    ),
+    "aborted": Cut("got interrupted by the server", "Try again."),
+    "error": Cut("ran into an error on the server", "Try again, or use another model."),
+}
 
 
 @dataclass(frozen=True)
@@ -90,9 +125,14 @@ class Completion:
     stop_reason: str | None = None
 
     @property
+    def cut(self) -> Cut | None:
+        """Why it ends too early, or None if it is complete."""
+        return CUTS.get(self.stop_reason or "")
+
+    @property
     def is_cut(self) -> bool:
-        """Whether it ends too early, because it reached the output limit."""
-        return self.stop_reason == "length"
+        """Whether it ends too early."""
+        return self.cut is not None
 
     @classmethod
     def from_events(cls, events: Iterable[StreamEvent]) -> "Completion":
@@ -118,13 +158,18 @@ class Completion:
 
 @dataclass(frozen=True)
 class Capabilities:
-    """What a provider supports, so callers never have to guess from its name."""
+    """What a provider supports, so callers never have to guess from its name.
+
+    ``max_context`` is how much the model can read, in tokens. If nobody tells that,
+    ``least_context`` is what it can read in any case.
+    """
 
     streaming: bool = True
     reasoning_stream: bool = False
     embeddings: bool = False
     native_system: bool = True
     max_context: int | None = field(default=None, repr=False)  # may ask the server
+    least_context: int | None = None
     list_models: bool = False
 
 

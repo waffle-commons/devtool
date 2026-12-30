@@ -4,9 +4,13 @@ RFC 013: Code Anonymization & Sanitization Engine
 """
 
 import re
+import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Dict
+
+from ..errors import ConfigError
+from .path_utils import short_path
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # The endings that no attribute, method or file has. "app.name" or "main.py" is code.
@@ -16,9 +20,14 @@ _ENDINGS = (
     "local|internal|intranet|corp|lan"
 )
 _DOMAIN = re.compile(
-    rf"\bhttps?://(?:{_LABEL}\.)+[a-z]{{2,}}\b"
+    rf"\b(?i:https?://(?:{_LABEL}\.)+[a-z]{{2,}})\b"
     rf"|(?<![\w.$@>-])(?:{_LABEL}\.)+(?:{_ENDINGS})\b(?![\w(\[=-]|\.\w|\s*[(=])"
-    rf"|(?<=[\"'])(?:{_LABEL}\.){{2,}}(?:io|ai|dev|app|co|me|info)(?=[\"':/])",
+    rf"|(?<=[\"'])(?:{_LABEL}\.){{2,}}(?:io|ai|dev|app|co|me|info)(?=[\"':/])"
+    # In capitals, as some systems write the names of machines: DB01.SHOP.INTERNAL
+    # STATUS.ONLINE is code, so most endings need one more part in front.
+    rf"|(?<![\w.$@>-])(?:{_LABEL.upper()}\.)+"
+    rf"(?:COM|NET|ORG|(?<=\.){_LABEL.upper()}\.(?:{_ENDINGS.upper()}))"
+    r"\b(?![\w(\[=-]|\.\w)",
 )
 
 
@@ -76,7 +85,10 @@ class Anonymizer:
             config_path: Path to .devtool-dictionary.toml.
 
         Returns:
-            List of terms to redact.
+            List of terms to redact, the longest first: one can be a part of another.
+
+        Raises:
+            ConfigError: If it is not valid. Without it, names would be sent as they are.
         """
         if config_path is None:
             config_path = Path.home() / ".devtool-dictionary.toml"
@@ -84,11 +96,16 @@ class Anonymizer:
         if not config_path.exists():
             return []
 
-        import tomllib
-
-        content = config_path.read_text()
-        data = tomllib.loads(content)
-        return [str(term) for term in data.get("redact_terms", [])]
+        label = short_path(config_path)
+        hint = 'It has to say which names to replace: redact_terms = ["Acme", "Zeus"]'
+        try:
+            data = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as error:  # also if it is not in UTF-8
+            raise ConfigError(f"{label} cannot be read: {error}.", hint=hint) from error
+        terms = data.get("redact_terms", [] if not data else None)
+        if not isinstance(terms, list) or not all(isinstance(t, str) for t in terms):
+            raise ConfigError(f"{label} has no list of names.", hint=hint)
+        return sorted(filter(None, map(str.strip, terms)), key=len, reverse=True)
 
     def _load_ignore_list(self) -> list[str]:
         """Load patterns to ignore from .devtool-ignore-secrets.
@@ -122,11 +139,13 @@ class Anonymizer:
             if self._should_ignore(term):
                 continue
             replacement = self.dictionary.add_mapping(term, "COMPANY_NAME")
-            # Use word boundaries to avoid partial matches
-            result = re.sub(r"\b" + re.escape(term) + r"\b", replacement, result)
+            # Not inside of a word. A term can also start or end with a sign: "Acme Inc."
+            result = re.sub(rf"(?<!\w){re.escape(term)}(?!\w)", replacement, result)
 
         # 2. Redact email addresses
-        email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"
+        email_pattern = (
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+        )
         result = self._replace_matches(result, email_pattern, "EMAIL", self.dictionary)
 
         # 3. Redact domain names (heuristically)

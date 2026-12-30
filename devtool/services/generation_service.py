@@ -205,8 +205,10 @@ class GenerationService:
         info = model.info
         message = f"{info.model} returned an empty answer."
         hint = "Try again. If it keeps happening, use another model."
-        if answer.is_cut:
-            message = f"{info.model} reached its output limit before it could answer."
+        if answer.cut:
+            message = f"{info.model} {answer.cut.cause} before it could answer."
+            hint = answer.cut.advice
+        if answer.stop_reason == "length":  # its reasoning has used all of it
             hint = (
                 "Use a model that reasons less, or raise its output limit: "
                 f"max_output_tokens under [options.{purpose}] in .devtool.toml."

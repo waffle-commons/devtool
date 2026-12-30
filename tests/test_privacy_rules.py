@@ -3,9 +3,12 @@
 The parts have tests of their own. Here, whole commands run against a scripted server.
 """
 
+import codecs
 import itertools
 import json
 import subprocess
+from collections.abc import Iterable
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,7 @@ from devtool.errors import (
 from devtool.interfaces import ChatRequest
 from devtool.main import app
 from devtool.utils.egress_log import log_path
+from devtool.utils.git_utils import get_branch_diff
 
 from .http_fakes import ScriptedAdapter, reply
 from .terminal import flat
@@ -255,7 +259,8 @@ def test_every_command_shows_and_logs_what_it_sends(
     assert len(sent) == len(purposes)
     for purpose in set(purposes):
         assert f"☁ {purpose} → shop/m · " in result.output
-    assert "B · secrets ✓" in result.output
+    amount = "B in 4 requests" if len(purposes) == 4 else "B"
+    assert f"{amount} · secrets ✓" in result.output
     assert "shop/m · 1.2k in / 56 out · " in result.output
 
     entries = _entries()
@@ -289,10 +294,16 @@ def test_an_index_that_another_machine_computes(
     assert (entry["purpose"], entry["model"]) == ("embedding", "e")
     assert entry["bytes"] == len(request.body)
 
+    search = container.get_rag_service().search
     for place, (name, text) in enumerate(texts.items()):
         server.script = [reply(body={"data": [{"embedding": vectors[place]}]})]
-        [found] = container.get_rag_service().search(f"{KEY}?", top_k=1)
-        assert (found["file"], found["text"], found["score"]) == (name, text, "1.0000")
+        if KEY in text:  # nobody knows here which model will get what is found
+            with pytest.raises(SecretsDetectedError, match="aws_key in line 1 of b.py"):
+                search(f"{KEY}?", top_k=1)
+        else:
+            [found] = search(f"{KEY}?", top_k=1)
+            assert (found["file"], found["text"]) == (name, text)
+            assert found["score"] == "1.0000"
         assert server.payload(-1)["input"] == ["[aws_key]?"]
 
 
@@ -376,6 +387,139 @@ def test_an_existing_document_is_checked_too(
     assert document.read_text() == f"Use {KEY}."
 
 
+PEM = "\n".join(
+    ["-----BEGIN PRIVATE KEY-----"]
+    + [sha256(bytes([number])).hexdigest() for number in range(40)]
+    + ["-----END PRIVATE KEY-----"]
+)
+
+
+def _pieces(payloads: Iterable[Any]) -> list[int]:
+    """Say which lines of the private key are in what was sent."""
+    sent = json.dumps([*payloads])
+    lines = PEM.splitlines()[1:-1]
+    return [number for number, line in enumerate(lines) if line[8:40] in sent]
+
+
+@pytest.fixture
+def account(repo: Path) -> Path:
+    """A file whose private key is longer than a chunk of an index."""
+    file = repo / "service-account.json"
+    file.write_text(
+        json.dumps({"canary": "shop", "private_key": PEM, "id": 1}, indent=1)
+    )
+    return file
+
+
+def test_an_index_gets_no_piece_of_a_key(
+    account: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    """The middle of a long key does not look like one, but it is most of it."""
+    config = _config("lan", privacy="").replace("ollama/nomic-embed-text", "shop/e")
+    user_file.write_text(config)
+    _script(server)
+    assert _run("index").exit_code == 0
+    account.write_text(account.read_text().replace("shop", "store"))
+    assert _run("index", "--update").exit_code == 0
+    texts = [
+        text for n in range(len(server.sent)) for text in server.payload(n)["input"]
+    ]
+    assert len(texts) > 6 and "canary" in str(texts)
+    assert _pieces(texts) == []
+
+
+def test_a_question_sends_no_piece_of_a_key(
+    account: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    """The index was made here, and has all of it. The answer comes from the cloud."""
+    _script(server)
+    assert _run("index").exit_code == 0
+    server.sent.clear()
+    result = _run("ask", "canary_question", "--top-k", "9")
+    assert result.exit_code == 1
+    assert "private_key in line 3 of service-account.json" in flat(result.output)
+    assert not [r for r, _ in server.sent if r.url.startswith("https://")]
+    rules = 'allow_cloud = true\nscan_secrets = "redact"'
+    user_file.write_text(_config(privacy=rules))
+    assert _run("ask", "canary_question", "--top-k", "9").exit_code == 0
+    sent = server.payload(-1)
+    assert "[private_key]" in str(sent) and "canary" in str(sent)
+    assert _pieces([sent]) == []
+
+
+def test_a_question_about_a_diff_sends_no_half_of_a_key(
+    indexed: ScriptedAdapter, repo: Path, user_file: Path
+) -> None:
+    """Only the start of a diff is searched for, and that can end inside of a key."""
+    config = _config().replace("ollama/nomic-embed-text", "gpu/e")
+    gpu = '[providers.gpu]\ntype = "ollama"\nbase_url = "http://10.0.0.5:11434"\n'
+    user_file.write_text(config + gpu)
+    _script(indexed)
+    assert _run("index").exit_code == 0
+    code = f'\nkey = "{KEY}"\n' + "y = 2\n" * 99
+    _write("#" * 300 + code)
+    start = (get_branch_diff("main")[0] or "").index(KEY)
+    for missing in (0, 1, len(KEY) - 5):  # how much of the key is behind the cut
+        _write("#" * (300 + 500 - len(KEY) - start + missing) + code)
+        assert (get_branch_diff("main")[0] or "").index(KEY) == 480 + missing
+        indexed.sent.clear()
+        assert "aws_key" in _run("review", "--compare", "main", "--use-rag").output
+        [(request, _)] = indexed.sent
+        assert request.url.startswith("http://10.0.0.5")
+        assert b"####" in request.body and b"AKIA" not in request.body
+
+
+@pytest.mark.parametrize("name", ["sec-audit", "docgen", "ask", "repo-analysis"])
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be"])
+def test_a_secret_in_a_file_of_windows(
+    repo: Path, server: ScriptedAdapter, name: str, encoding: str
+) -> None:
+    mark = b"" if encoding == "utf-16" else codecs.BOM_UTF16_BE
+    code = f'canary = "größer"\r\nkey = "{KEY}"\r\n'
+    (repo / "a.py").write_bytes(mark + code.encode(encoding))
+    _script(server)
+    assert _run("index").exit_code == 0
+    result = _run(*COMMANDS[name][0])
+    assert result.exit_code == 1
+    assert "aws_key" in result.output
+    assert not [r for r, _ in server.sent if r.url.startswith("https://")]
+    (repo / "a.py").write_bytes(mark + code.replace(KEY, "none").encode(encoding))
+    assert _run("index").exit_code == 0
+    _run(*COMMANDS[name][0])
+    sent = [
+        server.payload(n)
+        for n, (r, _) in enumerate(server.sent)
+        if r.url.startswith("https://")
+    ]
+    assert 'canary = \\"größer\\"' in json.dumps(sent, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("place", ["home", "root", "here"])
+@pytest.mark.parametrize("command", [("commit",), ("sec-audit", "--staged")])
+def test_what_the_user_calls_harmless(
+    repo: Path,
+    server: ScriptedAdapter,
+    user_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    place: str,
+) -> None:
+    """These two look for secrets even if the model is on this machine."""
+    user_file.write_text(_config("local"))
+    (repo / "a.py").write_text(f'key = "{KEY}"\n')
+    _git("add", ".")
+    folder = repo / "src"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    _script(server)
+    assert "Secrets detected" in _run(*command).output
+    assert server.sent == []
+    where = {"home": Path.home(), "root": repo, "here": folder}[place]
+    (where / ".devtool-ignore-secrets").write_text("EXAMPLE$\n")
+    assert "Secrets detected" not in _run(*command).output
+    assert KEY in str(server.payload())
+
+
 def test_a_model_on_this_machine_may_see_a_secret(
     repo: Path, server: ScriptedAdapter, user_file: Path
 ) -> None:
@@ -435,6 +579,56 @@ def test_names_can_be_replaced(repo: Path, server: ScriptedAdapter) -> None:
     assert "acme" not in sent and "owner" not in sent
 
 
+def test_names_that_end_with_a_sign(repo: Path, server: ScriptedAdapter) -> None:
+    (repo / "a.py").write_text('canary = "Zyxo Inc. (Zeus) uses DB1.SHOP.INTERNAL"\n')
+    dictionary = Path.home() / ".devtool-dictionary.toml"
+    dictionary.write_text('redact_terms = ["Zyxo Inc.", "(Zeus)"]')
+    _script(server)
+    assert _run("--anonymize", "mock-data", "a.py").exit_code == 0
+    sent = str(server.payload())
+    assert "canary" in sent
+    assert "Zyxo" not in sent and "Zeus" not in sent and "SHOP" not in sent
+
+
+@pytest.mark.parametrize("name", ["commit", "review", "docgen", "ask", "mock-data"])
+def test_names_in_an_old_encoding(
+    repo: Path, server: ScriptedAdapter, name: str
+) -> None:
+    """The list of names does not know what is left of one if a letter gets lost."""
+    dictionary = Path.home() / ".devtool-dictionary.toml"
+    dictionary.write_text('redact_terms = ["Zyxmüller"]', encoding="utf-8")
+    code = 'canary = "größer, by Zyxmüller"\n'.encode("cp1252")
+    (repo / "a.py").write_bytes(code)
+    _git("commit", "-am", "old")
+    (repo / "a.py").write_bytes(code + code)
+    _script(server)
+    assert _run("index").exit_code == 0
+    _run("--anonymize", *COMMANDS[name][0])
+    asked = [n for n, (r, _) in enumerate(server.sent) if "https://" in str(r.url)]
+    sent = json.dumps([server.payload(n) for n in asked], ensure_ascii=False)
+    assert "größer" in sent and "[COMPANY_NAME_1]" in sent
+    assert "Zyxm" not in sent
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b'redact_terms = ["Acme"', b"\xff\xfe", b'redact_terms = "Acme"', b"a = 1"],
+)
+def test_a_mistake_in_the_list_of_names(
+    repo: Path, server: ScriptedAdapter, content: bytes
+) -> None:
+    """Without the list, names would be sent. It only matters if they are replaced."""
+    (Path.home() / ".devtool-dictionary.toml").write_bytes(content)
+    _script(server)
+    assert _run("mock-data", "a.py").exit_code == 0
+    server.sent.clear()
+    result = _run("--anonymize", "mock-data", "a.py")
+    assert result.exit_code == 1
+    assert "~/.devtool-dictionary.toml" in result.output
+    assert "Traceback" not in result.output
+    assert server.sent == []
+
+
 # ── Large texts ──────────────────────────────────────────────────────────────
 
 
@@ -451,7 +645,8 @@ def test_a_large_text_is_not_sent_by_itself(large: ScriptedAdapter) -> None:
     result = _run("mock-data", "a.py", answer="")
     assert result.exit_code == 1
     assert "Confirmation required" in result.output
-    assert "about 3,000 tokens to shop/m. Above 2,000" in flat(result.output)
+    # The file has 3,000, and the instructions of devtool can take 1,200.
+    assert "about 4,200 tokens to shop/m. Above 2,000" in flat(result.output)
     assert large.sent == []
 
 
@@ -474,7 +669,7 @@ def test_the_user_is_asked(
 ) -> None:
     monkeypatch.setattr("devtool.commands._llm_helpers._can_ask", lambda: True)
     result = _run("mock-data", "a.py", answer=answer)
-    assert "Send about 3,000 tokens to shop/m? [y/N]" in result.output
+    assert "Send about 4,200 tokens to shop/m? [y/N]" in result.output
     assert result.exit_code == (0 if is_sent else 1)
     assert len(large.sent) == is_sent
     assert ("Nothing was sent." in result.output) is not is_sent

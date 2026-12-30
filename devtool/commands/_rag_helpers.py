@@ -13,6 +13,7 @@ from ..container import find_route, get_config, get_rag_service, get_selections
 from ..services.routing import find_covered
 from ..utils import index_files
 from ._errors import show_warning
+from ._files import name_some, warn_about_strays
 
 if TYPE_CHECKING:
     from ..services.rag_service import RAGService
@@ -37,7 +38,7 @@ def warn_about_outdated(rag_service: "RAGService", target_dir: str) -> None:
     rag_service.outdated.clear()
     show_warning(
         f"The index also has text that is not in the files anymore, so devtool does not "
-        f"send it: {_name_some(files)}. To update the index, run "
+        f"send it: {name_some(files)}. To update the index, run "
         f"`{index_command(target_dir, '--update')}`."
     )
 
@@ -45,21 +46,17 @@ def warn_about_outdated(rag_service: "RAGService", target_dir: str) -> None:
 def warn_about_gaps(rag_service: "RAGService") -> None:
     """Say what the new index lacks, because the model could not describe it."""
     skipped, shortened = sorted(rag_service.skipped), sorted(rag_service.shortened)
+    warn_about_strays(rag_service.strays)
     if skipped:
         show_warning(
             "The embedding model gave no usable vector for a part of these files, so "
-            f"searches cannot find it: {_name_some(skipped)}."
+            f"searches cannot find it: {name_some(skipped)}."
         )
     if shortened:
         show_warning(
             "Some chunks of these files are too long for the embedding model, so searches "
-            f"only know how they start: {_name_some(shortened)}."
+            f"only know how they start: {name_some(shortened)}."
         )
-
-
-def _name_some(files: list[str]) -> str:
-    more = f" and {len(files) - 3} more" if len(files) > 3 else ""
-    return f"{', '.join(files[:3])}{more}"
 
 
 def fetch_rag_context(

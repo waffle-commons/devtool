@@ -7,13 +7,34 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from devtool.errors import DevtoolError, ProviderTimeout
-from devtool.interfaces import ChatRequest, ILanguageModel, StreamEvent, Usage
+from devtool.errors import ContextLengthExceededError, DevtoolError, ProviderTimeout
+from devtool.interfaces import (
+    ChatRequest,
+    IEmbeddingModel,
+    ILanguageModel,
+    StreamEvent,
+    Usage,
+)
 from devtool.main import app
-from devtool.services.timing import TimedLanguageModel, Timing
+from devtool.services.timing import (
+    TimedEmbeddingModel,
+    TimedLanguageModel,
+    Timing,
+    add_up,
+)
+from devtool.stream import ReviewState
+from devtool.view import ReviewRenderer
 
-from .http_fakes import ScriptedAdapter, reply
+from .http_fakes import ScriptedAdapter, refused, reply
 from .llm_fakes import FakeLanguageModel, failing
+from .test_privacy_rules import (  # noqa: F401 - fixtures
+    _run,
+    _script,
+    _write,
+    indexed,
+    repo,
+    wide,
+)
 
 ASK = ChatRequest.single_turn("rules", "question")
 
@@ -90,6 +111,28 @@ def test_a_refusal_is_not_a_request() -> None:
     assert found == []
 
 
+def test_requests_for_embeddings() -> None:
+    class _Embedder(IEmbeddingModel):
+        info = FakeLanguageModel("m").info
+        now = 0.0
+
+        def embed(self, text: str) -> list[float]:
+            self.now += 1
+            if len(text) > 3000:
+                raise ContextLengthExceededError("long")
+            return [0.5]
+
+    model, found = _Embedder(), []
+    timed = TimedEmbeddingModel(model, found.append, clock=lambda: model.now)
+    assert timed.info is model.info
+    assert timed.embed("a") == [0.5]
+    assert timed.embed_batch(["a", "b", "c"]) == [[0.5]] * 3
+    assert found == [Timing(1, "end"), Timing(3, "end")]
+    assert timed.embed_start("a" * 6000) == ([0.5], True)
+    assert found[2:] == [Timing(1, "Context window exceeded"), Timing(1, "end")]
+    assert add_up(found) == Timing(6, "end", requests=4)
+
+
 CONFIG = """
 [routing]
 default_provider = "shop"
@@ -156,3 +199,72 @@ def test_the_details_of_a_run(
     result = CliRunner().invoke(app, [*before, "mock-data", "schema.sql", *after])
     assert result.exit_code == 1
     assert ("· Authentication failed" in result.stderr) is shown
+
+
+def _list_details(printed: str) -> list[str]:
+    return [line for line in printed.splitlines() if "s in all · " in line]
+
+
+def test_the_embeddings_of_a_run_share_one_line(
+    indexed: ScriptedAdapter,  # noqa: F811
+) -> None:
+    """An index can need thousands of requests."""
+    _script(indexed)
+    _write("".join(f"def f{number}():\n    return 1\n\n\n" for number in range(40)))
+    result = _run("index", "--verbose")
+    assert result.exit_code == 0
+    [line] = _list_details(result.stderr)
+    count = len(indexed.sent)
+    assert count > 1
+    assert line.startswith("embedding → ollama/nomic-embed-text at localhost · ")
+    assert f" · {count} requests · 0." in line and line.endswith(" · end")
+
+    result = _run("ask", "what is f1?", "--threshold", "2", "--verbose")
+    assert result.exit_code == 0
+    answer, line = _list_details(result.stderr)
+    assert answer.startswith("default → shop/m at api.shop.example · first word")
+    assert line.startswith("embedding → ollama/nomic-embed-text at localhost · 0.")
+    assert _list_details(_run("ask", "what is f1?", "--threshold", "2").stderr) == []
+
+    indexed.script = [refused()]
+    result = _run("ask", "what is f1?", "--verbose")
+    assert result.exit_code == 1
+    [line] = _list_details(result.stderr)
+    assert line.endswith(" · Provider unavailable")
+
+
+def test_the_question_which_model_a_server_has(
+    server: ScriptedAdapter, user_file: Path, repo: Path  # noqa: F811
+) -> None:
+    user_file.write_text(CONFIG.replace('default = "m"', 'default = "default"'))
+    named = reply(body={"data": [{"id": "big"}]})
+    answered = reply(body={"choices": [{"message": {"content": "ok"}}]})
+    server.script = [named, answered]
+    arguments = ("mock-data", "a.py")
+    result = _run(*arguments, "--verbose")
+    assert result.exit_code == 0
+    question, answer = _list_details(result.stderr)
+    assert question.startswith("default → shop/default at api.shop.example · 0.")
+    assert question.endswith("s in all · said which model it serves")
+    assert answer.endswith(" · end")
+    server.script = [reply(401)]
+    result = _run(*arguments, "--verbose")
+    assert result.exit_code == 1
+    [question] = _list_details(result.stderr)
+    assert question.endswith(" · Authentication failed")
+
+
+def test_an_answer_that_is_interrupted_while_it_is_drawn(
+    server: ScriptedAdapter, repo: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    def _draw(_: ReviewRenderer, state: ReviewState) -> str:
+        if state.final:
+            raise KeyboardInterrupt
+        return ""
+
+    monkeypatch.setattr(ReviewRenderer, "_generate_ui", _draw)
+    _script(server)
+    result = _run("docgen", "a.py", "--type", "reference", "--verbose")
+    assert result.exit_code == 130
+    [line] = _list_details(result.stderr)
+    assert line.startswith("coding → shop/m") and line.endswith(" · interrupted")

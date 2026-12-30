@@ -85,15 +85,20 @@ _QUOTA_MARKERS = (
     "credit balance is too low",
     "api usage limits",
 )
+# The same for a wrong key: Gemini and xAI.
+_WRONG_KEY_MARKERS = ("api key not valid", "api_key_invalid", "incorrect api key")
 # A stream begins with HTTP 200. What fails after that has the name of the error only.
 _STATUS_OF_ERROR = {
     "invalid_request_error": 400,
     "authentication_error": 401,
+    "invalid_api_key": 401,
     "billing_error": 402,
+    "insufficient_quota": 402,
     "permission_error": 403,
     "not_found_error": 404,
     "request_too_large": 413,
     "rate_limit_error": 429,
+    "rate_limit_exceeded": 429,
     "overloaded_error": 529,
 }
 
@@ -146,12 +151,22 @@ class EgressRecord:
 
 
 class _AttemptFailed(Exception):
-    """One failed attempt: the error to report, and whether trying again can help."""
+    """One failed attempt: the error to report, and whether trying again can help.
 
-    def __init__(self, error: ProviderError, *, retryable: bool) -> None:
+    ``retry_after`` is how long the server asks to wait first, in seconds.
+    """
+
+    def __init__(
+        self,
+        error: ProviderError,
+        *,
+        retryable: bool,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(str(error))
         self.error = error
         self.retryable = retryable
+        self.retry_after = retry_after
 
 
 def _keep_our_headers(
@@ -178,6 +193,12 @@ def _parse_retry_after(value: str | None) -> float | None:
     return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
+def _format_wait(seconds: float) -> str:
+    """Write a wait that is longer than a minute, rounded up."""
+    minutes = math.ceil(seconds / 60)
+    return f"{minutes} minutes" if minutes < 120 else f"{math.ceil(minutes / 60)} hours"
+
+
 def _mentions_context(body: str) -> bool:
     """Tell whether an error body blames the length of the input."""
     lowered = body.lower()
@@ -191,7 +212,9 @@ def _explain(status: int, body: str) -> tuple[type[ProviderError], str]:
         status in (400, 403, 429) and any(m in lowered for m in _QUOTA_MARKERS)
     ):
         return QuotaExceededError, "Check the plan and billing of this account."
-    if status in (401, 403):
+    if status in (401, 403) or (
+        status == 400 and any(m in lowered for m in _WRONG_KEY_MARKERS)
+    ):
         return AuthenticationError, "Check the API key, and that it may use this model."
     if status == 429:
         return RateLimitedError, "Wait before trying again."
@@ -226,7 +249,9 @@ def _status_of(error: Any) -> int:
     code = error.get("code")
     if isinstance(code, int) and 400 <= code < 600:
         return code
-    return _STATUS_OF_ERROR.get(str(error.get("type")), 500)
+    # The code first: for OpenAI, a wrong key is also an "invalid_request_error".
+    known = (_STATUS_OF_ERROR.get(str(name)) for name in (code, error.get("type")))
+    return next(filter(None, known), 500)
 
 
 def _error_detail(body: str) -> str:
@@ -331,7 +356,12 @@ class HttpTransport:
             )
 
     def request_json(
-        self, method: str, path: str, payload: Mapping[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        list_field: str = "",
     ) -> dict[str, Any]:
         """Send a request and return the JSON object it answers with.
 
@@ -339,6 +369,8 @@ class HttpTransport:
             method: HTTP method.
             path: Path under the base URL.
             payload: JSON body, if any.
+            list_field: Where a list belongs that some servers send without an object
+                around it.
 
         Returns:
             The decoded JSON object.
@@ -358,6 +390,8 @@ class HttpTransport:
             answer = response.json()
         except ValueError as exc:
             raise self.malformed_answer() from exc
+        if list_field and isinstance(answer, list):
+            answer = {list_field: answer}
         return self.check_answer(answer)
 
     def stream_lines(
@@ -520,8 +554,7 @@ class HttpTransport:
     def _wait_or_raise(self, failure: _AttemptFailed, attempt: int) -> None:
         """Sleep before the next attempt, or raise when there should not be one."""
         backoff = _BACKOFF_BASE * 2 ** (attempt - 1) * random.uniform(0.5, 1.0)
-        asked = getattr(failure.error, "retry_after", None)
-        delay = max(backoff, asked or 0.0)
+        delay = max(backoff, failure.retry_after or 0.0)
         if not failure.retryable or attempt >= MAX_ATTEMPTS or delay > MAX_RETRY_WAIT:
             raise failure.error from failure.__cause__
         self._sleep(delay)
@@ -590,14 +623,20 @@ class HttpTransport:
             f": {detail}" if detail else "."
         )
         kind, hint = _explain(status, body)
+        retry_after = None
+        if status in _RETRYABLE_STATUS:
+            retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+        if retry_after and retry_after > MAX_RETRY_WAIT:
+            hint += f" The server asks to wait {_format_wait(retry_after)}."
         error = self._error(kind, message, hint, status_code=status)
         if isinstance(error, RateLimitedError):
-            error.retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+            error.retry_after = retry_after
         return _AttemptFailed(
             error,
             retryable=status in _RETRYABLE_STATUS
             and kind not in (QuotaExceededError, ContextLengthExceededError)
             and response.headers.get("X-Should-Retry") != "false",
+            retry_after=retry_after,
         )
 
     def _read_error_body(self, response: requests.Response) -> str:

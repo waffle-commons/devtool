@@ -1,6 +1,7 @@
 """Tests for devtool.services.egress_guard — what may leave this machine, and how."""
 
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from devtool.errors import (
     CloudConsentRequired,
     ConfirmationRequired,
     ContextLengthExceededError,
+    PlaceholderError,
     PolicyError,
     SecretsDetectedError,
 )
@@ -60,6 +62,32 @@ def test_a_secret_stops_everything() -> None:
     assert "~/.devtool-ignore-secrets" in caught.value.hint
     assert 'scan_secrets = "redact"' in caught.value.hint
     assert "of the project" not in caught.value.hint
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_a_secret_with_zeros_in_between(encoding: str) -> None:
+    """A file in UTF-16 that is read as UTF-8. A model can still read it."""
+    text = CODE.encode(encoding).decode("utf-8")
+    assert KEY not in text
+    with pytest.raises(SecretsDetectedError, match="aws_key in line 2 of the code"):
+        _guard().screen({"the code": text}, "shop/x")
+    outgoing = _guard(scan_secrets="redact").screen({"the code": text}, "shop/x")
+    assert outgoing.texts["the code"] == CODE.replace(KEY, "[aws_key]")
+    assert _guard().clean(text) == CODE.replace(KEY, "[aws_key]")
+
+
+def test_parts_of_a_file_are_checked_with_all_of_it() -> None:
+    parts = [CODE[:-8], CODE[-16:], "x = 1"]
+    assert not any(SecretsScanner([]).scan(part) for part in parts)
+    clean = ['x = 1\nkey = "[aws_key]', '[aws_key]"\n', "x = 1"]
+    assert _guard().clean_parts(CODE, parts) == clean
+    assert _guard(scan_secrets="redact").screen_parts("a.py", CODE, parts) == clean
+    with pytest.raises(SecretsDetectedError) as caught:
+        _guard().screen_parts("a.py", CODE, parts)
+    assert caught.value.message == (
+        "Nothing was sent, because this looks like a secret: aws_key in line 2 of a.py."
+    )
+    assert _guard().screen_parts("a.py", CODE, parts[2:]) == ["x = 1"]
 
 
 def test_many_secrets_are_not_all_listed() -> None:
@@ -133,6 +161,34 @@ def test_names_are_replaced_the_same_way_every_time() -> None:
     assert _guard().screen(texts, "shop/x").texts == texts
 
 
+# ── Files that a model updates ───────────────────────────────────────────────
+
+
+def test_a_file_is_not_updated_if_something_in_it_is_replaced() -> None:
+    files = {"a.md": "mail bob@acme.com", "b.md": CODE, "c.md": "fine", "d.md": None}
+    refused = _guard(anonymize=True, scan_secrets="redact").find_changes(files, "s/x")
+    assert [*refused] == ["a.md", "b.md"]
+    assert all(isinstance(error, PlaceholderError) for error in refused.values())
+    names, secret = refused.values()
+    assert names.message == (
+        "s/x cannot update a.md: it would not see the names and addresses in it, and "
+        "write placeholders into your file."
+    )
+    assert "on this machine, or leave out --anonymize" in names.hint
+    assert "b.md: it would not see what looks like a secret (aws_key in line 2)" in (
+        secret.message
+    )
+    assert KEY not in secret.message + secret.hint
+    assert "remove it from the file" in secret.hint
+    assert "~/.devtool-ignore-secrets" in secret.hint
+    assert not _guard().find_changes({"a.md": "mail bob@acme.com"}, "s/x")
+
+
+def test_a_secret_in_a_file_stops_everything_if_the_rules_say_so() -> None:
+    with pytest.raises(SecretsDetectedError, match="aws_key in line 2 of b.md"):
+        _guard().find_changes({"a.md": "fine", "b.md": CODE}, "s/x")
+
+
 # ── Size ─────────────────────────────────────────────────────────────────────
 
 
@@ -141,7 +197,7 @@ def test_a_large_text_needs_a_confirmation() -> None:
     small = guard.screen({"a": "word " * 100}, "shop/x")
     assert (small.size, small.tokens) == (500, 100)
     guard.refuse_unconfirmed(small, "shop/x")
-    assert guard.needs_confirmation(small, margin=1)
+    assert guard.needs_confirmation(replace(small, added=1))
     large = guard.screen({"a": "word " * 100, "b": "é"}, "shop/x")
     assert large.size == 502
     with pytest.raises(ConfirmationRequired) as caught:
@@ -150,7 +206,7 @@ def test_a_large_text_needs_a_confirmation() -> None:
     assert "--yes" in caught.value.hint
     sure = _guard(confirm_above_tokens=100, confirmed=True)
     sure.refuse_unconfirmed(large, "shop/x")
-    assert not sure.needs_confirmation(large, margin=1000)
+    assert not sure.needs_confirmation(replace(large, added=1000))
 
 
 def test_what_is_sent_several_times_counts_several_times() -> None:
@@ -159,8 +215,23 @@ def test_what_is_sent_several_times_counts_several_times() -> None:
     assert outgoing.tokens == 4 * estimate_tokens("word " * 30)
     assert guard.needs_confirmation(outgoing)
     twice = guard.screen({"a": "word " * 10}, "shop/x", requests=2)
-    assert not guard.needs_confirmation(twice, margin=40)
-    assert guard.needs_confirmation(twice, margin=41)
+    assert twice.size == 100
+    assert not guard.needs_confirmation(replace(twice, added=40))
+    assert guard.needs_confirmation(replace(twice, added=41))
+
+
+def test_what_only_one_request_has_counts_once() -> None:
+    """The question shows the same number that is compared with the limit."""
+    guard = _guard(confirm_above_tokens=100)
+    texts = {"code": "word " * 10, "one": "word " * 20, "two": "word " * 15}
+    screened = guard.screen(texts, "shop/x", requests=4)
+    outgoing = replace(screened, once=frozenset({"one", "two"}), added=5)
+    assert outgoing.size == 5 * (4 * 10 + 20 + 15)
+    assert outgoing.tokens == 4 * (10 + 5) + 20 + 15
+    assert not guard.needs_confirmation(outgoing)
+    more = replace(outgoing, added=7)
+    assert guard.needs_confirmation(more)
+    assert "about 103 tokens" in guard.ask_for_consent(more, "shop/x").message
 
 
 # ── In front of a model ──────────────────────────────────────────────────────

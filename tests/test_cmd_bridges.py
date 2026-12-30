@@ -47,6 +47,7 @@ def _change_branch(project: Path, mocker: Any, diff: str) -> None:
     git = "devtool.utils.git_utils"
     mocker.patch(f"{git}.get_branch_diff", return_value=(diff, "main"))
     mocker.patch(f"{git}.get_branch_files", return_value=[project / "a.py"])
+    mocker.patch("devtool.container.read_old_files", return_value=[])
 
 
 def _config(type: str, program: FakeProgram, *, accepted: bool = True) -> str:

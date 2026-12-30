@@ -37,7 +37,7 @@ class ConfigFile:
 
     ``of_project`` tells whether it belongs to a project, and not to the user. ``ignored``
     lists the settings that mean nothing: those that only an old file may have, and those
-    that a project cannot decide.
+    that a project cannot decide. ``commit`` is where it was found, if not on the disk.
     """
 
     path: Path
@@ -47,11 +47,16 @@ class ConfigFile:
     of_project: bool = False
     legacy: bool = False
     ignored: tuple[str, ...] = ()
+    commit: str = ""
 
     @property
     def label(self) -> str:
         """The path of the file, in a short form for messages."""
-        return short_path(self.path)
+        label = short_path(self.path)
+        if not self.commit:
+            return label
+        is_last = self.commit == "HEAD"
+        return f"{label} in {'the last commit' if is_last else f'commit {self.commit[:7]}'}"
 
     def locate(self, path: KeyPath) -> str:
         """Name the file, and the line of a setting if the file has it as such."""
@@ -122,6 +127,35 @@ def find_rules(places: Iterable[Path]) -> list[Path]:
         for above in (path, *path.parents)
     }
     return _config_files(sorted(around, key=lambda path: (len(path.parts), path)))
+
+
+def read_old_rules(
+    places: Iterable[Path], old: Iterable[tuple[Path, str, bytes]]
+) -> list[ConfigFile]:
+    """Read the config files that were around *places* in a commit.
+
+    Args:
+        places: The files whose old content is about to be sent.
+        old: The path of each config file, its commit, and what it contains there.
+    """
+    around = {above for place in places for above in place.parents}
+    return [
+        _read_old(path, commit, raw)
+        for path, commit, raw in old
+        if path.parent in around
+    ]
+
+
+def _read_old(path: Path, commit: str, raw: bytes) -> ConfigFile:
+    """Read a file of a commit. If that is not possible, it counts as the strictest one.
+
+    Nobody can correct it anymore, so an error would not help.
+    """
+    try:
+        file = _check(path, raw, of_project=True)
+    except ConfigError:
+        file = ConfigFile(path, "", "", {"privacy": {"mode": "local-only"}}, True)
+    return replace(file, commit=commit)
 
 
 def _config_files(folders: Iterable[Path]) -> list[Path]:
