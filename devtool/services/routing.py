@@ -1,0 +1,190 @@
+"""Decides which model does each kind of work, and whether it may (RFC 028 §5.1).
+
+Everything here is pure: the config and the selections are read elsewhere.
+"""
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from ..config.model import (
+    BUILTIN_OPTIONS,
+    Config,
+    ModelRef,
+    Selection,
+    Source,
+)
+from ..config.providers import PRESETS, ProviderConfig
+from ..config.references import (
+    Target,
+    config_route,
+    find_profile,
+    provider_target,
+    resolve_reference,
+)
+from ..errors import CloudConsentRequired, PolicyError
+from ..interfaces import GenerationOptions
+
+_SAVED = {"repo": "devtool use, this repository", "global": "devtool use, global"}
+_SETTINGS: dict[Source, tuple[str, str, str]] = {  # for a model, a provider, a profile
+    "flags": ("-m", "--provider", "--profile"),
+    "env": ("DEVTOOL_MODEL", "DEVTOOL_PROVIDER", "DEVTOOL_PROFILE"),
+}
+
+
+@dataclass(frozen=True)
+class Route:
+    """The model for one purpose, and what chose it."""
+
+    purpose: str
+    provider: ProviderConfig
+    model: str
+    options: GenerationOptions
+    origin: str
+
+    @property
+    def label(self) -> str:
+        """The unambiguous name of the model, which ``-m`` also accepts."""
+        return f"{self.provider.name}/{self.model}"
+
+
+def resolve_route(
+    purpose: str, config: Config, selections: Sequence[Selection] = ()
+) -> Route:
+    """Find the model for *purpose*. This does not check that it may be used.
+
+    Args:
+        purpose: The kind of work.
+        config: The merged config, which decides if no selection does.
+        selections: What the user asks for instead, the strongest first.
+
+    Raises:
+        ConfigError: If a name leads nowhere.
+    """
+    for selection in selections:
+        chosen = _choose(selection, purpose, config)
+        if chosen:
+            (provider, model), part = chosen
+            origin = _name_origin(selection, part)
+            break
+    else:
+        provider, model, origin = config_route(purpose, config)
+    options = _merge_options(purpose, provider, model, config)
+    return Route(purpose, provider, model, options, origin)
+
+
+def check_route(route: Route, config: Config) -> None:
+    """Refuse a route that the privacy rules forbid.
+
+    Raises:
+        PolicyError: If the work may not go there.
+        CloudConsentRequired: If the user has not allowed cloud providers.
+    """
+    provider, privacy = route.provider, config.privacy
+    where, details = provider.locality, {"provider_name": provider.name}
+    if privacy.local_only_by and where != "local":
+        place = "in the cloud" if where == "cloud" else "on another machine"
+        raise PolicyError(
+            f"{route.label} is {place}, but {privacy.local_only_by} allows only models "
+            f"on this one (purpose: {route.purpose}).",
+            hint=f"Choose a local model: -m {route.purpose}=ollama/<model>.",
+            **details,
+        )
+    if where != "cloud":
+        return
+    if privacy.cloud_forbidden_by:
+        raise PolicyError(
+            f"{route.label} is in the cloud, but {privacy.cloud_forbidden_by} forbids "
+            f"that (purpose: {route.purpose}).",
+            hint=f"Choose a local model: -m {route.purpose}=ollama/<model>.",
+            **details,
+        )
+    if route.purpose == "embedding":
+        raise PolicyError(
+            f"{route.label} is in the cloud. An index sends whole repositories, so "
+            "devtool computes embeddings only on this machine or your network.",
+            hint="Choose a local model: -m embedding=ollama/nomic-embed-text.",
+            **details,
+        )
+    if not privacy.cloud_allowed:
+        hint = "To allow it, set allow_cloud = true under [privacy] in your own config."
+        if provider.name in PRESETS and provider.name not in config.providers:
+            hint += (
+                f" If you meant a model called {provider.name}, write "
+                f"{config.default_provider}/{provider.name}."
+            )
+        raise CloudConsentRequired(
+            f"{route.label} is in the cloud: your code would go to "
+            f"{provider.host or provider.name}.",
+            hint=hint,
+            **details,
+        )
+
+
+def find_unused(
+    selection: Selection, purposes: Iterable[str], config: Config
+) -> list[str]:
+    """List the flags that change nothing for a command which uses *purposes*."""
+    used = {_choose_part(selection, purpose, config) for purpose in purposes}
+    flags = {
+        **{name: f"-m {name}={ref}" for name, ref in selection.models.items()},
+        "model": f"-m {selection.model}" if selection.model else "",
+        "provider": f"--provider {selection.provider}" if selection.provider else "",
+        "profile": f"--profile {selection.profile}" if selection.profile else "",
+    }
+    return [flag for part, flag in flags.items() if flag and part not in used]
+
+
+# ── One selection ────────────────────────────────────────────────────────────
+
+
+def _choose_part(selection: Selection, purpose: str, config: Config) -> str:
+    """Tell which part of *selection* decides for *purpose*, or return ""."""
+    if purpose in selection.models:
+        return purpose
+    if purpose != "embedding":  # an index only works with the model that built it
+        if selection.model:
+            return "model"
+        if selection.provider:
+            return "provider"
+    if selection.profile and purpose in find_profile(selection.profile, config):
+        return "profile"
+    return ""
+
+
+def _name_origin(selection: Selection, part: str) -> str:
+    if selection.source in _SAVED:
+        return _SAVED[selection.source]
+    by_model, by_provider, by_profile = _SETTINGS[selection.source]
+    if part == "profile":
+        return f"{by_profile} {selection.profile}"
+    return by_provider if part == "provider" else by_model
+
+
+def _choose(
+    selection: Selection, purpose: str, config: Config
+) -> tuple[Target, str] | None:
+    part = _choose_part(selection, purpose, config)
+    if not part:
+        return None
+    if part == "provider":
+        return provider_target(selection.provider, purpose, config), part
+    ref: ModelRef = selection.model
+    if part == "profile":
+        ref = find_profile(selection.profile, config)[purpose]
+    elif part != "model":
+        ref = selection.models[purpose]
+    return resolve_reference(ref, purpose, config), part
+
+
+def _merge_options(
+    purpose: str, provider: ProviderConfig, model: str, config: Config
+) -> GenerationOptions:
+    """Combine the options field by field. The purpose decides first, then the model."""
+    options = config.options.get(purpose, GenerationOptions())
+    for weaker in (
+        config.model_options.get(f"{provider.name}/{model}"),
+        provider.options,
+        BUILTIN_OPTIONS.get(purpose),
+    ):
+        options = options.with_defaults(weaker or GenerationOptions())
+    return options

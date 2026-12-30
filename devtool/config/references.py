@@ -1,5 +1,7 @@
 """From the name of a model to a provider and one of its models (RFC 028 §5)."""
 
+from collections.abc import Mapping
+
 from ..errors import ConfigError
 from .model import BUILTIN_PROVIDER, Config, ModelRef, RouteConfig
 from .providers import SERVED_MODEL, ProviderConfig
@@ -20,18 +22,18 @@ def resolve_reference(ref: ModelRef, purpose: str, config: Config) -> Target:
     if isinstance(ref, str):
         ref = config.aliases.get(ref, ref)
     if isinstance(ref, RouteConfig):
-        return _served(find_provider(ref.provider, config), ref.model, purpose)
+        return _served(find_provider(ref.provider, config), ref.model, purpose, config)
     if ref in config.profiles:
         raise ConfigError(
             f"{ref} is a profile, not a model.", hint=f"Use --profile {ref}."
         )
     provider = config.provider(ref)
     if provider:
-        return _pick(provider, purpose)
+        return _pick(provider, purpose, config)
     name, _, model = ref.partition("/")
     provider = config.provider(name) if model else None
     if provider:
-        return _served(provider, model, purpose)
+        return _served(provider, model, purpose, config)
     return find_provider(config.default_provider, config), ref
 
 
@@ -59,9 +61,24 @@ def find_provider(name: str, config: Config) -> ProviderConfig:
     )
 
 
+def find_profile(name: str, config: Config) -> Mapping[str, ModelRef]:
+    """Return the models of the profile called *name*.
+
+    Raises:
+        ConfigError: If there is none.
+    """
+    if name in config.profiles:
+        return config.profiles[name]
+    known = ", ".join(sorted(config.profiles)) or "none"
+    raise ConfigError(
+        f"The profile {name!r} is not defined.",
+        hint=f"Yours: {known}. Add others under [profiles.<name>] in .devtool.toml.",
+    )
+
+
 def provider_target(name: str, purpose: str, config: Config) -> Target:
     """Return the provider called *name*, with its own model for *purpose*."""
-    return _pick(find_provider(name, config), purpose)
+    return _pick(find_provider(name, config), purpose, config)
 
 
 def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str]:
@@ -87,25 +104,34 @@ def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str
     if purpose == "embedding" and not provider.model_for(purpose):
         provider = find_provider(BUILTIN_PROVIDER, config)
     origin = "config" if provider.name in config.providers else "built-in"
-    return *_pick(provider, purpose), origin
+    return *_pick(provider, purpose, config), origin
 
 
-def _served(provider: ProviderConfig, model: str, purpose: str) -> Target:
+def _served(
+    provider: ProviderConfig, model: str, purpose: str, config: Config
+) -> Target:
     """Replace the model ``default``, which leaves the choice to the provider."""
     if model != SERVED_MODEL:
         return provider, model
     if not provider.model_for(purpose) and provider.type != "ollama":
         return provider, SERVED_MODEL
-    return _pick(provider, purpose)
+    return _pick(provider, purpose, config)
 
 
-def _pick(provider: ProviderConfig, purpose: str) -> Target:
+def _pick(provider: ProviderConfig, purpose: str, config: Config) -> Target:
     """Return *provider* with its own model for *purpose*."""
     pick = provider.model_for(purpose)
     if pick:
         return provider, pick
+    hint = (
+        f"Name one: {provider.name}/<model>. Or add {purpose} to its models, under "
+        f"[providers.{provider.name}] in .devtool.toml."
+    )
+    if provider.name not in config.providers:  # "mistral" is a vendor, and a model
+        hint += (
+            f" If you meant a model called {provider.name}, write "
+            f"{config.default_provider}/{provider.name}."
+        )
     raise ConfigError(
-        f"{provider.name} has no model for the purpose '{purpose}'.",
-        hint=f"Name one: {provider.name}/<model>. Or add {purpose} to its models, "
-        f"under [providers.{provider.name}] in .devtool.toml.",
+        f"{provider.name} has no model for the purpose '{purpose}'.", hint=hint
     )

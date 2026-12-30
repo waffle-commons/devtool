@@ -342,6 +342,8 @@ class _Routes:
             keep_alive = self._keep_alive(connection)
             if keep_alive is not None:
                 definition["keep_alive"] = keep_alive
+        else:
+            definition["max_output_tokens"] = -1  # only Ollama had a limit
         self.reaches_cloud = self.reaches_cloud or where == "cloud"
         main_ollama = kind == "ollama" and url == self._ollama_url.rstrip("/")
         name = self._name(kind, url, plain=main_ollama and self._user is None)

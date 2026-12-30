@@ -156,9 +156,8 @@ def tighten(
         rules = project.data.get("privacy", {})
         if rules.get("mode") == "local-only" and not privacy.local_only_by:
             privacy = replace(privacy, mode="local-only", local_only_by=project.label)
-        if rules.get("allow_cloud") is False:
-            mode = "local-first" if privacy.mode == "cloud-allowed" else privacy.mode
-            privacy = replace(privacy, allow_cloud=False, mode=mode)
+        if rules.get("allow_cloud") is False and not privacy.cloud_forbidden_by:
+            privacy = replace(privacy, cloud_forbidden_by=project.label)
         if rules.get("mode") == "local-first" and privacy.mode == "cloud-allowed":
             privacy = replace(privacy, mode="local-first")
         if rules.get("allow_cloud") or rules.get("mode") == "cloud-allowed":

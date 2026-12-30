@@ -133,6 +133,9 @@ def build(merged: Merged) -> Config:
         origins={path: file.label for path, file in merged.origins.items()},
     )
     problems += _find_misfits(config, set(data.get("providers", {})))
+    if privacy.get("mode") == "cloud-allowed" and privacy.get("allow_cloud") is False:
+        message = 'This contradicts mode = "cloud-allowed".'
+        problems.append(Problem(("privacy", "allow_cloud"), message))
     raise_problems(problems, merged.locate)
     for name, provider in providers.items():
         file = merged.origins.get(("providers", name, "api_key"))
@@ -201,7 +204,7 @@ def _build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         api_key=declared.get("api_key", "" if url else base.api_key),
         declared_locality=declared.get("locality"),
         models={**base.models, **declared.get("models", {})},
-        options=_to_options(declared),
+        options=_to_options(declared).with_defaults(base.options),
         keep_alive=declared.get("keep_alive", base.keep_alive),
         request_timeout=declared.get("request_timeout"),
     )
@@ -268,6 +271,13 @@ def _find_misfits(config: Config, declared: set[str]) -> list[Problem]:
             check(path, f"{ref} is a profile, not a model.")
         elif path[0] == "aliases" and ref in config.aliases:
             check(path, f"{ref} is an alias too. Name the model itself.")
+    for name in config.model_options:
+        provider, _, model = name.partition("/")
+        if not model or not is_known(provider):
+            message = (
+                "Name the model as <provider>/<model>, with one of your providers."
+            )
+            check(("model_options", name), message)
     return problems
 
 

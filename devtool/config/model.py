@@ -19,6 +19,7 @@ BUILTIN_OPTIONS: Mapping[str, GenerationOptions] = {
 }
 
 PrivacyMode = Literal["local-only", "local-first", "cloud-allowed"]
+Source = Literal["flags", "env", "repo", "global"]
 
 
 @dataclass(frozen=True)
@@ -44,19 +45,21 @@ def to_ref(value: Any) -> ModelRef:
 class PrivacyConfig:
     """What may leave this machine.
 
-    ``local_only_by`` names the file or variable that allows local models only. It wins
-    over everything else.
+    ``local_only_by`` names the file or variable that allows only models on this machine,
+    and ``cloud_forbidden_by`` the project file that forbids the cloud. Both win over the
+    user's consent.
     """
 
     mode: PrivacyMode = "local-first"
     allow_cloud: bool = False
     local_only_by: str = ""
+    cloud_forbidden_by: str = ""
 
     @property
     def cloud_allowed(self) -> bool:
-        """Whether the user agreed to send code to cloud providers."""
+        """Whether code may go to cloud providers."""
         consent = self.allow_cloud or self.mode == "cloud-allowed"
-        return consent and not self.local_only_by
+        return consent and not (self.local_only_by or self.cloud_forbidden_by)
 
 
 @dataclass(frozen=True)
@@ -67,7 +70,7 @@ class Selection:
     ``profile``.
     """
 
-    source: Literal["flags", "env", "repo", "global"]
+    source: Source
     models: Mapping[str, str] = field(default_factory=dict)
     model: str = ""
     provider: str = ""

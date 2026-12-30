@@ -160,6 +160,12 @@ def test_an_address_can_be_in_a_variable(
             "p is a profile, not a model",
         ),
         ("[inference]\n[routing]\nprofile = 'x'", "[routing] in the new one"),
+        (
+            "[privacy]\nmode = 'cloud-allowed'\nallow_cloud = false",
+            "line 3, privacy.allow_cloud: This contradicts mode",
+        ),
+        ("[model_options.gemma4]\ntemperature = 1", "Name the model as <provider>/<"),
+        ("[model_options.'x/y']\ntemperature = 1", "with one of your providers"),
     ],
 )
 def test_mistakes_stop_the_command(user_file: Path, text: str, message: str) -> None:
@@ -337,7 +343,7 @@ def test_devtool_local_only(
     [
         ("mode = 'local-only'", "local-only", False),
         ("mode = 'local-first'", "local-first", True),
-        ("allow_cloud = false", "local-first", False),
+        ("allow_cloud = false", "cloud-allowed", False),
         ("", "cloud-allowed", True),
     ],
 )
