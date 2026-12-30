@@ -167,6 +167,44 @@ def test_warnings_about_the_config_do_not_stop_a_command(
     assert result.exit_code == 0
     assert "in the old format" in result.stderr
     assert "in the old format" not in result.stdout
+    # First of all: it may explain what follows.
+    assert result.output.index("in the old format") < result.output.index("default →")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("sec-audit", "CODE"),
+        ("docgen", "CODE", "--type", "reference"),
+        ("testgen", "CODE"),
+        ("mock-data", "CODE"),
+        ("repo-analysis", "FOLDER"),
+        ("index", "FOLDER"),
+        ("ask", "?", "--dir", "FOLDER"),
+    ],
+    ids=lambda command: command[0],
+)
+def test_the_rules_of_a_project_hold_from_any_folder(
+    command: tuple[str, ...],
+    server: ScriptedAdapter,
+    project: Path,
+    tmp_path: Path,
+    user_file: Path,
+) -> None:
+    """Code of a client who forbids other machines stays here, wherever I call from."""
+    user_file.write_text("""
+[providers.ollama]
+base_url = "http://10.0.0.5:11434"
+""")
+    client = tmp_path / "client"
+    (client / ".git").mkdir(parents=True)
+    (client / "app.py").write_text("x = 1")
+    (client / ".devtool.toml").write_text('[privacy]\nmode = "local-only"')
+    places = {"CODE": str(client / "app.py"), "FOLDER": str(client)}
+    result = _run(*(places.get(argument, argument) for argument in command))
+    assert result.exit_code == 1
+    assert "allows only models on this one" in " ".join(result.stderr.split())
+    assert server.sent == []
 
 
 # ── The line that shows the route ────────────────────────────────────────────

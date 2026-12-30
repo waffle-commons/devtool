@@ -214,7 +214,7 @@ def test_a_stronger_choice_is_reported(
 # ── Forgetting ───────────────────────────────────────────────────────────────
 
 
-def test_forgetting(project: Path) -> None:
+def test_forgetting(project: Path, state: Path) -> None:
     _use("small")
     _use("box", "--here")
     result = _use("--reset")
@@ -224,6 +224,7 @@ def test_forgetting(project: Path) -> None:
     result = _use("--reset", "--here")
     assert _table(result)["fast"] == ("ollama/gemma4", "local", "built-in")
     assert result.stderr == ""
+    assert str(project) not in state.read_text()  # not even where I worked
 
 
 def test_forgetting_repairs_a_damaged_file(state: Path) -> None:

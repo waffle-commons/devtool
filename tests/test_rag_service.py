@@ -305,6 +305,14 @@ class TestSeveralModels:
         assert caught.value.message == message
         assert "devtool index" in caught.value.hint
 
+    def test_all_the_other_models_are_named(self, store, root):
+        for name in ("nomic", "bge"):
+            RAGService(Embedder(name), store).build_index(str(root))
+        with pytest.raises(IndexMismatchError) as caught:
+            RAGService(Embedder("mxbai"), store).find_index(str(root))
+        for label in ("ollama/nomic:latest", "ollama/bge:latest"):
+            assert label in caught.value.message
+
     @pytest.mark.parametrize("name", ["nomic", "nomic:latest", "Nomic"])
     def test_names_that_are_the_same_for_ollama(self, store, root, name):
         RAGService(Embedder("nomic"), store).build_index(str(root))

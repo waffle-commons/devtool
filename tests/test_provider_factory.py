@@ -92,11 +92,15 @@ def test_the_key_and_the_timeout_of_a_provider(
 ) -> None:
     monkeypatch.setenv("WORK_KEY", "s3cret")
     provider = _change(provider, api_key="ENV:WORK_KEY", request_timeout=900)
-    server.script = [reply(body={"embedding": [0.1], "data": [{"embedding": [0.1]}]})]
+    chat = {"response": "Hi", "choices": [{"message": {"content": "Hi"}}]}
+    vectors = {"embedding": [0.1], "data": [{"embedding": [0.1]}]}
+    server.script = [reply(body=chat), reply(body=vectors)]
+    llm = build_language_model(provider, "chat", LIMITS, timeout=42)
+    assert llm.generate("question", "system") == "Hi"
     assert build_embedding_model(provider, "embed", timeout=42).embed("text") == [0.1]
-    request, options = server.sent[0]
-    assert request.headers["Authorization"] == "Bearer s3cret"
-    assert options["timeout"] == (10, 900)
+    for request, options in server.sent:
+        assert request.headers["Authorization"] == "Bearer s3cret"
+        assert options["timeout"] == (10, 900)
 
 
 @pytest.mark.parametrize("build", [build_language_model, build_embedding_model])

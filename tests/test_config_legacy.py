@@ -12,6 +12,7 @@ from devtool.config.model import PURPOSES, Config, PrivacyConfig
 from devtool.config.references import config_route
 from devtool.errors import ConfigError
 from devtool.interfaces import GenerationOptions
+from devtool.services.routing import resolve_route
 
 OLD = "is in the old format. It still works; `devtool config migrate` converts it."
 
@@ -398,6 +399,17 @@ temperature = 1
     )
 
 
+def test_only_ollama_had_an_output_limit(user_file: Path) -> None:
+    """Without one, a long answer of another server is still complete."""
+    user_file.write_text(EXAMPLE_4 + 'review = { provider = "ollama", model = "x" }')
+    config = load_config()
+    limits = {
+        purpose: resolve_route(purpose, config).options.max_output_tokens
+        for purpose in ("default", "fast", "review")
+    }
+    assert limits == {"default": -1, "fast": -1, "review": 4096}
+
+
 # ── The old file of a project ────────────────────────────────────────────────
 
 
@@ -449,3 +461,4 @@ def test_an_old_project_file_cannot_move_the_work(
     assert "models.default" in refusal
     assert "(openai is not one of your providers)" in refusal
     assert "the project defines openai itself" not in refusal
+    assert not [w for w in after.warnings if "cannot allow cloud" in w]  # nor did it

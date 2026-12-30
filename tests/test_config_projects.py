@@ -272,6 +272,21 @@ def test_even_a_trusted_project_cannot_allow_the_cloud(
     assert "cannot allow cloud providers" in config.warnings[0]
 
 
+@pytest.mark.parametrize("trusted", [False, True])
+def test_a_project_can_forbid_what_my_own_file_allows(
+    project: Path, user_file: Path, trusted: bool
+) -> None:
+    """In one file, these two settings would contradict each other. Not in two files."""
+    user_file.write_text('[privacy]\nmode = "cloud-allowed"')
+    file = project / ".devtool.toml"
+    file.write_text("[privacy]\nallow_cloud = false")
+    if trusted:
+        _trust(file)
+    privacy = load_config().privacy
+    assert not privacy.cloud_allowed
+    assert privacy.cloud_forbidden_by == ".devtool.toml"
+
+
 def test_even_a_trusted_project_cannot_contain_a_key(project: Path) -> None:
     file = project / ".devtool.toml"
     file.write_text(THEIRS.replace("ENV:TEAM_KEY", "sk-123"))
