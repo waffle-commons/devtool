@@ -119,6 +119,15 @@ def _is_key(value: Any) -> bool:
     return not value.startswith("CMD:")
 
 
+def _is_program(value: Any) -> bool:
+    """Tell whether *value* is a name to look up, or the exact place of a program.
+
+    Anything in between would depend on the current folder, and a repository can contain
+    a program of any name.
+    """
+    return is_text(value) and ("/" not in value or value.startswith("/"))
+
+
 def one_of(*choices: str) -> Value:
     """Accept only these texts."""
     listed = " or ".join(json.dumps(choice) for choice in choices)
@@ -146,6 +155,9 @@ KEY = Value(
     'a reference such as "ENV:MY_API_KEY" or "KEYCHAIN:service/account", or the key '
     "itself. A command is never run",
     _is_key,
+)
+PROGRAM = Value(
+    'the name of a program such as "claude", or its absolute path', _is_program
 )
 REFERENCE = Value(
     'a model such as "ollama/gemma3", or { provider = "ollama", model = "gemma3" }',
@@ -192,7 +204,7 @@ SCHEMA = Table(
                     "models": Table(dict.fromkeys(PURPOSES, TEXT)),
                     "keep_alive": DURATION,
                     "request_timeout": SECONDS,
-                    "binary": TEXT,
+                    "binary": PROGRAM,
                     "accept_terms": FLAG,
                     **_OPTIONS,
                 }
@@ -205,6 +217,10 @@ SCHEMA = Table(
         "model_options": Named(Table(_OPTIONS)),
     }
 )
+
+# What only the user can decide, for a provider: which program devtool may start, and that
+# its terms are accepted. In the file of a project, trusted or not, it means nothing.
+PERSONAL = ("binary", "accept_terms")
 
 
 def find_problems(data: Any, node: Node, path: KeyPath = ()) -> Iterator[Problem]:

@@ -23,6 +23,7 @@ from ..interfaces import Completion, StreamEvent, Usage
 from ..services.egress_guard import Outgoing
 from ..services.routing import Route, find_unused
 from ..stream import StreamProcessor
+from ..utils import bridge_usage
 from ..view import ReviewRenderer
 from ._errors import show_warning
 
@@ -53,6 +54,7 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
         line.append(PLACES[route.locality])
         line.append(f" ({route.origin})", style="dim")
         console.print(line)
+    _introduce_bridges(routes)
     if exact and get_config().privacy.anonymize:
         leaving = [route.label for route in routes if route.locality != "local"]
         if leaving:
@@ -67,6 +69,16 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
             get_embedding_model()
         else:
             get_language_model(purpose)
+
+
+def _introduce_bridges(routes: Iterable[Route]) -> None:
+    """Explain, the first time, what a program that works on a plan of the user means."""
+    bridge_usage.listen(show_warning)
+    for route in routes:
+        notice = bridge_usage.find_notice(route.provider)
+        if notice:
+            show_warning(notice)
+            bridge_usage.remember_notice(route.provider)
 
 
 def preflight(

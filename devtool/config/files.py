@@ -12,6 +12,7 @@ from ..errors import ConfigError
 from ..utils.path_utils import find_repo_root, real_path, short_path
 from .legacy import drop_empty, find_legacy_problems, is_legacy, upgrade
 from .schema import (
+    PERSONAL,
     SCHEMA,
     KeyPath,
     Problem,
@@ -35,7 +36,8 @@ class ConfigFile:
     """One file. ``data`` is always in the current format, whatever the file uses.
 
     ``of_project`` tells whether it belongs to a project, and not to the user. ``ignored``
-    lists the settings that mean nothing, which only an old file may have.
+    lists the settings that mean nothing: those that only an old file may have, and those
+    that a project cannot decide.
     """
 
     path: Path
@@ -191,7 +193,7 @@ def _read(path: Path, *, of_project: bool) -> ConfigFile:
     file = ConfigFile(path, text, digest, data, of_project)
     if not legacy:
         raise_problems(wrong, file.locate)
-        return file
+        return _without_personal(file) if of_project else file
     raise_problems(wrong, file.locate, hint=_OLD_HINT)
     ignored = tuple(
         f"{file.locate(p.path)}: {format_path(p.path)} is ignored. {p.message}"
@@ -199,6 +201,24 @@ def _read(path: Path, *, of_project: bool) -> ConfigFile:
     )
     data = upgrade(data, of_project=of_project)
     return replace(file, data=data, legacy=True, ignored=ignored)
+
+
+def _without_personal(file: ConfigFile) -> ConfigFile:
+    """Remove what a project cannot decide, so that nothing can use it by mistake."""
+    providers: dict[str, dict[str, Any]] = {}
+    ignored = []
+    for name, declared in file.data.get("providers", {}).items():
+        providers[name] = {k: v for k, v in declared.items() if k not in PERSONAL}
+        for setting in (key for key in declared if key in PERSONAL):
+            path = ("providers", name, setting)
+            ignored.append(
+                f"{file.locate(path)}: {format_path(path)} is ignored. It only counts in "
+                "your own config."
+            )
+    if not ignored:
+        return file
+    data = {**file.data, "providers": providers}
+    return replace(file, data=data, ignored=(*file.ignored, *ignored))
 
 
 def list_notes(file: ConfigFile) -> list[str]:

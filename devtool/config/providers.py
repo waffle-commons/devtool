@@ -14,14 +14,13 @@ from urllib.parse import urlsplit
 from ..errors import ConfigError
 from ..interfaces import GenerationOptions, Locality
 from ..utils.http_transport import classify_host
+from .bridges import BRIDGES, Bridge
 
 # The types that have an adapter. The others are part of the format already, so that a
 # config written for a later version still loads.
-AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic")
+AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic", *BRIDGES)
 PROVIDER_TYPES = (
     *AVAILABLE_TYPES,
-    "claude_code",
-    "antigravity",
     "inprocess",
 )
 
@@ -37,6 +36,7 @@ class ProviderConfig:
     ``models`` is the provider's pick per purpose. ``api_key`` stays as written in the
     config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used.
     ``allow_insecure_http`` accepts that others can read what is sent on its way.
+    ``binary`` and ``accept_terms`` are for a bridge, which starts a program instead.
     """
 
     name: str
@@ -51,10 +51,19 @@ class ProviderConfig:
     request_timeout: float | None = None
     max_tokens_field: str = "max_tokens"
     allow_insecure_http: bool = False
+    binary: str = ""
+    accept_terms: bool = False
+
+    @property
+    def bridge(self) -> Bridge | None:
+        """The command line tool that this provider starts, if it is a bridge."""
+        return BRIDGES.get(self.type)
 
     @property
     def host(self) -> str:
         """The host of the endpoint, or an empty string."""
+        if self.bridge:
+            return self.bridge.host
         return urlsplit(self.base_url).hostname or ""
 
     @property
@@ -75,7 +84,8 @@ class ProviderConfig:
             _, host, port, _ = server.address
             is_here = classify_host(host) == "local"
             places.append(("localhost" if is_here else host, port))
-        return bool(self.host) and places[0] == places[1]
+        has_address = bool(self.host) and not self.bridge
+        return has_address and places[0] == places[1]
 
     def as_far_as(self, others: Iterable["ProviderConfig"]) -> "ProviderConfig":
         """Return this server, no nearer than *others* that are at the same place."""
@@ -88,6 +98,10 @@ class ProviderConfig:
     @property
     def locality(self) -> Locality:
         """Where the code goes. A gateway counts as cloud, because it may forward it."""
+        if (
+            self.bridge
+        ):  # the program is here, but the model is not, whatever is declared
+            return "cloud"
         if self.declared_locality:
             return self.declared_locality
         return "cloud" if self.gateway else classify_host(self.host)
@@ -99,7 +113,7 @@ class ProviderConfig:
     @property
     def may_be_nearer(self) -> bool:
         """Whether it counts as cloud only because nothing tells where the code ends."""
-        if self.declared_locality or self.locality != "cloud":
+        if self.bridge or self.declared_locality or self.locality != "cloud":
             return False
         return self.gateway or self.host not in {"", *_VENDOR_HOSTS}
 
@@ -108,12 +122,22 @@ class ProviderConfig:
         """Why this provider cannot be used, or an empty string."""
         if self.type not in AVAILABLE_TYPES:
             return f"this version of devtool has no support for the type {self.type}."
+        if self.bridge:
+            return "" if self.accept_terms else self._ask_for_consent(self.bridge)
         if self.base_url.startswith("ENV:"):
             variable = self.base_url.removeprefix("ENV:")
             return f"its base_url is in the variable {variable}, which is not set."
         if not self.base_url:
             return "it has no fixed address, so it needs a base_url."
         return ""
+
+    def _ask_for_consent(self, bridge: Bridge) -> str:
+        return (
+            f"you have not accepted the terms for using {bridge.title} this way. Read "
+            f"{bridge.terms}, then write under [providers.{self.name}] in your own "
+            f'config: type = "{self.type}" and accept_terms = true. In the file of a '
+            "project it does not count."
+        )
 
     def check(self) -> None:
         """Make sure that this provider can be used.

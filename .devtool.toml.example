@@ -79,6 +79,22 @@ embedding = "nomic-embed-text:latest"
 #api_key = "ENV:GROQ_WORK_KEY"
 #models = { default = "openai/gpt-oss-20b" }
 
+# Claude Code and Antigravity work on the plan of your account. devtool starts the program
+# that you have installed and signed in to, without its tools. This is experimental, and
+# your code leaves this machine. Read the terms first, then accept them here:
+#   https://code.claude.com/docs/en/legal-and-compliance
+#   https://antigravity.google/terms
+# accept_terms and binary only count in your own config, not in the one of a project.
+#[providers.claude]
+#type = "claude_code"
+#accept_terms = true
+#models = { default = "sonnet", fast = "haiku" }
+
+#[providers.agy]
+#type = "antigravity"
+#accept_terms = true
+#binary = "/opt/tools/agy"      # only needed if the program is not in your PATH
+
 
 # ── Which one to use ─────────────────────────────────────────────────────────
 
@@ -151,7 +167,7 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 #
 # For the models of Anthropic, max_output_tokens includes their reasoning, so it is 32000
 # unless you set it. "reasoning" says how much they reason: off, low, medium, high or max.
-# Other providers do not use that setting yet.
+# Claude Code knows it too. Other providers do not use that setting yet.
 #[options.default]
 #max_output_tokens = 4096
 #context_window = 8192

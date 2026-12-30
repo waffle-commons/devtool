@@ -89,6 +89,8 @@ def _list_provider(
         yield (*path, "api_key"), provider.api_key
     if provider.allow_insecure_http:
         yield (*path, "allow_insecure_http"), True
+    if provider.binary:
+        yield (*path, "binary"), provider.binary
     if provider.keep_alive is not None:
         yield (*path, "keep_alive"), provider.keep_alive
     for purpose, model in provider.models.items():
