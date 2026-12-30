@@ -6,7 +6,7 @@ established patterns from test_cmd_commit.py and test_cmd_pre_review.py.
 Strategy:
 - Mock all external dependencies (git, Ollama, FAISS via container DI)
 - Use CliRunner to invoke actual Typer commands (end-to-end UI tests)
-- Patch container functions (get_config, get_rag_service, get_generation_service)
+- Patch container functions (get_rag_service, get_generation_service)
 - Mock the generation service with real stream events
 - Use tmp_path fixture for temporary directories
 - Leverage fake_embedder, fake_store from conftest.py
@@ -22,24 +22,12 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-
-
-def _make_config() -> Config:
-    """Create a test Config object."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        embedding_model="test-embed",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 def _make_rag_service_mock(
@@ -86,10 +74,7 @@ class TestIndexCommand:
         """Test that index_cmd successfully builds a new index."""
         mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=42)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -104,10 +89,7 @@ class TestIndexCommand:
             update_index_ret=(5, 2, 35),
         )
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 0
@@ -121,10 +103,7 @@ class TestIndexCommand:
         """Test that --update fails when no index exists yet."""
         mock_rag = _make_rag_service_mock(has_index_ret=False)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 1
@@ -134,10 +113,7 @@ class TestIndexCommand:
         """Test that a warning is emitted when no source files match."""
         mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=0)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -148,10 +124,7 @@ class TestIndexCommand:
         mock_rag = _make_rag_service_mock(build_index_ret=15)
         target_dir = str(tmp_path / "subdir")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", target_dir])
 
         assert result.exit_code == 0
@@ -174,10 +147,7 @@ class TestIndexCommand:
         mock_rag.has_index.return_value = False
         mock_rag.build_index.side_effect = mock_build_with_progress
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -191,10 +161,7 @@ class TestIndexCommand:
         mock_rag.has_index.return_value = True
         mock_rag.update_index.side_effect = FileNotFoundError("Path not found")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 1
@@ -220,7 +187,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("The answer is that the code does X.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -241,10 +207,7 @@ class TestAskCommand:
             "No vector index found. Run `devtool index` first."
         )
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "What is the main function?"])
 
         assert result.exit_code == 1
@@ -271,7 +234,6 @@ class TestAskCommand:
         os.utime(str(metadata_file), (old_time, old_time))
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -301,7 +263,6 @@ class TestAskCommand:
         os.utime(str(metadata_file), (recent_time, recent_time))
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -318,7 +279,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -338,7 +298,6 @@ class TestAskCommand:
         target_dir = "/some/custom/path"
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -355,7 +314,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock()
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -373,7 +331,6 @@ class TestAskCommand:
         mock_gen.rag_ask_stream.return_value = failing(EmptyAnswerError("No text."))
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -411,7 +368,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("The answer uses functions from both files.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -434,10 +390,7 @@ class TestAskCommandErrorHandling:
         mock_rag = MagicMock()
         mock_rag.search.side_effect = ProviderUnavailable("Connection failed")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?"])
 
         assert result.exit_code == 1
@@ -460,7 +413,6 @@ class TestAskCommandErrorHandling:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -491,7 +443,6 @@ class TestAskCommandErrorHandling:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -525,10 +476,7 @@ class TestAskCommandErrorHandling:
             ],  # Second call with max_distance=999 (all results)
         ]
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?", "--threshold", "0.3"])
 
         assert result.exit_code == 0

@@ -31,6 +31,11 @@ def show_error(error: DevtoolError) -> None:
     )
 
 
+def show_warning(message: str) -> None:
+    """Print something that the user should know, but that stops nothing."""
+    err_console.print(Text(f"⚠ {message}", style="yellow"))
+
+
 def handle_errors[**P](command: Callable[P, None]) -> Callable[P, None]:
     """Make a command show an expected failure and exit with 1, without a traceback."""
 

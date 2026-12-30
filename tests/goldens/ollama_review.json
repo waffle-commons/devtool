@@ -8,6 +8,7 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
+        "model": "m-review",
         "prompt": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n",
         "system": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.",
         "stream": true,
@@ -15,8 +16,7 @@
           "num_ctx": 12000,
           "num_predict": 4002
         },
-        "keep_alive": "7m",
-        "model": "m-review"
+        "keep_alive": "7m"
       }
     }
   ]

@@ -5,7 +5,7 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://openai.test:8000/v1/chat/completions",
+      "url": "http://localhost:8000/v1/chat/completions",
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-coding",

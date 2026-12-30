@@ -38,7 +38,7 @@ class OllamaLanguageModel(ILanguageModel):
         model: str,
         *,
         options: GenerationOptions = GenerationOptions(),
-        keep_alive: str | None = None,
+        keep_alive: str | int | None = None,
     ) -> None:
         self.info = _model_info(http, model, Capabilities(list_models=True))
         self._http = http
@@ -99,7 +99,11 @@ class OllamaEmbeddingModel(IEmbeddingModel):
     """
 
     def __init__(
-        self, http: HttpTransport, model: str, *, keep_alive: str | None = None
+        self,
+        http: HttpTransport,
+        model: str,
+        *,
+        keep_alive: str | int | None = None,
     ) -> None:
         capabilities = Capabilities(streaming=False, embeddings=True)
         self.info = _model_info(http, model, capabilities)

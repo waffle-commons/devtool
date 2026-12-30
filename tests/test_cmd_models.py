@@ -1,0 +1,293 @@
+"""Tests for choosing a model on the command line, and for the line that shows it."""
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from devtool.main import app
+
+from .http_fakes import ScriptedAdapter, reply
+
+runner = CliRunner()
+
+CHAT = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+LLM_COMMANDS = (
+    "commit",
+    "review",
+    "sec-audit",
+    "docgen",
+    "testgen",
+    "repo-analysis",
+    "index",
+    "ask",
+    "mock-data",
+    "debug-ollama",
+)
+
+
+def _run(*arguments: str) -> Result:
+    return runner.invoke(app, list(arguments))
+
+
+@pytest.fixture
+def ask_model(
+    server: ScriptedAdapter, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Run a command that asks the default model something, whatever API it has."""
+    monkeypatch.setenv("COLUMNS", "200")
+    (project / "schema.sql").write_text("CREATE TABLE t (id INT);")
+
+    def run(*options: str, before: tuple[str, ...] = ()) -> Result:
+        server.script = [reply(body={"response": "ok", **CHAT})]
+        return _run(*before, "mock-data", "schema.sql", *options)
+
+    return run
+
+
+# ── Options ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", [(), *((name,) for name in LLM_COMMANDS)])
+def test_every_command_has_the_options(
+    command: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    result = _run(*command, "--help")
+    assert result.exit_code == 0
+    for option in ("--model", "-m", "--provider", "--profile"):
+        assert option in result.output
+
+
+def test_the_model_of_a_run(ask_model: Any, server: ScriptedAdapter) -> None:
+    assert ask_model().exit_code == 0
+    assert server.payload()["model"] == "gemma4"
+    result = ask_model("-m", "llama3")
+    assert result.exit_code == 0
+    assert "default → ollama/llama3 (-m)" in result.output
+    assert server.payload()["model"] == "llama3"
+    assert "default → ollama/gemma4" in ask_model().output  # nothing is remembered
+
+
+def test_options_also_work_before_the_command(
+    ask_model: Any, server: ScriptedAdapter
+) -> None:
+    assert ask_model(before=("-m", "llama3")).exit_code == 0
+    assert server.payload()["model"] == "llama3"
+    assert ask_model("-m", "phi4", before=("-m", "llama3")).exit_code == 0
+    assert server.payload()["model"] == "phi4"
+
+
+def test_a_provider_and_a_profile(
+    ask_model: Any, server: ScriptedAdapter, user_file: Path
+) -> None:
+    user_file.write_text("""
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:9000/v1"
+models = { default = "qwen" }
+[profiles.quick]
+default = "ollama/tiny"
+""")
+    result = ask_model("--provider", "box")
+    assert "default → box/qwen (--provider)" in result.output
+    assert server.sent[-1][0].url == "http://localhost:9000/v1/chat/completions"
+    result = ask_model("--profile", "quick")
+    assert "default → ollama/tiny (--profile quick)" in result.output
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_an_option_that_makes_no_sense(ask_model: Any, before: bool) -> None:
+    options = ("-m", "reviw=x")
+    result = ask_model(before=options) if before else ask_model(*options)
+    assert result.exit_code == 1
+    assert "reviw" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_an_option_without_effect_is_reported(ask_model: Any) -> None:
+    result = ask_model("-m", "review=x", "-m", "llama3")
+    assert result.exit_code == 0
+    warning = "-m review=x changes nothing here: this command uses default."
+    assert warning in result.stderr
+    assert "-m llama3" not in result.stderr
+
+
+def test_a_provider_never_moves_the_index(
+    server: ScriptedAdapter, project: Path, user_file: Path
+) -> None:
+    user_file.write_text("""
+[providers.box]
+type = "ollama"
+base_url = "http://localhost:9000"
+""")
+    result = _run("index", "--provider", "box")
+    assert "embedding → ollama/nomic-embed-text (built-in)" in result.output
+    assert "--provider box changes nothing here" in result.stderr
+
+
+# ── The config ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("command", LLM_COMMANDS)
+def test_a_mistake_in_the_config_stops_every_command_at_once(
+    command: str,
+    server: ScriptedAdapter,
+    project: Path,
+    user_file: Path,
+    mocker: Any,
+) -> None:
+    git: MagicMock = mocker.patch("devtool.utils.git_utils.stage_all")
+    user_file.write_text("[models]\nreviw = 'x'")
+    argument = {"ask": ["?"], "mock-data": ["x"], "testgen": ["x"], "docgen": ["x"]}
+    result = _run(command, *argument.get(command, []))
+    assert result.exit_code == 1
+    assert "line 2, models.reviw" in result.stderr
+    assert result.stdout == ""
+    git.assert_not_called()
+    assert server.sent == []
+
+
+def test_other_commands_work_with_a_broken_config(
+    project: Path, user_file: Path
+) -> None:
+    user_file.write_text("[models")
+    (project / "a.py").write_text("x = 1")
+    assert _run("anonymize", "a.py").exit_code == 0
+    assert _run("--help").exit_code == 0
+
+
+def test_warnings_about_the_config_do_not_stop_a_command(
+    ask_model: Any, user_file: Path
+) -> None:
+    user_file.write_text('[ollama]\nendpoint = "http://localhost:11434"')
+    result = ask_model()
+    assert result.exit_code == 0
+    assert "in the old format" in result.stderr
+    assert "in the old format" not in result.stdout
+
+
+# ── The line that shows the route ────────────────────────────────────────────
+
+ELSEWHERE = """
+[privacy]
+allow_cloud = true
+[providers.box]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+[providers.shop]
+type = "openai_compat"
+base_url = "https://api.shop.example/v1"
+"""
+
+
+def test_a_model_on_another_machine_is_marked(ask_model: Any, user_file: Path) -> None:
+    user_file.write_text(ELSEWHERE)
+    result = ask_model("-m", "box/x")
+    assert "default → box/x (network) (-m)" in result.output
+    assert "leaves your machine" not in result.output
+
+
+def test_a_model_in_the_cloud_is_marked(ask_model: Any, user_file: Path) -> None:
+    user_file.write_text(ELSEWHERE)
+    result = ask_model("-m", "shop/x")
+    assert result.exit_code == 0
+    assert "default → shop/x ☁ (-m)" in result.output
+    assert "leaves your machine" in result.stderr
+
+
+def test_a_name_is_never_read_as_markup(ask_model: Any) -> None:
+    result = ask_model("-m", "ollama/[/x]")
+    assert result.exit_code == 0
+    assert "default → ollama/[/x] (-m)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("command", "purposes"),
+    [
+        (["review", "--compare", "main"], ["review"]),
+        (["review", "--compare", "main", "--use-rag"], ["review", "embedding"]),
+        (["sec-audit", "."], ["review"]),
+        (["sec-audit", ".", "--use-rag"], ["review", "fast", "embedding"]),
+        (["docgen", "a.py"], ["coding"]),
+        (["testgen", "a.py"], ["coding"]),
+        (["testgen", "a.py", "--use-rag"], ["coding", "embedding"]),
+        (["repo-analysis", "."], ["fast", "default"]),
+        (["repo-analysis", ".", "--use-rag"], ["embedding", "default"]),
+        (["index"], ["embedding"]),
+        (["ask", "?"], ["embedding", "default"]),
+        (["mock-data", "a.sql"], ["default"]),
+        (["commit"], ["fast"]),
+    ],
+)
+def test_a_command_that_lacks_a_key_does_nothing(
+    command: list[str],
+    purposes: list[str],
+    server: ScriptedAdapter,
+    project: Path,
+    user_file: Path,
+    mocker: Any,
+) -> None:
+    """All that it needs is checked first, even what it would only use at the end."""
+    git = mocker.patch("devtool.utils.git_utils.stage_all")
+    for purpose in purposes:
+        models = {"default": "ollama/gemma4", purpose: "box/x"}
+        user_file.write_text("""
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:9000/v1"
+api_key = "ENV:BOX_KEY"
+[models]
+""" + "\n".join(f'{name} = "{model}"' for name, model in models.items()))
+        result = _run(*command)
+        assert result.exit_code == 1
+        assert f"{purpose} → box/x (config)" in result.stdout
+        assert "BOX_KEY" in result.stderr
+        assert result.stdout.count(" → ") == len(purposes)
+    git.assert_not_called()
+    assert server.sent == []
+
+
+# ── Answers that reached their limit ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("reason", "warned"), [("length", True), ("stop", False)])
+def test_an_answer_that_was_cut_is_reported(
+    server: ScriptedAdapter, project: Path, reason: str, warned: bool
+) -> None:
+    (project / "a.py").write_text("x = 1")
+    end = f'{{"response":"- a","done":true,"done_reason":"{reason}"}}\n'
+    server.script = [reply(body=end.encode())]
+    command = ["docgen", "a.py", "--type", "reference"]
+    result = runner.invoke(app, command, input="n\n")
+    assert result.exit_code == 0
+    assert ("max_output_tokens under [options.coding]" in result.stderr) is warned
+    assert ("\n⚠ The answer stops here" in result.output) is warned
+
+
+# ── The example of RFC 017 ───────────────────────────────────────────────────
+
+
+def test_reviewing_on_a_remote_ollama(
+    server: ScriptedAdapter, project: Path, user_file: Path, mocker: Any
+) -> None:
+    """The old config accepted this, then still asked the local server."""
+    user_file.write_text("""
+[ollama]
+endpoint = "http://localhost:11434"
+[models]
+default = "gemma4"
+fast = "qwen:0.5b"
+review = { provider = "ollama", endpoint = "http://10.0.0.5:11434", model = "big:70b" }
+""")
+    git = "devtool.utils.git_utils"
+    mocker.patch(f"{git}.get_branch_diff", return_value=("+x = 1", "main"))
+    server.script = [reply(body=b'{"response":"Fine.","done":true}\n')]
+    result = _run("review", "--compare", "main")
+    assert result.exit_code == 0
+    assert "Fine." in result.output
+    [(request, _)] = server.sent
+    assert request.url == "http://10.0.0.5:11434/api/generate"
+    assert server.payload()["model"] == "big:70b"

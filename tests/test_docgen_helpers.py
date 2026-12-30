@@ -7,20 +7,17 @@ import pytest
 
 from devtool import errors
 from devtool.commands._docgen_helpers import run_single_docgen
-from devtool.config import Config
 
 from .llm_fakes import answer, failing
-
-CONFIG = Config()
 
 
 @pytest.fixture
 def docgen_stream(mocker) -> MagicMock:
     """Stand for the model. It answers with a document unless a test says otherwise."""
-    return mocker.patch(
-        "devtool.commands._docgen_helpers.llm_client.docgen_stream",
-        return_value=answer("\n\n # Guide\n\nContent. \n", thinking="hmm"),
-    )
+    service = mocker.patch("devtool.commands._docgen_helpers.get_generation_service")
+    stream: MagicMock = service.return_value.docgen_stream
+    stream.return_value = answer("\n\n # Guide\n\nContent. \n", thinking="hmm")
+    return stream
 
 
 def _run(output_dir: Path, **changes) -> dict:
@@ -31,7 +28,6 @@ def _run(output_dir: Path, **changes) -> dict:
         "stem": "example",
         "output_dir": output_dir,
         "context_hint": "A payment library",
-        "config": CONFIG,
     }
     return run_single_docgen(**{**arguments, **changes})
 
@@ -49,7 +45,6 @@ def test_shows_and_saves_a_new_document(tmp_path, docgen_stream, capsys):
         source_code="def hello(): pass",
         doc_type="tutorial",
         language="python",
-        config=CONFIG,
         context_hint="A payment library",
         existing_doc=None,
     )
@@ -75,18 +70,12 @@ def test_leaves_a_document_alone_that_it_cannot_read(tmp_path, docgen_stream, ca
     docgen_stream.assert_not_called()
 
 
-def test_loads_the_config_if_none_is_given(tmp_path, docgen_stream, mocker):
-    mocker.patch("devtool.commands._docgen_helpers.get_config", return_value=CONFIG)
-    _run(tmp_path, config=None)
-    assert docgen_stream.call_args.kwargs["config"] is CONFIG
-
-
 def test_an_empty_answer_leaves_the_old_document_alone(tmp_path, docgen_stream):
     path = tmp_path / "tutorial" / "example.md"
     path.parent.mkdir()
     path.write_text("Old content")
-    docgen_stream.return_value = answer(" ", thinking="hmm")
-    assert _run(tmp_path)["status"] == "empty"
+    docgen_stream.return_value = failing(errors.EmptyAnswerError("Nothing."))
+    assert _run(tmp_path)["status"] == "error"
     assert path.read_text() == "Old content"
 
 

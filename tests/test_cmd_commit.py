@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError
 from devtool.main import app
 
@@ -16,15 +15,6 @@ def _make_gen_service_mock(commit_msg="feat: add new feature"):
     mock_svc = MagicMock()
     mock_svc.generate_commit_message.return_value = commit_msg
     return mock_svc
-
-
-def _make_config():
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 class TestCommitCommand:
@@ -49,7 +39,6 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"], input="N\n")
         assert result.exit_code == 0
@@ -63,7 +52,6 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"], input="y\n")
         assert result.exit_code == 0
@@ -79,7 +67,6 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"])
         assert result.exit_code == 1

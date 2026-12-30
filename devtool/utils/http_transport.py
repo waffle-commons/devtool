@@ -196,6 +196,7 @@ class HttpTransport:
         read_timeout: Seconds to wait for data. While streaming, this is the longest
             silence allowed between two chunks.
         connect_timeout: Seconds to wait for the connection.
+        locality: Where the endpoint is, if its host name alone does not tell.
         allow_insecure_http: Accept plain HTTP to a host outside the local network.
         on_egress: Called before every attempt. If it raises, nothing is sent.
         session: The ``requests`` session to use.
@@ -215,6 +216,7 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         read_timeout: float = 300,
         connect_timeout: float = CONNECT_TIMEOUT,
+        locality: Locality | None = None,
         allow_insecure_http: bool = False,
         on_egress: Callable[[EgressRecord], None] | None = None,
         session: requests.Session | None = None,
@@ -231,7 +233,7 @@ class HttpTransport:
         self._base_url, self.host = self._parse_base_url(base_url)
         self._check_headers()
         self._secrets = self._collect_secrets(base_url)
-        self.locality: Locality = classify_host(self.host)
+        self.locality: Locality = locality or classify_host(self.host)
         if (
             self._base_url.startswith("http:")
             and self.locality == "cloud"
@@ -436,7 +438,8 @@ class HttpTransport:
                 ProviderTimeout,
                 f"{self.host} sent nothing for {self._timeout[1]:g} seconds.",
                 "The model may still be loading or reasoning, or the input is too large. "
-                "Raise request_timeout under [ollama] in .devtool.toml.",
+                "Raise request_timeout in .devtool.toml, under [general] or, for this "
+                f"provider only, under [providers.{self.provider_name}].",
             )
             return _AttemptFailed(error, retryable=False)
         if started:  # the server works, and so does TLS: only this answer is lost

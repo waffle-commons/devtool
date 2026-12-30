@@ -33,7 +33,7 @@ def _service(text: str = "ok", **how: str) -> tuple[GenerationService, dict]:
     models = {
         purpose: FakeLanguageModel(f"m-{purpose}", text, **how) for purpose in PURPOSES
     }
-    return GenerationService(**{f"{p}_model": m for p, m in models.items()}), models
+    return GenerationService(models.__getitem__), models
 
 
 def _run(service: GenerationService, method: str, args: tuple) -> str:
@@ -67,7 +67,8 @@ class TestEveryTask:
         service, _ = _service("", thinking="hmm", stop_reason="length")
         with pytest.raises(EmptyAnswerError, match="output limit") as caught:
             _run(service, method, args)
-        assert f"num_predict_{purpose} under [ollama]" in caught.value.hint
+        setting = f"max_output_tokens under [options.{purpose}]"
+        assert setting in caught.value.hint
 
 
 def test_a_truncated_answer_is_still_an_answer():

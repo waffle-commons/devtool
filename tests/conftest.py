@@ -11,10 +11,12 @@ import socket
 from pathlib import Path
 
 import pytest
+import requests
 
 from devtool.config import Config
 from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
 
+from .http_fakes import ScriptedAdapter
 from .llm_fakes import FakeLanguageModel
 
 
@@ -32,14 +34,8 @@ def pytest_sessionstart() -> None:
 
 @pytest.fixture
 def config() -> Config:
-    """Return a deterministic test Config (no TOML parsing)."""
-    return Config(
-        ollama_endpoint="http://test-ollama:11434",
-        ollama_model="test-model",
-        embedding_model="test-embed",
-        show_thoughts=False,
-        request_timeout=10,
-    )
+    """Return the config of someone who has no config file."""
+    return Config()
 
 
 # ── Mock ILanguageModel ─────────────────────────────────────────────────────
@@ -143,8 +139,10 @@ def mock_git(mocker):
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path_factory, monkeypatch):
-    """Keep the developer's real HOME, and so ~/.devtool.toml, out of every test."""
+    """Keep the developer's settings out of every test: files, saved choices, variables."""
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    for name in [name for name in os.environ if name.startswith("DEVTOOL_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture
@@ -162,25 +160,23 @@ def project(tmp_path, monkeypatch) -> Path:
     return root
 
 
-def _clear_container_caches() -> None:
-    from devtool import container
-
-    for factory in (
-        container.get_config,
-        container.get_embedding_model,
-        container.get_index_store,
-        container.get_rag_service,
-        container.get_generation_service,
-    ):
-        factory.cache_clear()
+@pytest.fixture
+def server(monkeypatch) -> ScriptedAdapter:
+    """Answer every HTTP request from ``server.script``, without retries."""
+    adapter = ScriptedAdapter()
+    monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
+    monkeypatch.setattr("devtool.utils.http_transport.MAX_ATTEMPTS", 1)
+    return adapter
 
 
 @pytest.fixture(autouse=True)
 def _fresh_container():
     """Start every test with an empty DI cache, so no config or service leaks between tests."""
-    _clear_container_caches()
+    from devtool import container
+
+    container.reset()
     yield
-    _clear_container_caches()
+    container.reset()
 
 
 @pytest.fixture(autouse=True)

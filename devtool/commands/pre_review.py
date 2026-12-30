@@ -5,16 +5,16 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_config, get_generation_service
+from ..container import get_generation_service
 from ..utils import git_utils
-from ._errors import handle_errors
-from ._llm_helpers import render_answer
+from ._llm_helpers import model_label, render_answer, show_routes
+from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
 
 
-@handle_errors
+@uses_models()
 def pre_review_cmd(
     target_branch: Optional[str] = typer.Option(
         None,
@@ -34,7 +34,7 @@ def pre_review_cmd(
     ),
 ) -> None:
     """Analyze the current branch against a target branch for code smells and SOLID violations."""
-    config = get_config()
+    show_routes(console, "review", *(["embedding"] if use_rag else []))
     gen_service = get_generation_service()
 
     if target_branch:
@@ -69,16 +69,15 @@ def pre_review_cmd(
         diff, was_truncated = git_utils.truncate_diff(diff)
         if was_truncated:
             console.print(
-                "[bold yellow]Diff truncated before sending to Ollama (too large for context window).[/bold yellow]\n"
+                "[bold yellow]Diff truncated before sending (too large for context window).[/bold yellow]\n"
             )
         else:
             console.print(
                 "[bold yellow]WARNING: The diff is quite large. Review may be incomplete.[/bold yellow]\n"
             )
 
-    model_label = config.resolve_model("review")
     console.print(
-        f"[blue]Requesting AI code review from Ollama ({model_label})"
+        f"[blue]Requesting AI code review from {model_label('review')}"
         + (" [bold][--fix mode][/bold]" if fix else "")
         + "...[/blue]"
     )
@@ -97,7 +96,7 @@ def pre_review_cmd(
         rag_context=rag_context,
         fix_mode=fix,
     )
-    review = render_answer(events, config, console)
+    review = render_answer(events, console, "review")
 
     console.print("\n[bold green]Review Complete![/bold green]")
 

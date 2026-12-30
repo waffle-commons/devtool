@@ -5,24 +5,12 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-
-
-def _make_config() -> Config:
-    """Return a deterministic test Config (no TOML parsing)."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-        num_ctx=4096,
-    )
 
 
 def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
@@ -51,10 +39,7 @@ class TestRepoAnalysisCommand:
 
     def test_nonexistent_directory_exits_with_code_1(self, mocker: MagicMock) -> None:
         """Test: nonexistent directory → exits with code 1."""
-        with patch(
-            "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-        ):
-            result = runner.invoke(app, ["repo-analysis", "/tmp/nonexistent_xyz_dir"])
+        result = runner.invoke(app, ["repo-analysis", "/tmp/nonexistent_xyz_dir"])
         assert result.exit_code == 1
         assert "does not exist" in result.output
 
@@ -67,9 +52,6 @@ class TestRepoAnalysisCommand:
         mock_gen = _make_gen_service_mock("# Analysis Report\nClean code.")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -102,9 +84,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -131,9 +110,6 @@ class TestRepoAnalysisCommand:
         txt_file.write_text("This is not code")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=_make_gen_service_mock(),
@@ -163,9 +139,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -190,9 +163,6 @@ class TestRepoAnalysisCommand:
         mock_rag.has_index.return_value = False
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -228,9 +198,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -258,9 +225,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -287,9 +251,6 @@ class TestRepoAnalysisCommand:
         mock_gen = _make_gen_service_mock("# Report\nNot saved.")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -323,9 +284,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -349,7 +307,6 @@ class TestFailedSummaries:
         mock_gen.summarize_file.side_effect = summaries
         module = "devtool.commands.repo_analysis"
         with (
-            patch(f"{module}.get_config", return_value=_make_config()),
             patch(f"{module}.get_generation_service", return_value=mock_gen),
             patch(f"{module}.get_rag_service", return_value=_make_rag_service_mock()),
         ):

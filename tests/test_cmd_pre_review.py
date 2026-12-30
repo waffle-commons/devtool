@@ -4,22 +4,12 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError
 from devtool.main import app
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-
-
-def _make_config():
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 def _make_gen_service_mock(review="Review: looks good"):
@@ -52,9 +42,6 @@ class TestPreReviewCommand:
                 "devtool.commands.pre_review.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch(
-                "devtool.commands.pre_review.get_config", return_value=_make_config()
-            ),
         ):
             result = runner.invoke(app, ["review"])
 
@@ -70,9 +57,6 @@ class TestPreReviewCommand:
             patch(
                 "devtool.commands.pre_review.get_generation_service",
                 return_value=mock_svc,
-            ),
-            patch(
-                "devtool.commands.pre_review.get_config", return_value=_make_config()
             ),
         ):
             result = runner.invoke(app, ["review", "--compare", "develop"])
@@ -90,9 +74,6 @@ class TestPreReviewCommand:
                 "devtool.commands.pre_review.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch(
-                "devtool.commands.pre_review.get_config", return_value=_make_config()
-            ),
         ):
             result = runner.invoke(app, ["review"])
 
@@ -108,9 +89,6 @@ class TestPreReviewCommand:
             patch(
                 "devtool.commands.pre_review.get_generation_service",
                 return_value=mock_svc,
-            ),
-            patch(
-                "devtool.commands.pre_review.get_config", return_value=_make_config()
             ),
             patch("devtool.fix_ui.review_and_apply_patches") as offer,
         ):

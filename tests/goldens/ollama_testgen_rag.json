@@ -10,16 +10,6 @@
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n",
-        "keep_alive": "7m"
-      }
-    },
-    {
-      "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
-      "authorization": null,
-      "json": {
-        "model": "m-embedding",
         "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
         "keep_alive": "7m"
       }
@@ -39,15 +29,15 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
-        "prompt": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n[ADDITIONAL REPOSITORY CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
+        "model": "m-coding",
+        "prompt": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n[ADDITIONAL REPOSITORY CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
         "system": "You are an expert SDET (Software Development Engineer in Test). Write unit tests for the following Python code using the pytest framework. Identify edge cases, null checks, and happy paths. Structure every test strictly using the Arrange, Act, Assert (AAA) pattern. Output ONLY the test file code, no markdown wrappers unless requested.\n\nYou are also provided with [ADDITIONAL REPOSITORY CONTEXT] containing related interfaces, traits, dependencies, and helper classes from the same codebase. Use this context to accurately mock dependencies, type-hint parameters, and understand the contracts that the code under test relies on.",
         "stream": true,
         "options": {
           "num_ctx": 8001,
           "num_predict": 4001
         },
-        "keep_alive": "7m",
-        "model": "m-coding"
+        "keep_alive": "7m"
       }
     }
   ]

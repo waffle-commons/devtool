@@ -479,7 +479,10 @@ class TestStreaming:
         transport, adapter, _ = make(reply(200, b"", error=silence), read_timeout=5)
         with pytest.raises(ProviderTimeout, match="5 seconds") as caught:
             list(transport.stream_lines("POST", "x", {}))
-        assert "request_timeout under [ollama]" in caught.value.hint
+        assert (
+            "[general] or, for this provider only, under [providers.work]"
+            in caught.value.hint
+        )
         assert len(adapter.sent) == 1
 
     def test_an_error_status_counts_even_if_its_explanation_breaks_off(self):

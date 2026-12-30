@@ -9,19 +9,19 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from ..container import get_config
-from ..utils import git_utils, llm_client
+from ..container import get_generation_service
+from ..utils import git_utils
 from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
 from ..utils.path_utils import collect_source_files
 from ._docgen_helpers import run_single_docgen
-from ._errors import handle_errors
-from ._llm_helpers import render_answer
+from ._llm_helpers import render_answer, show_routes
+from ._options import uses_models
 
 console = Console()
 
 
-@handle_errors
+@uses_models(target="target")
 def docgen_cmd(
     target: Optional[Path] = typer.Argument(
         None, help="File or directory to document (default: current directory)"
@@ -45,7 +45,7 @@ def docgen_cmd(
 
     Omit --type to run in Complete Mode and generate all four quadrants at once.
     """
-    config = get_config()
+    show_routes(console, "coding")
 
     # ── 1. Collect source code ───────────────────────────────────────────────
     root = target or Path(".")
@@ -80,7 +80,7 @@ def docgen_cmd(
         source_code, truncated = git_utils.truncate_diff(source_code)
         if truncated:
             console.print(
-                "[bold yellow]Source payload truncated before sending to Ollama.[/bold yellow]\n"
+                "[bold yellow]Source payload truncated before sending.[/bold yellow]\n"
             )
 
     context_hint = context or ""
@@ -113,21 +113,14 @@ def docgen_cmd(
         )
         console.print(f"[bold magenta]{doc_label} Output:[/bold magenta]\n")
 
-        events = llm_client.docgen_stream(
+        events = get_generation_service().docgen_stream(
             source_code=source_code,
             doc_type=type_key,
             language=language,
-            config=config,
             context_hint=context_hint,
             existing_doc=existing_doc,
         )
-        doc_content = render_answer(events, config, console).strip()
-
-        if not doc_content:
-            console.print(
-                "[red]Error: Doc generation returned an empty response.[/red]"
-            )
-            raise typer.Exit(code=1)
+        doc_content = render_answer(events, console, "coding").strip()
 
         console.print(f"\n[bold green]{doc_label} generated![/bold green]")
         confirm_msg = (
@@ -167,7 +160,6 @@ def docgen_cmd(
                 stem=stem,
                 output_dir=output_dir,
                 context_hint=context_hint,
-                config=config,
             )
             results.append(result)
 

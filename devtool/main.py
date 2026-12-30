@@ -1,6 +1,10 @@
 import typer
 from rich.console import Console
 
+from . import container
+from .commands._errors import handle_errors
+from .commands._options import ModelOption, ProfileOption, ProviderOption
+
 app = typer.Typer(
     help="devtool - A privacy-first, local DevSecOps CLI tool", no_args_is_help=True
 )
@@ -8,11 +12,19 @@ console = Console()
 
 
 @app.callback()
-def main():
+@handle_errors
+def main(
+    model: ModelOption = None,
+    provider: ProviderOption = None,
+    profile: ProfileOption = None,
+) -> None:
     """
     devtool - local DevSecOps CLI
     """
-    pass
+    container.reset()
+    container.apply_overrides(
+        models=model or (), provider=provider or "", profile=profile or ""
+    )
 
 
 from .commands.commit import commit_cmd  # noqa: E402

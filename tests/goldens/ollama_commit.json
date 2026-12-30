@@ -8,6 +8,7 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
+        "model": "m-fast",
         "prompt": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n",
         "system": "You are an expert developer. Read the following `git diff` and write a single commit message following the Conventional Commits specification. Use present tense. Do not add any markdown formatting, explanations, or extra text. Only output the commit message.",
         "stream": false,
@@ -15,8 +16,7 @@
           "num_ctx": 4000,
           "num_predict": 500
         },
-        "keep_alive": "7m",
-        "model": "m-fast"
+        "keep_alive": "7m"
       }
     }
   ]

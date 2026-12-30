@@ -1,96 +1,86 @@
-"""debug-ollama command — diagnose Ollama connectivity and model availability."""
+"""debug-ollama command — check the Ollama servers and the models that they need."""
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from ..container import get_config
-from ..utils import llm_client
-from ._errors import handle_errors
+from ..config import PURPOSES
+from ..container import find_route, list_models
+from ..services.routing import Route
+from ._options import uses_models
 
 console = Console()
 
 
-@handle_errors
+@uses_models()
 def debug_ollama_cmd() -> None:
-    """Diagnose the Ollama connection and verify that the configured model is installed."""
-    config = get_config()
+    """Check that Ollama answers, and that the models in use are installed."""
+    servers: dict[str, list[Route]] = {}
+    for purpose in PURPOSES:
+        route = find_route(purpose)
+        if route.provider.type == "ollama":
+            servers.setdefault(route.provider.name, []).append(route)
+    if not servers:
+        console.print("[yellow]No kind of work uses Ollama. Nothing to check.[/yellow]")
+        return
 
-    console.print(
-        Panel.fit(
-            f"Endpoint: [cyan]{config.ollama_endpoint}[/cyan]\n"
-            f"Default model: [bold]{config.ollama_model}[/bold]\n"
-            f"Embedding model: [bold]{config.resolve_model('embedding')}[/bold]\n"
-            f"Fast model: [bold]{config.resolve_model('fast')}[/bold]\n"
-            f"Coding model: [bold]{config.resolve_model('coding')}[/bold]\n"
-            f"Review model: [bold]{config.resolve_model('review')}[/bold]",
-            title="[bold blue]Ollama Configuration[/bold blue]",
+    missing = [model for routes in servers.values() for model in _check(routes)]
+    if missing:
+        console.print(
+            "\n[bold red]Some models are missing. Install them with:[/bold red]"
         )
-    )
+        for model in missing:
+            console.print(f"  [bold]ollama pull {escape(model)}[/bold]")
+        raise typer.Exit(code=1)
+    console.print("\n[bold green]All configured models are available.[/bold green]")
+
+
+def _check(routes: list[Route]) -> list[str]:
+    """Show one server, and return the models that *routes* need but it does not have."""
+    provider = routes[0].provider
+    lines = [f"Endpoint: [cyan]{escape(provider.base_url)}[/cyan]"]
+    lines += [f"{r.purpose}: [bold]{escape(r.model)}[/bold]" for r in routes]
+    title = f"[bold blue]Ollama Configuration ({escape(provider.name)})[/bold blue]"
+    console.print(Panel.fit("\n".join(lines), title=title))
 
     console.print(
         "\n[blue]Connecting to Ollama and fetching installed models...[/blue]"
     )
-    models = llm_client.list_models(config)
-
+    models = list_models(provider)
     if not models:
         console.print(
             "[yellow]Ollama is reachable but has no models installed.[/yellow]"
         )
-        console.print("  -> Run: [bold]ollama pull <model>[/bold]")
-        raise typer.Exit(code=1)
+        return list(dict.fromkeys(route.model for route in routes))
 
     table = Table(title="Installed Models", show_lines=True)
     table.add_column("Name", style="cyan")
     table.add_column("Size", justify="right")
     table.add_column("Modified", justify="right")
-
-    installed_names: list[str] = []
     for m in models:
-        name = m.get("name", "?")
-        installed_names.append(name)
-        size_bytes = m.get("size", 0)
-        size_str = f"{size_bytes / 1e9:.2f} GB" if size_bytes else "?"
-        modified = m.get("modified_at", "")[:10]
-        table.add_row(name, size_str, modified)
-
+        size = m.get("size", 0)
+        table.add_row(
+            escape(m.get("name", "?")),
+            f"{size / 1e9:.2f} GB" if size else "?",
+            m.get("modified_at", "")[:10],
+        )
     console.print(table)
 
-    # Check all configured models
-    configured_models = {
-        "default": config.ollama_model,
-        "fast": config.resolve_model("fast"),
-        "coding": config.resolve_model("coding"),
-        "review": config.resolve_model("review"),
-    }
-
-    all_ok = True
-    for purpose, model_name in configured_models.items():
-        base_name = model_name.split(":")[0].lower()
-        matched = [n for n in installed_names if n.split(":")[0].lower() == base_name]
-
-        if matched:
-            console.print(
-                f"  [green]✓[/green] [bold]{purpose}[/bold] → {model_name} [dim](found as {matched[0]})[/dim]"
-            )
+    installed = {_full_name(m.get("name", "")) for m in models}
+    missing: dict[str, None] = {}
+    for route in routes:
+        line = f"[bold]{route.purpose}[/bold] → {escape(route.model)}"
+        if _full_name(route.model) in installed:
+            console.print(f"  [green]✓[/green] {line}")
         else:
-            console.print(
-                f"  [red]✗[/red] [bold]{purpose}[/bold] → {model_name} [red]NOT INSTALLED[/red]"
-            )
-            all_ok = False
+            console.print(f"  [red]✗[/red] {line} [red]NOT INSTALLED[/red]")
+            missing[route.model] = None
+    return list(missing)
 
-    if all_ok:
-        console.print("\n[bold green]All configured models are available.[/bold green]")
-    else:
-        console.print(
-            "\n[bold red]Some models are missing. Install them with:[/bold red]"
-        )
-        for purpose, model_name in configured_models.items():
-            base_name = model_name.split(":")[0].lower()
-            matched = [
-                n for n in installed_names if n.split(":")[0].lower() == base_name
-            ]
-            if not matched:
-                console.print(f"  [bold]ollama pull {model_name}[/bold]")
-        raise typer.Exit(code=1)
+
+def _full_name(model: str) -> str:
+    """Return the name that Ollama looks up: it ignores case, and has a default tag."""
+    name = model.lower()
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"

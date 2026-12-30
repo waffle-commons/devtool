@@ -5,18 +5,16 @@ Depends on IEmbeddingModel and IIndexStore — no direct FAISS or Ollama imports
 
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import Callable, Optional
 
 from ..interfaces import IEmbeddingModel, IIndexStore
 from ..utils.path_utils import is_ignored_path
 from .ast_chunker import chunk_file
 
-if TYPE_CHECKING:
-    from ..config import Config
-
 # ── Constants ────────────────────────────────────────────────────────────────
 
 VECTORSTORE_DIR = ".devtool/vectorstore"
+METADATA_FILE = "metadata.json"
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
@@ -406,80 +404,3 @@ class RAGService:
         }
 
         return results, confidence_report
-
-
-# ── Backward-compatible module-level functions ───────────────────────────────
-# These keep existing command files working during migration.
-
-# Lazy singleton — created on first use
-_default_service: Optional[RAGService] = None
-
-
-def _get_default_service() -> RAGService:
-    global _default_service
-    if _default_service is None:
-        from ..config import load_config
-        from ..utils.llm_client import OllamaEmbeddingModel
-        from .faiss_store import FaissIndexStore
-
-        config = load_config()
-        _default_service = RAGService(
-            embedder=OllamaEmbeddingModel(config),
-            store=FaissIndexStore(),
-        )
-    return _default_service
-
-
-def has_index(target_dir: str = ".") -> bool:
-    return _get_default_service().has_index(target_dir)
-
-
-def format_rag_context(results: list[dict[str, str]]) -> str:
-    return RAGService.format_rag_context(results)
-
-
-def build_index(
-    target_dir: str,
-    config: "Config",
-    *,
-    progress_callback: Optional[ProgressCallback] = None,
-) -> int:
-    from ..utils.llm_client import OllamaEmbeddingModel
-    from .faiss_store import FaissIndexStore
-
-    svc = RAGService(embedder=OllamaEmbeddingModel(config), store=FaissIndexStore())
-    return svc.build_index(target_dir, progress_callback=progress_callback)
-
-
-def update_index(
-    target_dir: str,
-    config: "Config",
-    *,
-    progress_callback: Optional[ProgressCallback] = None,
-) -> tuple[int, int, int]:
-    from ..utils.llm_client import OllamaEmbeddingModel
-    from .faiss_store import FaissIndexStore
-
-    svc = RAGService(embedder=OllamaEmbeddingModel(config), store=FaissIndexStore())
-    return svc.update_index(target_dir, progress_callback=progress_callback)
-
-
-def search(
-    query: str,
-    config: "Config",
-    *,
-    target_dir: str = ".",
-    top_k: int = 5,
-    max_distance: float = float("inf"),
-) -> list[dict[str, str]]:
-    from ..utils.llm_client import OllamaEmbeddingModel
-    from .faiss_store import FaissIndexStore
-
-    svc = RAGService(embedder=OllamaEmbeddingModel(config), store=FaissIndexStore())
-    return svc.search(
-        query, target_dir=target_dir, top_k=top_k, max_distance=max_distance
-    )
-
-
-# Re-export constant for repo_analysis RAG path
-METADATA_FILE = "metadata.json"

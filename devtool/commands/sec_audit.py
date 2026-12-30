@@ -7,13 +7,14 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_config, get_generation_service
+from ..container import get_generation_service
 from ..errors import DevtoolError
 from ..utils import git_utils
 from ..utils.path_utils import collect_source_files
 from ..utils.secrets_scanner import SecretsScanner
-from ._errors import handle_errors, show_error
-from ._llm_helpers import render_answer
+from ._errors import show_error
+from ._llm_helpers import model_label, render_answer, show_routes
+from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
@@ -41,7 +42,7 @@ def _is_clean(report: str) -> bool:
     return bool(_CLEAN_MARKER.search(report)) and not _FINDING.search(report)
 
 
-@handle_errors
+@uses_models(target="path")
 def sec_audit_cmd(
     path: Optional[Path] = typer.Argument(
         None, help="File or directory to audit (default: current directory)"
@@ -61,7 +62,8 @@ def sec_audit_cmd(
     ),
 ) -> None:
     """Run an OWASP-focused security audit against a file, directory, or staged git diff."""
-    config = get_config()
+    purposes = ["review", *(["fast", "embedding"] if use_rag else [])]
+    show_routes(console, *purposes, scanned=not use_rag)
     gen_service = get_generation_service()
 
     # ── 1. Gather the code/diff to audit ────────────────────────────────────
@@ -120,13 +122,13 @@ def sec_audit_cmd(
         code, truncated = git_utils.truncate_diff(code)
         if truncated:
             console.print(
-                "[bold yellow]Source payload truncated before sending to Ollama.[/bold yellow]\n"
+                "[bold yellow]Source payload truncated before sending.[/bold yellow]\n"
             )
 
     # ── 3. Stream the audit ──────────────────────────────────────────────────
-    model_label = config.resolve_model("review")
     console.print(
-        f"[bold blue]Running security audit on {target_label} ({model_label})"
+        f"[bold blue]Running security audit on {target_label} "
+        f"({model_label('review')})"
         + (" [bold][--fix mode][/bold]" if fix else "")
         + "...[/bold blue]"
     )
@@ -189,7 +191,7 @@ def sec_audit_cmd(
         rag_context=rag_context,
         fix_mode=fix,
     )
-    report = render_answer(events, config, console)
+    report = render_answer(events, console, "review")
 
     # ── 4. Exit-code logic ───────────────────────────────────────────────────
     if _is_clean(report):

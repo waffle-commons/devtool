@@ -6,10 +6,10 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.main import app
+from devtool.services.generation_service import GenerationService
 
-from .llm_fakes import answer
+from .llm_fakes import FakeLanguageModel, answer
 
 runner = CliRunner()
 
@@ -20,24 +20,13 @@ def _in_a_temporary_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.chdir(tmp_path)
 
 
-def _make_config() -> Config:
-    """Create a test Config instance."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
-
-
 class TestDocgenCommand:
     """Tests for docgen_cmd function."""
 
     def test_nonexistent_path_exits_1(self, tmp_path: Path) -> None:
         """Test that nonexistent path exits with code 1."""
         nonexistent = tmp_path / "does_not_exist.py"
-        with patch("devtool.commands.docgen.get_config", return_value=_make_config()):
-            result = runner.invoke(app, ["docgen", str(nonexistent)])
+        result = runner.invoke(app, ["docgen", str(nonexistent)])
         assert result.exit_code == 1
         assert "Error" in result.output or "does not exist" in result.output
 
@@ -48,15 +37,14 @@ class TestDocgenCommand:
         source_file = tmp_path / "example.py"
         source_file.write_text("def hello():\n    return 'world'\n")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer(
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer(
             "# Documentation\nThis is a module."
         )
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -77,13 +65,12 @@ class TestDocgenCommand:
         (src_dir / "module.py").write_text("x = 1")
         (src_dir / "module2.py").write_text("y = 2")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# Tutorial\nWelcome!")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# Tutorial\nWelcome!")
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -100,8 +87,7 @@ class TestDocgenCommand:
         empty_dir.mkdir()
         (empty_dir / "readme.txt").write_text("Not source code")
 
-        with patch("devtool.commands.docgen.get_config", return_value=_make_config()):
-            result = runner.invoke(app, ["docgen", str(empty_dir)])
+        result = runner.invoke(app, ["docgen", str(empty_dir)])
 
         assert result.exit_code == 0
         assert "No source files" in result.output or "yellow" in result.output
@@ -113,13 +99,12 @@ class TestDocgenCommand:
         source_file = tmp_path / "large.py"
         source_file.write_text("x = 1\n" * 20000)
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# Reference\nAPI docs")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# Reference\nAPI docs")
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = True
             mock_git.truncate_diff.return_value = ("x = 1\n" * 1000, True)
 
@@ -139,15 +124,14 @@ class TestDocgenCommand:
         source_file = tmp_path / "service.py"
         source_file.write_text("class Service:\n    pass")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer(
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer(
             "# Tutorial\nStep-by-step guide..."
         )
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -165,13 +149,12 @@ class TestDocgenCommand:
         source_file.write_text("def foo(): pass")
         output_dir = tmp_path / "docs"
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# How-to\nDo this...")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# How-to\nDo this...")
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -196,13 +179,12 @@ class TestDocgenCommand:
         source_file = tmp_path / "code.py"
         source_file.write_text("x = 1")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# Explanation\nWhy it works")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# Explanation\nWhy it works")
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -226,15 +208,14 @@ class TestDocgenCommand:
         doc_path = tutorial_dir / "existing.md"
         doc_path.write_text("# Old Tutorial\nOldContent")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer(
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer(
             "# Updated Tutorial\nNew content"
         )
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -261,8 +242,9 @@ class TestDocgenCommand:
         doc_path = tmp_path / "docs" / "tutorial" / "existing.md"
         doc_path.parent.mkdir(parents=True)
         doc_path.write_bytes(b"R\xe9sum\xe9")  # Latin-1
-        llm_client = mocker.patch("devtool.commands.docgen.llm_client")
-        mocker.patch("devtool.commands.docgen.get_config", return_value=_make_config())
+        service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
 
         result = runner.invoke(
             app, ["docgen", str(source_file), "--type", "tutorial"], input="y\n\n"
@@ -271,7 +253,7 @@ class TestDocgenCommand:
         assert result.exit_code == 1
         assert "Error reading" in result.output
         assert doc_path.read_bytes() == b"R\xe9sum\xe9"
-        llm_client.docgen_stream.assert_not_called()
+        service.docgen_stream.assert_not_called()
 
     def test_complete_mode_no_type_flag_runs_all_four_types(
         self, tmp_path: Path, mocker
@@ -297,10 +279,7 @@ class TestDocgenCommand:
             },
         ]
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -332,10 +311,7 @@ class TestDocgenCommand:
             },
         ]
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -354,12 +330,11 @@ class TestDocgenCommand:
         source_file = tmp_path / "unreadable.py"
         source_file.write_text("content")
 
-        with patch("devtool.commands.docgen.get_config", return_value=_make_config()):
-            with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
-                result = runner.invoke(
-                    app,
-                    ["docgen", str(source_file), "--type", "tutorial"],
-                )
+        with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            result = runner.invoke(
+                app,
+                ["docgen", str(source_file), "--type", "tutorial"],
+            )
 
         assert result.exit_code == 1
         assert "Error" in result.output or "reading" in result.output
@@ -369,13 +344,12 @@ class TestDocgenCommand:
         source_file = tmp_path / "empty_response.py"
         source_file.write_text("code here")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("", thinking="hmm")
+        service = GenerationService(lambda purpose: FakeLanguageModel("m", ""))
+        mocker.patch(
+            "devtool.commands.docgen.get_generation_service", return_value=service
+        )
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -383,7 +357,7 @@ class TestDocgenCommand:
             )
 
         assert result.exit_code == 1
-        assert "returned an empty response" in result.output
+        assert "m returned an empty answer." in result.output
 
     def test_file_save_error_exits_1(self, tmp_path: Path, mocker) -> None:
         """Test that file save error exits with code 1."""
@@ -393,11 +367,12 @@ class TestDocgenCommand:
         output_dir = tmp_path / "readonly_docs"
         output_dir.mkdir()
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# Tutorial\nContent")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# Tutorial\nContent")
 
         with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
             patch("devtool.commands.docgen.git_utils") as mock_git,
             patch.object(
                 Path, "write_text", side_effect=PermissionError("write denied")
@@ -421,17 +396,16 @@ class TestDocgenCommand:
         assert "Error" in result.output or "saving" in result.output
 
     def test_context_hint_passed_to_ollama(self, tmp_path: Path, mocker) -> None:
-        """Test that --context hint is passed to llm_client.docgen_stream."""
+        """Test that --context hint is passed to the generation service."""
         source_file = tmp_path / "service.py"
         source_file.write_text("class Service: pass")
 
-        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = answer("# Reference\nAPI Reference")
+        mock_service = mocker.patch(
+            "devtool.commands.docgen.get_generation_service"
+        ).return_value
+        mock_service.docgen_stream.return_value = answer("# Reference\nAPI Reference")
 
-        with (
-            patch("devtool.commands.docgen.get_config", return_value=_make_config()),
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-        ):
+        with patch("devtool.commands.docgen.git_utils") as mock_git:
             mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
@@ -448,13 +422,13 @@ class TestDocgenCommand:
 
         assert result.exit_code == 0
         # Verify context_hint was passed
-        call_args = mock_ollama.docgen_stream.call_args
+        call_args = mock_service.docgen_stream.call_args
         assert call_args is not None
         assert call_args.kwargs.get("context_hint") == "Payment processing library"
 
     @pytest.mark.parametrize(
         ("status", "exit_code"),
-        [("created", 0), ("error", 1), ("empty", 1), ("save error", 1)],
+        [("created", 0), ("error", 1), ("save error", 1)],
     )
     def test_the_exit_code_of_complete_mode_tells_if_one_failed(
         self, tmp_path: Path, mocker, status: str, exit_code: int

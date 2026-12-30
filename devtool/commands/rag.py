@@ -13,9 +13,9 @@ from rich.progress import (
     TextColumn,
 )
 
-from ..container import get_config, get_generation_service, get_rag_service
-from ._errors import handle_errors
-from ._llm_helpers import render_answer
+from ..container import get_generation_service, get_rag_service
+from ._llm_helpers import model_label, render_answer, show_routes
+from ._options import uses_models
 
 console = Console()
 
@@ -46,7 +46,7 @@ def _check_index_staleness(target: str, stale_hours: int = 24) -> None:
         )
 
 
-@handle_errors
+@uses_models(target="target")
 def index_cmd(
     target: str = typer.Argument(
         default=".",
@@ -60,7 +60,7 @@ def index_cmd(
     ),
 ) -> None:
     """Build (or rebuild) a local FAISS vector index of the codebase."""
-    config = get_config()
+    show_routes(console, "embedding")
     rag_svc = get_rag_service()
 
     if update:
@@ -73,7 +73,7 @@ def index_cmd(
 
         console.print(
             f"[blue]Incrementally updating index under [bold]{target}[/bold] "
-            f"using embedding model [cyan]{config.embedding_model}[/cyan]...[/blue]\n"
+            f"using embedding model [cyan]{model_label('embedding')}[/cyan]...[/blue]\n"
         )
 
         with Progress(
@@ -113,7 +113,7 @@ def index_cmd(
     # ── Full rebuild path ────────────────────────────────────────────────
     console.print(
         f"[blue]Indexing source files under [bold]{target}[/bold] "
-        f"using embedding model [cyan]{config.embedding_model}[/cyan]...[/blue]\n"
+        f"using embedding model [cyan]{model_label('embedding')}[/cyan]...[/blue]\n"
     )
 
     with Progress(
@@ -148,7 +148,7 @@ def index_cmd(
     )
 
 
-@handle_errors
+@uses_models(target="target")
 def ask_cmd(
     question: str = typer.Argument(
         ...,
@@ -175,7 +175,7 @@ def ask_cmd(
     ),
 ) -> None:
     """Ask a semantic question against the indexed codebase (RFC 016)."""
-    config = get_config()
+    show_routes(console, "embedding", "default")
     rag_svc = get_rag_service()
     gen_service = get_generation_service()
 
@@ -230,14 +230,12 @@ def ask_cmd(
         )
     context_block = "\n\n".join(context_parts)
 
-    console.print(
-        f"[blue]Generating answer from Ollama ({config.ollama_model})...[/blue]\n"
-    )
+    console.print(f"[blue]Generating answer from {model_label('default')}...[/blue]\n")
 
     events = gen_service.rag_ask_stream(
         question=question,
         context_block=context_block,
     )
-    render_answer(events, config, console)
+    render_answer(events, console, "default")
 
     console.print("\n[bold green]Done.[/bold green]")

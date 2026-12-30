@@ -6,10 +6,8 @@ from typing import Optional
 from rich.console import Console
 from rich.text import Text
 
-from ..config import Config
-from ..container import get_config
+from ..container import get_generation_service
 from ..errors import REQUEST_SPECIFIC_ERRORS
-from ..utils import llm_client
 from ..utils.docgen_utils import DOC_TYPE_LABELS
 from ._errors import show_error
 from ._llm_helpers import render_answer
@@ -25,15 +23,11 @@ def run_single_docgen(
     stem: str,
     output_dir: Path,
     context_hint: str,
-    config: Config | None = None,
 ) -> dict:
     """Generate (or update) a single Diataxis document and auto-save it.
 
     Returns a result dict: {type, path, status} for the summary table.
     """
-    if config is None:
-        config = get_config()
-
     doc_label = DOC_TYPE_LABELS[type_key]
     dest_path = output_dir / type_key / f"{stem}.md"
 
@@ -54,23 +48,18 @@ def run_single_docgen(
     if is_update:
         console.print(f"[dim]Existing doc found at {dest_path} — merging.[/dim]\n")
 
-    events = llm_client.docgen_stream(
+    events = get_generation_service().docgen_stream(
         source_code=source_code,
         doc_type=type_key,
         language=language,
-        config=config,
         context_hint=context_hint,
         existing_doc=existing_doc,
     )
     try:
-        doc_content = render_answer(events, config, console).strip()
+        doc_content = render_answer(events, console, "coding").strip()
     except REQUEST_SPECIFIC_ERRORS as error:
         show_error(error)
         return {"type": doc_label, "path": str(dest_path), "status": "error"}
-
-    if not doc_content:
-        console.print(f"[yellow]{doc_label} returned empty — skipping save.[/yellow]")
-        return {"type": doc_label, "path": str(dest_path), "status": "empty"}
 
     try:
         dest_path.parent.mkdir(parents=True, exist_ok=True)

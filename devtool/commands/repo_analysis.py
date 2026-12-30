@@ -15,18 +15,18 @@ from rich.progress import (
 )
 from rich.text import Text
 
-from ..container import get_config, get_generation_service, get_rag_service
+from ..container import get_generation_service, get_rag_service, get_route
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..services.rag_service import METADATA_FILE, VECTORSTORE_DIR
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
-from ._errors import handle_errors
-from ._llm_helpers import render_answer
+from ._llm_helpers import render_answer, show_routes
+from ._options import uses_models
 
 console = Console()
 
 
-@handle_errors
+@uses_models(target="target_dir")
 def repo_analysis_cmd(
     target_dir: str = typer.Argument(
         ".", help="Directory to analyze (default: current directory)"
@@ -38,9 +38,8 @@ def repo_analysis_cmd(
     ),
 ) -> None:
     """Run a holistic architectural audit of the entire repository."""
-    config = get_config()
+    show_routes(console, "embedding" if use_rag else "fast", "default")
     gen_service = get_generation_service()
-    rag_svc = get_rag_service()
     target = Path(target_dir).resolve()
 
     if not target.exists() or not target.is_dir():
@@ -51,12 +50,14 @@ def repo_analysis_cmd(
 
     # ── RAG-accelerated path ─────────────────────────────────────────────
     if use_rag:
+        rag_svc = get_rag_service()
         if not rag_svc.has_index(target_dir):
             console.print(
                 "[yellow]--use-rag was set but no index found. Run `devtool index` first. "
                 "Falling back to brute-force Map-Reduce.[/yellow]\n"
             )
             use_rag = False
+            show_routes(console, "fast", "default")
         else:
             console.print(
                 "[cyan]Using FAISS index for accelerated analysis (skipping per-file summarisation).[/cyan]\n"
@@ -204,8 +205,9 @@ def repo_analysis_cmd(
         "\n[bold magenta]Generating Global Architecture Report...[/bold magenta]\n"
     )
 
-    # Safety: truncate to stay within Ollama context window
-    max_prompt_chars = config.num_ctx * 3  # ~3 chars per token as heuristic
+    # Safety: truncate to stay within the context window
+    context_window = get_route("default").options.context_window or 8192
+    max_prompt_chars = context_window * 3  # ~3 chars per token as heuristic
     combined_len = len(tree_structure) + len(all_summaries)
     if combined_len > max_prompt_chars:
         budget_tree = min(len(tree_structure), max_prompt_chars // 4)
@@ -214,14 +216,14 @@ def repo_analysis_cmd(
         all_summaries = all_summaries[:budget_summaries] + "\n...[truncated]"
         console.print(
             f"[bold yellow]Payload truncated to ~{max_prompt_chars} chars to fit context window "
-            f"(num_ctx={config.num_ctx}).[/bold yellow]\n"
+            f"({context_window} tokens).[/bold yellow]\n"
         )
 
     events = gen_service.repo_architect_stream(
         tree=tree_structure,
         summaries=all_summaries,
     )
-    report_content = render_answer(events, config, console).strip()
+    report_content = render_answer(events, console, "default").strip()
 
     console.print("\n[bold green]Report generation complete![/bold green]")
 
