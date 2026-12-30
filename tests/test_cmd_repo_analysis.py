@@ -1,5 +1,6 @@
 """Tests for devtool.commands.repo_analysis — repo-analysis command."""
 
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -7,10 +8,12 @@ from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
+from devtool.utils.index_files import StoredIndex
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
+INDEX = StoredIndex(Path(), datetime.now(timezone.utc))
 
 
 def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
@@ -25,7 +28,8 @@ def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
 def _make_rag_service_mock() -> MagicMock:
     """Create a mock RAGService for repo analysis."""
     mock_svc = MagicMock()
-    mock_svc.has_index.return_value = False
+    mock_svc.find_index.return_value = None
+    mock_svc.indexed_files.return_value = ["src/api.py", "src/main.py"]
     # Return list of dicts with 'text' and 'file' keys
     mock_svc.search.return_value = [
         {"text": "core domain logic", "file": "src/domain.py"},
@@ -160,7 +164,7 @@ class TestRepoAnalysisCommand:
 
         mock_gen = _make_gen_service_mock("# Report\nAnalysis done.")
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = False
+        mock_rag.find_index.return_value = None
 
         with (
             patch(
@@ -181,15 +185,9 @@ class TestRepoAnalysisCommand:
 
     def test_rag_path_with_valid_index_samples_chunks(self, tmp_path) -> None:
         """Test: --use-rag flag with valid index → samples chunks from FAISS, generates report."""
-        # Create a minimal metadata file
-        vectorstore_dir = tmp_path / ".devtool" / "vectorstore"
-        vectorstore_dir.mkdir(parents=True)
-        metadata_file = vectorstore_dir / "metadata.json"
-        metadata_file.write_text('[{"file": "src/main.py"}]')
-
         mock_gen = _make_gen_service_mock("# Architecture\nFrom RAG index.")
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = INDEX
         mock_rag.search.return_value = [
             {"text": "domain logic", "file": "src/core.py"},
             {"text": "api endpoints", "file": "src/api.py"},
@@ -212,8 +210,9 @@ class TestRepoAnalysisCommand:
         assert result.exit_code == 0
         # Verify search was called for each probe
         assert mock_rag.search.call_count == 5
-        # Verify repo_architect_stream was called with sampled chunks
-        assert mock_gen.repo_architect_stream.called
+        arguments = mock_gen.repo_architect_stream.call_args.kwargs
+        assert arguments["tree"] == "src/api.py\nsrc/main.py"
+        assert "### src/core.py\ndomain logic" in arguments["summaries"]
 
     def test_save_report_accepted_writes_file(self, tmp_path) -> None:
         """Test: save report accepted → writes REPO_ANALYSIS.md."""
@@ -271,15 +270,9 @@ class TestRepoAnalysisCommand:
         self, mocker: MagicMock, tmp_path
     ) -> None:
         """Test: RAG search returns no chunks → exits with code 1."""
-        # Create metadata file
-        vectorstore_dir = tmp_path / ".devtool" / "vectorstore"
-        vectorstore_dir.mkdir(parents=True)
-        metadata_file = vectorstore_dir / "metadata.json"
-        metadata_file.write_text("[]")
-
         mock_gen = _make_gen_service_mock()
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = INDEX
         mock_rag.search.return_value = []  # Empty results
 
         with (

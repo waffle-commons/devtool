@@ -35,7 +35,7 @@ def fetch_rag_context(
     """
     rag_service = get_rag_service()
 
-    if not rag_service.has_index(target_dir):
+    if not rag_service.find_index(target_dir):
         console.print(
             "[yellow]--use-rag was set but no index found. "
             "Run `devtool index` first. Continuing without RAG.[/yellow]"

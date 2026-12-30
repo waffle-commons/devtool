@@ -20,6 +20,12 @@ from ..sse import parse_ndjson
 from ._shared import given, to_events, to_vector
 
 
+def full_name(model: str) -> str:
+    """Return the name that Ollama looks up: it ignores case, and has a default tag."""
+    name = model.lower()
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
 class OllamaLanguageModel(ILanguageModel):
     """Text generation through ``/api/generate``.
 

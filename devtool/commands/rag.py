@@ -1,10 +1,10 @@
 """RAG commands: index the codebase and ask semantic questions."""
 
-import time
 from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -12,38 +12,54 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
 )
+from rich.table import Table
 
-from ..container import get_generation_service, get_rag_service
+from ..container import find_route, get_generation_service, get_rag_service
+from ..utils.index_files import StoredIndex, list_indexes
 from ._llm_helpers import model_label, render_answer, show_routes
 from ._options import uses_models
 
 console = Console()
 
 
-def _check_index_staleness(target: str, stale_hours: int = 24) -> None:
-    """Check if the FAISS index metadata is older than stale_hours and warn if so.
+def _check_index_staleness(index: StoredIndex, stale_hours: int = 24) -> None:
+    """Warn if the index was not updated for a while.
 
     Args:
-        target: Root directory where the .devtool/vectorstore lives.
-        stale_hours: Number of hours after which to consider the index stale (default 24).
+        index: The index that the command searches.
+        stale_hours: Number of hours after which to consider it stale (default 24).
     """
-    metadata_path = Path(target) / ".devtool" / "vectorstore" / "metadata.json"
-
-    if not metadata_path.exists():
-        # Index doesn't exist, no need to warn about staleness
-        return
-
-    # Get the modification time of the metadata file
-    mtime = metadata_path.stat().st_mtime
-    current_time = time.time()
-    hours_since_update = (current_time - mtime) / 3600
-
-    if hours_since_update > stale_hours:
+    if index.age_in_hours > stale_hours:
         console.print(
             f"[yellow]⚠ Index may be stale[/yellow] "
-            f"(last updated {hours_since_update:.1f} hours ago).\n"
+            f"(last updated {index.age_in_hours:.1f} hours ago).\n"
             f"Consider running [bold]devtool index --update[/bold] to refresh it."
         )
+
+
+def _show_indexes(target: str) -> None:
+    """List the indexes of a project, and mark the one that searches use."""
+    indexes = list_indexes(Path(target).resolve())
+    if not indexes:
+        console.print("[yellow]No index yet. Build one with `devtool index`.[/yellow]")
+        return
+    route = find_route("embedding")
+    in_use = next(
+        (i for i in indexes if i.may_be_for(route.provider.name, route.model)), None
+    )
+    table = Table(title="Indexes")
+    table.add_column("Built by", style="cyan")
+    table.add_column("Chunks", justify="right")
+    table.add_column("Updated")
+    table.add_column("In use", justify="center")
+    for index in indexes:
+        table.add_row(
+            escape(index.label),
+            str(index.manifest.chunks) if index.manifest else "?",
+            f"{index.updated.astimezone():%Y-%m-%d %H:%M}",
+            ("✓" if index.manifest else "?") if index is in_use else "",
+        )
+    console.print(table)
 
 
 @uses_models(target="target")
@@ -58,14 +74,24 @@ def index_cmd(
         "-u",
         help="Incrementally update the existing index (only re-embed changed/new files).",
     ),
+    list_all: bool = typer.Option(
+        False,
+        "--list",
+        "-l",
+        help="Show the indexes that exist: there is one per embedding model.",
+    ),
 ) -> None:
     """Build (or rebuild) a local FAISS vector index of the codebase."""
+    if list_all:
+        _show_indexes(target)
+        return
+
     show_routes(console, "embedding")
     rag_svc = get_rag_service()
 
     if update:
         # ── Incremental update path ──────────────────────────────────────
-        if not rag_svc.has_index(target):
+        if not rag_svc.find_index(target):
             console.print(
                 "[red]No existing index found. Run `devtool index` without --update first.[/red]"
             )
@@ -182,7 +208,9 @@ def ask_cmd(
     console.print(f"[blue]Searching index for: [bold]{question}[/bold][/blue]\n")
 
     # Check if index is stale and warn user
-    _check_index_staleness(target)
+    index = rag_svc.find_index(target)
+    if index:
+        _check_index_staleness(index)
 
     try:
         results = rag_svc.search(

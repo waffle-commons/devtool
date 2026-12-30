@@ -1,12 +1,21 @@
 """Tests for devtool.services.rag_service — RAGService class."""
 
+import hashlib
+import json
 import os
+import subprocess
+from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-from devtool.services.rag_service import VECTORSTORE_DIR, RAGService, _chunk_text
+from devtool.errors import IndexMismatchError
+from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+from devtool.services import rag_service
+from devtool.services.faiss_store import FaissIndexStore
+from devtool.services.linear_store import LinearIndexStore
+from devtool.services.rag_service import RAGService, _chunk_text
+from devtool.utils.index_files import MANIFEST_FILE, VECTORSTORE_DIR, list_indexes
 
 # Mark entire module as slow tests
 pytestmark = pytest.mark.slow
@@ -93,702 +102,427 @@ class TestFormatRagContext:
         assert "Lines: 20-25" in output
 
 
-# ── RAGService integration with fakes ────────────────────────────────────────
+# ── Models, stores and a project ─────────────────────────────────────────────
 
 
-class TestRAGServiceBuildAndSearch:
-    def test_build_index_and_search(self, fake_embedder, fake_store, tmp_path):
-        # Create a temp source file
-        src = tmp_path / "hello.py"
-        src.write_text("def hello(): return 'world'")
+class Embedder(IEmbeddingModel):
+    """Gives every text its own vector, which is another one for each model."""
 
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
+    def __init__(
+        self, model: str = "nomic", size: int = 8, provider: str = "ollama"
+    ) -> None:
+        kind = "ollama" if provider == "ollama" else "openai_compat"
+        self.info = ModelInfo(provider, kind, model, "local", "local")
+        self.size = size
+        self.texts: list[str] = []
 
-        # Build the index
-        total = svc.build_index(str(tmp_path))
-        assert total >= 1  # at least one chunk was indexed
+    def embed(self, text: str) -> list[float]:
+        self.texts.append(text)
+        seed = f"{self.info.model.lower().removesuffix(':latest')}|{text}"
+        digest = hashlib.sha256(seed.encode()).digest()
+        return [byte - 127.5 for byte in digest[: self.size]]
 
-        # Search should return results
-        results = svc.search("hello", target_dir=str(tmp_path), top_k=3)
-        assert len(results) >= 1
-        assert results[0]["file"] == "hello.py"
 
-    def test_build_index_metadata_includes_ast_fields(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that metadata dicts include AST fields: symbol_type, symbol_name, parent_class."""
-        src = tmp_path / "hello.py"
-        src.write_text("def hello(): return 'world'")
+@pytest.fixture(params=[FaissIndexStore, LinearIndexStore], ids=["faiss", "linear"])
+def store(request) -> IIndexStore:
+    return request.param()
 
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
 
-        # Access stored metadata via fake_store's internal storage
-        store_path = str((tmp_path / VECTORSTORE_DIR).resolve())
-        vectors, stored_metadata = fake_store._storage[store_path]
-
-        assert len(stored_metadata) > 0
-
-        # Each metadata dict should have the new AST fields
-        for meta in stored_metadata:
-            assert "file" in meta
-            assert "chunk_index" in meta
-            assert "mtime" in meta
-            assert "text" in meta
-            # New AST fields
-            assert "symbol_type" in meta
-            assert "symbol_name" in meta
-            assert "parent_class" in meta
-
-    def test_build_empty_dir(self, fake_embedder, fake_store, tmp_path):
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        total = svc.build_index(str(tmp_path))
-        assert total == 0
-
-    def test_has_index_false_initially(self, fake_embedder, fake_store, tmp_path):
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        assert svc.has_index(str(tmp_path)) is False
-
-    def test_has_index_true_after_build(self, fake_embedder, fake_store, tmp_path):
-        src = tmp_path / "test.py"
-        src.write_text("x = 1")
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-        assert svc.has_index(str(tmp_path)) is True
-
-    def test_search_without_index_raises(self, fake_embedder, fake_store, tmp_path):
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        with pytest.raises(FileNotFoundError, match="No vector index found"):
-            svc.search("query", target_dir=str(tmp_path))
-
-    def test_progress_callback_called(self, fake_embedder, fake_store, tmp_path):
-        src = tmp_path / "prog.py"
-        src.write_text("a = 1")
-
-        calls: list[tuple] = []
-
-        def cb(current: int, total: int, filename: str):
-            calls.append((current, total, filename))
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path), progress_callback=cb)
-        assert len(calls) >= 1
-        assert calls[0][2] == "prog.py"
-
-
-# ── RAGService.update_index ──────────────────────────────────────────────────
-
-
-def _create_file_with_mtime(filepath: Path, content: str, mtime: float) -> None:
-    """Create a file and set its modification time.
-
-    Args:
-        filepath: Path where to create the file.
-        content: Text content to write.
-        mtime: Unix timestamp to set as modification time.
-    """
-    filepath.write_text(content)
-    os.utime(filepath, (mtime, mtime))
-
-
-def _mock_reconstruct_vectors(index: object, ids: list[int]) -> list[list[float]]:
-    """Mock implementation of FaissIndexStore.reconstruct_vectors for FakeIndexStore.
-
-    When used with FakeIndexStore, the index is a plain list of vectors.
-
-    Args:
-        index: The index object (a list of vectors for FakeIndexStore).
-        ids: List of vector indices to extract.
-
-    Returns:
-        The requested vectors in order.
-    """
-    vectors = index  # type: ignore
-    return [vectors[i] for i in ids]
-
-
-class TestRAGServiceUpdate:
-    def test_update_without_existing_index_raises(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that update_index raises FileNotFoundError when no index exists."""
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        with pytest.raises(FileNotFoundError, match="No existing index"):
-            svc.update_index(str(tmp_path))
-
-    def test_update_adds_new_file(self, fake_embedder, fake_store, tmp_path):
-        """Verify that a new file is detected and added to the index.
-
-        Steps:
-        1. Build initial index with one file.
-        2. Add a second file.
-        3. Call update_index() and verify new file is added.
-        4. Verify return counts: (1 new chunk, 0 removed, 1 unchanged).
-        """
-        # Create and index initial file
-        base_time = 1000.0
-        src1 = tmp_path / "file1.py"
-        _create_file_with_mtime(src1, "def foo(): pass", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        # Add a new file with later mtime
-        src2 = tmp_path / "file2.py"
-        _create_file_with_mtime(src2, "def bar(): pass", base_time + 100)
-
-        # Mock the reconstruct_vectors to handle FakeIndexStore
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # New file adds 1 chunk, no removals, 1 original chunk unchanged
-        assert added >= 1  # new file added
-        assert removed == 0
-        assert unchanged >= 1  # original file still there
-
-    def test_update_unchanged_file_not_re_embedded(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that unchanged files keep their original vectors.
-
-        Steps:
-        1. Build initial index with file (at mtime=1000).
-        2. Don't modify the file (keep same mtime).
-        3. Call update_index() and verify no re-embedding.
-        4. Verify metadata for unchanged file is preserved.
-        """
-        base_time = 1000.0
-        src = tmp_path / "unchanged.py"
-        _create_file_with_mtime(src, "x = 1", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        # Get original index state
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        original_text = original_metadata[0]["text"]
-
-        # Don't modify the file, just call update
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # Verify no changes
-        assert added == 0
-        assert removed == 0
-        assert unchanged >= 1
-
-        # Verify metadata is preserved
-        _, new_metadata = fake_store.load(store_path)
-        assert new_metadata[0]["text"] == original_text
-        assert new_metadata[0]["file"] == "unchanged.py"
-
-    def test_update_changed_file_re_embedded(self, fake_embedder, fake_store, tmp_path):
-        """Verify that modified files are re-embedded and old vectors removed.
-
-        Steps:
-        1. Build initial index with one file.
-        2. Modify the file content AND mtime (to trigger re-embedding).
-        3. Call update_index() and verify old chunks are removed.
-        4. Verify new vectors replace old ones.
-        """
-        base_time = 1000.0
-        src = tmp_path / "mutable.py"
-        original_content = "def original(): pass"
-        _create_file_with_mtime(src, original_content, base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-
-        # Modify file and update mtime
-        new_content = (
-            "def modified(): pass  # much longer content to ensure different chunks"
-        )
-        _create_file_with_mtime(src, new_content, base_time + 50)
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # Old chunks should be removed, new ones added
-        assert removed >= 1  # at least the original chunk
-        assert added >= 1  # new chunk from modified file
-        assert unchanged == 0
-
-        # Verify new metadata contains updated content
-        _, new_metadata = fake_store.load(store_path)
-        # Find the chunk in new metadata
-        found = any(new_content[:30] in m.get("text", "") for m in new_metadata)
-        assert found or new_metadata[0]["file"] == "mutable.py"
-
-    def test_update_deleted_file_removed(self, fake_embedder, fake_store, tmp_path):
-        """Verify that deleted files have their chunks removed from the index.
-
-        Steps:
-        1. Build initial index with two files.
-        2. Delete one file.
-        3. Call update_index() and verify deleted file's chunks are removed.
-        4. Verify count: (0 added, old_chunks_from_deleted, 1 unchanged from other file).
-        """
-        base_time = 1000.0
-        src1 = tmp_path / "keep.py"
-        src2 = tmp_path / "delete.py"
-        _create_file_with_mtime(src1, "x = 1", base_time)
-        _create_file_with_mtime(src2, "y = 2", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        chunks_to_delete = sum(1 for m in original_metadata if m["file"] == "delete.py")
-
-        # Delete the file
-        src2.unlink()
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # Verify removal
-        assert added == 0
-        assert removed == chunks_to_delete
-        assert unchanged >= 1  # keep.py remains
-
-        # Verify metadata no longer contains deleted file
-        _, new_metadata = fake_store.load(store_path)
-        assert not any(m["file"] == "delete.py" for m in new_metadata)
-        assert any(m["file"] == "keep.py" for m in new_metadata)
-
-    def test_update_preserves_metadata_for_unchanged(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that unchanged chunks preserve their original metadata exactly.
-
-        Steps:
-        1. Build index with file.
-        2. Update without changing file.
-        3. Verify metadata (file, chunk_index, text, mtime) is preserved.
-        """
-        base_time = 1000.0
-        src = tmp_path / "stable.py"
-        content = "def stable(): return True"
-        _create_file_with_mtime(src, content, base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        original_entry = original_metadata[0].copy()
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            svc.update_index(str(tmp_path))
-
-        _, updated_metadata = fake_store.load(store_path)
-        updated_entry = updated_metadata[0]
-
-        # Verify all fields are preserved
-        assert updated_entry["file"] == original_entry["file"]
-        assert updated_entry["chunk_index"] == original_entry["chunk_index"]
-        assert updated_entry["text"] == original_entry["text"]
-        assert updated_entry["mtime"] == original_entry["mtime"]
-
-    def test_update_merges_metadata_correctly(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that final metadata is: kept_metadata + new_metadata (in that order).
-
-        Steps:
-        1. Build index with one file (1 chunk).
-        2. Add a new file (1 chunk).
-        3. Verify final metadata has [original_chunk, new_chunk] in order.
-        """
-        base_time = 1000.0
-        src1 = tmp_path / "first.py"
-        _create_file_with_mtime(src1, "a = 1", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        # Add new file
-        src2 = tmp_path / "second.py"
-        _create_file_with_mtime(src2, "b = 2", base_time + 100)
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            svc.update_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, metadata = fake_store.load(store_path)
-
-        # First entry should be from first.py, last from second.py
-        assert metadata[0]["file"] == "first.py"
-        assert metadata[-1]["file"] == "second.py"
-
-    def test_update_returns_correct_counts(self, fake_embedder, fake_store, tmp_path):
-        """Verify that update_index returns accurate (added, removed, unchanged) tuple.
-
-        Steps:
-        1. Build index with 2 files (2 chunks).
-        2. Add 1 file, modify 1 file, delete 0 files.
-        3. Verify tuple: (added_count, removed_count, unchanged_count).
-        """
-        base_time = 1000.0
-        src1 = tmp_path / "file1.py"
-        src2 = tmp_path / "file2.py"
-        _create_file_with_mtime(src1, "x = 1", base_time)
-        _create_file_with_mtime(src2, "y = 2", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        # file2 unchanged, add file3
-        src3 = tmp_path / "file3.py"
-        _create_file_with_mtime(src3, "z = 3", base_time + 100)
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # file2 is unchanged, file3 is added, nothing removed
-        assert added >= 1  # at least 1 new chunk
-        assert removed == 0
-        assert unchanged >= 1  # at least 1 unchanged chunk
-
-    def test_update_all_files_deleted(self, fake_embedder, fake_store, tmp_path):
-        """Verify that when all files are deleted, returns (0, old_count, 0).
-
-        Steps:
-        1. Build index with 2 files.
-        2. Delete both files.
-        3. Call update_index() and verify returns (0, 2, 0).
-        """
-        base_time = 1000.0
-        src1 = tmp_path / "f1.py"
-        src2 = tmp_path / "f2.py"
-        _create_file_with_mtime(src1, "a", base_time)
-        _create_file_with_mtime(src2, "b", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        original_count = len(original_metadata)
-
-        # Delete all files
-        src1.unlink()
-        src2.unlink()
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        assert added == 0
-        assert removed == original_count
-        assert unchanged == 0
-
-    def test_update_empty_result_returns_early(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify that when no files to index, returns (0, old_count, 0) without saving.
-
-        Steps:
-        1. Build index with file.
-        2. Delete file.
-        3. Call update_index() and verify early return with correct counts.
-        4. Verify store was NOT called (index remains unchanged).
-        """
-        base_time = 1000.0
-        src = tmp_path / "onlyfile.py"
-        _create_file_with_mtime(src, "c = 1", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        original_count = len(original_metadata)
-
-        # Delete the only file
-        src.unlink()
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # Should return early with all counts
-        assert added == 0
-        assert removed == original_count
-        assert unchanged == 0
-
-        # Index should NOT be saved (remains as before early return)
-        vectors, metadata = fake_store.load(store_path)
-        assert len(vectors) == original_count
-        assert len(metadata) == original_count
-
-    def test_update_multiple_files_mixed_states(
-        self, fake_embedder, fake_store, tmp_path
-    ):
-        """Verify mixed update scenario: some added, some unchanged, some deleted.
-
-        Steps:
-        1. Build index with 3 files.
-        2. Leave file1 unchanged.
-        3. Modify file2 (change content + mtime).
-        4. Delete file3.
-        5. Add file4.
-        6. Verify counts are correct.
-        """
-        base_time = 1000.0
-
-        file1 = tmp_path / "keep_same.py"
-        file2 = tmp_path / "will_modify.py"
-        file3 = tmp_path / "will_delete.py"
-
-        _create_file_with_mtime(file1, "keep = 1", base_time)
-        _create_file_with_mtime(file2, "modify_me = 1", base_time)
-        _create_file_with_mtime(file3, "delete_me = 1", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        store_path = str(tmp_path / VECTORSTORE_DIR)
-        _, original_metadata = fake_store.load(store_path)
-        file2_original_count = sum(
-            1 for m in original_metadata if m["file"] == "will_modify.py"
-        )
-        file3_count = sum(1 for m in original_metadata if m["file"] == "will_delete.py")
-
-        # Make changes
-        _create_file_with_mtime(file2, "modify_me = 2  # modified", base_time + 50)
-        file3.unlink()
-
-        file4 = tmp_path / "new_file.py"
-        _create_file_with_mtime(file4, "new = 1", base_time + 100)
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            added, removed, unchanged = svc.update_index(str(tmp_path))
-
-        # Should have: new file added, file2 re-embedded (chunks removed+added),
-        # file3 removed, file1 unchanged
-        assert added >= 1  # at least file4
-        # removed should be: file2's original chunks + file3's chunks
-        assert removed == file2_original_count + file3_count
-        assert unchanged >= 1  # at least file1
-
-    def test_update_with_progress_callback(self, fake_embedder, fake_store, tmp_path):
-        """Verify that progress_callback is called for new/changed files only.
-
-        Steps:
-        1. Build index with 1 file.
-        2. Add 1 new file.
-        3. Call update_index with callback.
-        4. Verify callback called only for new file (not for unchanged).
-        """
-        base_time = 1000.0
-        file1 = tmp_path / "old.py"
-        _create_file_with_mtime(file1, "old = 1", base_time)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-        svc.build_index(str(tmp_path))
-
-        file2 = tmp_path / "new.py"
-        _create_file_with_mtime(file2, "new = 1", base_time + 100)
-
-        callbacks: list[tuple[int, int, str]] = []
-
-        def progress(current: int, total: int, filename: str):
-            callbacks.append((current, total, filename))
-
-        with patch(
-            "devtool.services.faiss_store.FaissIndexStore.reconstruct_vectors",
-            side_effect=_mock_reconstruct_vectors,
-        ):
-            svc.update_index(str(tmp_path), progress_callback=progress)
-
-        # Callback should have been called for new.py
-        assert len(callbacks) >= 1
-        assert any("new.py" in str(cb) for cb in callbacks)
-
-
-# ── RFC 016: max_distance filtering and confidence thresholds ─────────────────
-
-
-class TestSearchWithMaxDistance:
-    """Test suite for max_distance filtering (RFC 016)."""
-
-    def test_search_filters_by_max_distance(self, fake_embedder, tmp_path):
-        """Test: search() excludes results with distance > max_distance (RFC 016)."""
-        from unittest.mock import MagicMock
-
-        # Create a fake store that returns results with known distances
-        fake_store = MagicMock()
-        fake_store.exists.return_value = True
-
-        # Mock search results: (distance, index) tuples
-        # We'll return 3 results with distances 0.2, 0.5, 0.8
-        fake_store.search.return_value = [(0.2, 0), (0.5, 1), (0.8, 2)]
-
-        metadata = [
-            {"file": "close.py", "text": "close match", "line_start": 1, "line_end": 5},
-            {
-                "file": "med.py",
-                "text": "medium match",
-                "line_start": 10,
-                "line_end": 15,
-            },
-            {"file": "far.py", "text": "far match", "line_start": 20, "line_end": 25},
-        ]
-        fake_store.load.return_value = (None, metadata)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-
-        # Search with max_distance=0.5 (should include dist 0.2 and 0.5, exclude 0.8)
-        results = svc.search("query", target_dir=str(tmp_path), max_distance=0.5)
-
-        assert len(results) == 2
-        assert results[0]["file"] == "close.py"
-        assert results[1]["file"] == "med.py"
-
-    def test_search_empty_when_all_below_threshold(self, fake_embedder, tmp_path):
-        """Test: search() returns empty list if all results exceed max_distance."""
-        from unittest.mock import MagicMock
-
-        fake_store = MagicMock()
-        fake_store.exists.return_value = True
-        fake_store.search.return_value = [(0.9, 0), (0.95, 1), (0.99, 2)]
-
-        metadata = [
-            {"file": "a.py", "text": "text", "line_start": 1, "line_end": 5},
-            {"file": "b.py", "text": "text", "line_start": 10, "line_end": 15},
-            {"file": "c.py", "text": "text", "line_start": 20, "line_end": 25},
-        ]
-        fake_store.load.return_value = (None, metadata)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-
-        # Search with very strict threshold
-        results = svc.search("query", target_dir=str(tmp_path), max_distance=0.5)
-
-        assert len(results) == 0
-
-    def test_search_default_max_distance_no_filtering(self, fake_embedder, tmp_path):
-        """Test: default max_distance=inf includes all results (no filtering)."""
-        from unittest.mock import MagicMock
-
-        fake_store = MagicMock()
-        fake_store.exists.return_value = True
-        fake_store.search.return_value = [(0.2, 0), (0.5, 1), (0.99, 2)]
-
-        metadata = [
-            {"file": "a.py", "text": "close", "line_start": 1, "line_end": 5},
-            {"file": "b.py", "text": "medium", "line_start": 10, "line_end": 15},
-            {"file": "c.py", "text": "far", "line_start": 20, "line_end": 25},
-        ]
-        fake_store.load.return_value = (None, metadata)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-
-        # Search with default threshold (should include all)
-        results = svc.search("query", target_dir=str(tmp_path))
-
-        assert len(results) == 3
-
-    def test_search_with_confidence_returns_report(self, fake_embedder, tmp_path):
-        """Test search_with_confidence returns both results and confidence report."""
-        from unittest.mock import MagicMock
-
-        (tmp_path / "test.py").write_text("def hello(): pass")
-
-        fake_store = MagicMock()
-        fake_store.exists.return_value = True
-        # Mock search results: distances 0.1 (high confidence), 0.4 (medium), 0.8 (low)
-        fake_store.search.return_value = [
-            (0.1, 0),  # confidence = 0.9
-            (0.4, 1),  # confidence = 0.6
-            (0.8, 2),  # confidence = 0.2
-        ]
-        metadata = [
-            {"file": "a.py", "text": "high", "line_start": 1, "line_end": 5},
-            {"file": "b.py", "text": "medium", "line_start": 10, "line_end": 15},
-            {"file": "c.py", "text": "low", "line_start": 20, "line_end": 25},
-        ]
-        fake_store.load.return_value = (None, metadata)
-
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
-
-        # Search with threshold 0.5 (should exclude the lowest)
-        results, report = svc.search_with_confidence(
-            "query", target_dir=str(tmp_path), confidence_threshold=0.5
+ASK_GIT = rag_service._is_ignored_by_git
+
+
+@pytest.fixture(autouse=True)
+def _nothing_is_ignored(monkeypatch) -> None:
+    """Asking git about every file takes longer than all the rest."""
+    monkeypatch.setattr(rag_service, "_is_ignored_by_git", lambda path, root: False)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """A project with two files, of one chunk each."""
+    _write(tmp_path / "a.py", "def a(): return 1")
+    _write(tmp_path / "b.py", "def b(): return 2")
+    return tmp_path
+
+
+def _write(path: Path, content: str, mtime: float = 1000.0) -> None:
+    path.write_text(content)
+    os.utime(path, (mtime, mtime))
+
+
+def _content(
+    store: IIndexStore, root: Path, number: int = 0
+) -> list[tuple[str, list[float]]]:
+    """Return the files and the vectors of an index, the latest one by default."""
+    index, metadata = store.load(str(list_indexes(root)[number].folder))
+    vectors = store.reconstruct(index, list(range(len(metadata))))
+    return [(entry["file"], vector) for entry, vector in zip(metadata, vectors)]
+
+
+def _make_old(store: IIndexStore, root: Path, embedder: Embedder) -> Path:
+    """Build an index like an older devtool, which had one per project, unlabelled."""
+    RAGService(embedder, store).build_index(str(root))
+    [index] = list_indexes(root)
+    for path in index.folder.iterdir():
+        if path.name != MANIFEST_FILE:
+            path.rename(root / VECTORSTORE_DIR / path.name)
+    (index.folder / MANIFEST_FILE).unlink()
+    index.folder.rmdir()
+    embedder.texts.clear()
+    return root / VECTORSTORE_DIR
+
+
+# ── Building and searching ───────────────────────────────────────────────────
+
+
+def test_build_then_search(store, root):
+    svc = RAGService(Embedder(), store)
+    assert svc.find_index(str(root)) is None
+    assert svc.build_index(str(root)) == 2
+    best, _ = svc.search("def b(): return 2", target_dir=str(root))
+    assert (best["file"], best["text"]) == ("b.py", "def b(): return 2")
+    assert float(best["score"]) == pytest.approx(0, abs=1e-4)
+    assert svc.indexed_files(str(root)) == ["a.py", "b.py"]
+
+
+def test_a_chunk_knows_where_it_is_from(store, root):
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root))
+    [found] = svc.search("def a(): return 1", target_dir=str(root), top_k=1)
+    assert found["symbol_name"] == "a"
+    assert {"symbol_type", "parent_class", "chunk_index", "mtime"} <= set(found)
+
+
+def test_an_index_does_not_contain_itself(store, root):
+    svc = RAGService(Embedder(), store)
+    assert svc.build_index(str(root)) == svc.build_index(str(root)) == 2
+    assert len(list_indexes(root)) == 1
+
+
+def test_what_git_ignores_is_left_out(root, monkeypatch):
+    monkeypatch.setattr(rag_service, "_is_ignored_by_git", ASK_GIT)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".gitignore").write_text("b.py\n")
+    svc = RAGService(Embedder(), LinearIndexStore())
+    assert svc.build_index(str(root)) == 1
+    assert svc.indexed_files(str(root)) == ["a.py"]
+
+
+def test_a_folder_without_source_files(store, tmp_path):
+    svc = RAGService(Embedder(), store)
+    assert svc.build_index(str(tmp_path)) == 0
+    assert svc.find_index(str(tmp_path)) is None
+
+
+def test_no_index_yet(store, root):
+    svc = RAGService(Embedder(), store)
+    with pytest.raises(FileNotFoundError, match="No vector index found"):
+        svc.search("query", target_dir=str(root))
+    with pytest.raises(FileNotFoundError, match="No vector index found"):
+        svc.update_index(str(root))
+
+
+def test_progress_is_reported(store, root):
+    calls: list[tuple[int, int, str]] = []
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root), progress_callback=lambda *call: calls.append(call))
+    assert calls == [(1, 2, "a.py"), (2, 2, "b.py")]
+
+
+# ── Updating ─────────────────────────────────────────────────────────────────
+
+
+class TestUpdate:
+    def test_only_what_changed_is_embedded(self, store, root):
+        embedder = Embedder()
+        svc = RAGService(embedder, store)
+        _write(root / "c.py", "def c(): return 3")
+        svc.build_index(str(root))
+        before = dict(_content(store, root))
+        embedder.texts.clear()
+
+        _write(root / "b.py", "def b(): return 22", mtime=2000)
+        (root / "c.py").unlink()
+        _write(root / "d.py", "def d(): return 4")
+        calls: list[tuple[int, int, str]] = []
+        counts = svc.update_index(
+            str(root), progress_callback=lambda *call: calls.append(call)
         )
 
-        assert len(results) == 2  # Only first two pass threshold
-        assert results[0]["score"] == "0.9000"  # Confidence = 1 - distance
-        assert results[1]["score"] == "0.6000"
+        assert counts == (2, 2, 1)
+        assert embedder.texts == ["def b(): return 22", "def d(): return 4"]
+        assert calls == [(1, 2, "b.py"), (2, 2, "d.py")]
+        after = _content(store, root)
+        assert [name for name, _ in after] == ["a.py", "b.py", "d.py"]
+        assert after[0][1] == before["a.py"]
+        assert after[1][1] == Embedder().embed("def b(): return 22")
+        assert svc.indexed_files(str(root)) == ["a.py", "b.py", "d.py"]
 
-        assert report["total_evaluated"] == 3
-        assert report["passed_threshold"] == 2
-        assert report["threshold"] == 0.5
-        assert report["max_score"] == "0.9000"
-        assert report["min_score"] == "0.6000"
+    def test_nothing_changed(self, store, root):
+        embedder = Embedder()
+        svc = RAGService(embedder, store)
+        svc.build_index(str(root))
+        before = _content(store, root)
+        embedder.texts.clear()
+        assert svc.update_index(str(root)) == (0, 0, 2)
+        assert embedder.texts == []
+        assert _content(store, root) == before
 
-    def test_search_with_confidence_all_below_threshold(self, fake_embedder, tmp_path):
-        """Test search_with_confidence when no results meet threshold."""
-        from unittest.mock import MagicMock
+    def test_every_file_is_gone(self, store, root):
+        svc = RAGService(Embedder(), store)
+        svc.build_index(str(root))
+        (root / "a.py").unlink()
+        (root / "b.py").unlink()
+        assert svc.update_index(str(root)) == (0, 2, 0)
+        assert len(_content(store, root)) == 2  # an empty index cannot be stored
 
-        (tmp_path / "test.py").write_text("def hello(): pass")
 
-        fake_store = MagicMock()
-        fake_store.exists.return_value = True
-        # All distances are high (low confidence)
-        fake_store.search.return_value = [
-            (0.9, 0),  # confidence = 0.1
-            (0.95, 1),  # confidence = 0.05
-        ]
-        metadata = [
-            {"file": "a.py", "text": "low", "line_start": 1, "line_end": 5},
-            {"file": "b.py", "text": "lower", "line_start": 10, "line_end": 15},
-        ]
-        fake_store.load.return_value = (None, metadata)
+# ── Several models ───────────────────────────────────────────────────────────
 
-        svc = RAGService(embedder=fake_embedder, store=fake_store)
 
-        # Search with high threshold
-        results, report = svc.search_with_confidence(
-            "query", target_dir=str(tmp_path), confidence_threshold=0.8
+class TestSeveralModels:
+    def test_every_model_has_its_index(self, store, root):
+        RAGService(Embedder("nomic"), store).build_index(str(root))
+        RAGService(Embedder("bge"), store).build_index(str(root))
+        assert [i.label for i in list_indexes(root)] == unordered(
+            "ollama/nomic:latest", "ollama/bge:latest"
         )
+        nomic = Embedder("nomic")
+        [found] = RAGService(nomic, store).search(
+            "def a(): return 1", target_dir=str(root), top_k=1
+        )
+        assert found["file"] == "a.py"
+        assert len(nomic.texts) == 1  # going back costs nothing
 
-        assert len(results) == 0
-        assert report["passed_threshold"] == 0
-        assert report["total_evaluated"] == 2
-        assert report["min_score"] == "N/A"
+    @pytest.mark.parametrize("call", ["search", "update_index", "find_index"])
+    def test_an_index_of_another_model_is_never_used(self, store, root, call):
+        RAGService(Embedder("nomic"), store).build_index(str(root))
+        svc = RAGService(Embedder("bge"), store)
+        arguments = ("query",) if call == "search" else ()
+        with pytest.raises(IndexMismatchError) as caught:
+            getattr(svc, call)(*arguments, target_dir=str(root))
+        message = "There is no index for ollama/bge, only for ollama/nomic:latest."
+        assert caught.value.message == message
+        assert "devtool index" in caught.value.hint
+
+    @pytest.mark.parametrize("name", ["nomic", "nomic:latest", "Nomic"])
+    def test_names_that_are_the_same_for_ollama(self, store, root, name):
+        RAGService(Embedder("nomic"), store).build_index(str(root))
+        svc = RAGService(Embedder(name), store)
+        assert svc.find_index(str(root))
+        svc.build_index(str(root))
+        assert len(list_indexes(root)) == 1
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            Embedder("nomic", provider="tei"),
+            Embedder("nomic:v2"),
+        ],
+    )
+    def test_names_that_are_not_the_same(self, store, root, other):
+        RAGService(Embedder("nomic"), store).build_index(str(root))
+        with pytest.raises(IndexMismatchError):
+            RAGService(other, store).find_index(str(root))
+        RAGService(other, store).build_index(str(root))
+        assert len(list_indexes(root)) == 2
+
+    def test_a_model_that_changed(self, store, root):
+        """The name is the same, but its vectors have another size since an update."""
+        RAGService(Embedder(size=8), store).build_index(str(root))
+        _write(root / "a.py", "def a(): return 11", mtime=2000)
+        _write(root / "b.py", "def b(): return 22", mtime=2000)
+        embedder = Embedder(size=16)
+        svc = RAGService(embedder, store)
+        with pytest.raises(IndexMismatchError, match="16 numbers now.*have 8"):
+            svc.search("query", target_dir=str(root))
+        embedder.texts.clear()
+        with pytest.raises(IndexMismatchError):
+            svc.update_index(str(root))
+        assert len(embedder.texts) == 1  # it gives up at once
+        svc.build_index(str(root))
+        assert len(svc.search("query", target_dir=str(root))) == 2
+        assert len(list_indexes(root)) == 1
+
+    def test_another_backend_needs_its_own_index(self, root):
+        RAGService(Embedder(), FaissIndexStore()).build_index(str(root))
+        svc = RAGService(Embedder(), LinearIndexStore())
+        with pytest.raises(IndexMismatchError, match="another index_backend"):
+            svc.search("query", target_dir=str(root))
+        svc.build_index(str(root))
+        assert len(svc.search("query", target_dir=str(root))) == 2
+
+
+def unordered(*items: str) -> object:
+    """Equal to a list with these items in any order: two builds may share a second."""
+
+    class _Unordered:
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, list) and sorted(other) == sorted(items)
+
+    return _Unordered()
+
+
+# ── An index of an older devtool ─────────────────────────────────────────────
+
+
+class TestOldIndex:
+    def test_the_same_model_can_use_it(self, store, root):
+        embedder = Embedder()
+        old = _make_old(store, root, embedder)
+        before = {path: path.read_bytes() for path in old.iterdir()}
+        svc = RAGService(embedder, store)
+        for _ in range(3):
+            [found] = svc.search("def b(): return 2", target_dir=str(root), top_k=1)
+            assert found["file"] == "b.py"
+        assert embedder.texts.count("def a(): return 1") == 1  # one check is enough
+        assert {path: path.read_bytes() for path in old.iterdir()} == before
+
+    def test_an_update_labels_it(self, store, root):
+        embedder = Embedder()
+        old = _make_old(store, root, embedder)
+        _write(root / "b.py", "def b(): return 22", mtime=2000)
+        assert RAGService(embedder, store).update_index(str(root)) == (1, 1, 1)
+        [index] = list_indexes(root)
+        assert index.label == "ollama/nomic:latest"
+        assert [path.name for path in old.iterdir()] == [index.folder.name]
+
+    @pytest.mark.parametrize("other", [Embedder("bge"), Embedder("bge", size=16)])
+    def test_another_model_cannot_use_it(self, store, root, other):
+        embedder = Embedder()
+        _make_old(store, root, embedder)
+        svc = RAGService(other, store)
+        for call in (
+            lambda: svc.search("query", target_dir=str(root)),
+            lambda: svc.update_index(str(root)),
+        ):
+            with pytest.raises(IndexMismatchError, match="did not build this index"):
+                call()
+        svc.build_index(str(root))
+        assert [i.label for i in list_indexes(root)] == [
+            "ollama/bge:latest",
+            "an unknown model",
+        ]
+        assert RAGService(embedder, store).search("query", target_dir=str(root))
+
+    def test_a_new_index_of_the_same_model_replaces_it(self, store, root):
+        embedder = Embedder()
+        old = _make_old(store, root, embedder)
+        RAGService(embedder, store).build_index(str(root))
+        [index] = list_indexes(root)
+        assert index.manifest
+        assert [path.name for path in old.iterdir()] == [index.folder.name]
+
+    def test_a_damaged_one_does_not_prevent_a_new_one(self, store, root):
+        old = _make_old(store, root, Embedder())
+        for path in old.iterdir():
+            path.write_text("[]")
+        svc = RAGService(Embedder(), store)
+        assert svc.build_index(str(root)) == 2
+        assert len(svc.search("query", target_dir=str(root))) == 2
+
+
+# ── Files ────────────────────────────────────────────────────────────────────
+
+
+def test_an_interruption_loses_nothing(store, root, monkeypatch):
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root))
+    before = _content(store, root)
+    save = store.save
+
+    def _interrupted(vectors, metadata, path):
+        save(vectors, metadata, path)
+        raise KeyboardInterrupt
+
+    _write(root / "a.py", "def a(): return 11", mtime=2000)
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "save", _interrupted)
+        for run in (svc.build_index, svc.update_index):
+            with pytest.raises(KeyboardInterrupt):
+                run(str(root))
+            assert _content(store, root) == before
+    assert svc.update_index(str(root)) == (1, 1, 1)
+    assert len(list((root / VECTORSTORE_DIR).iterdir())) == 1
+
+
+def test_a_name_never_leads_to_another_folder(store, root):
+    odd = Embedder("../..//hf.co/org/My Model:Q4_K_M", provider="..")
+    RAGService(odd, store).build_index(str(root))
+    [index] = list_indexes(root)
+    assert index.folder.parent == root / VECTORSTORE_DIR
+    assert RAGService(odd, store).find_index(str(root)) == index
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda text: "{",
+        lambda text: "[]",
+        lambda text: "{}",
+        lambda text: json.dumps({**json.loads(text), "schema": 2}),
+        lambda text: json.dumps({**json.loads(text), "updated": "yesterday"}),
+        lambda text: json.dumps({**json.loads(text), "updated": 5}),
+        lambda text: json.dumps({**json.loads(text), "from_the_future": True}),
+    ],
+)
+def test_a_manifest_that_makes_no_sense_is_ignored(root, change):
+    svc = RAGService(Embedder(), LinearIndexStore())
+    svc.build_index(str(root))
+    manifest = list_indexes(root)[0].folder / MANIFEST_FILE
+    manifest.write_text(change(manifest.read_text()))
+    assert list_indexes(root) == []
+    assert svc.build_index(str(root)) == 2
+    assert len(list_indexes(root)) == 1
+
+
+# ── RFC 016: max_distance filtering and confidence thresholds ────────────────
+
+
+class TestThresholds:
+    """The distance of the linear store is 1 - cosine."""
+
+    VECTORS = {
+        "query": [1.0, 0.0],
+        "x = 1": [1.0, 0.0],  # distance 0
+        "x = 2": [1.0, 1.0],  # distance 0.29
+        "x = 3": [0.0, 1.0],  # distance 1
+    }
+
+    @pytest.fixture
+    def svc(self, tmp_path, monkeypatch) -> Iterator[RAGService]:
+        embedder = Embedder()
+        monkeypatch.setattr(embedder, "embed", self.VECTORS.__getitem__)
+        for number in (1, 2, 3):
+            _write(tmp_path / f"f{number}.py", f"x = {number}")
+        monkeypatch.chdir(tmp_path)
+        svc = RAGService(embedder, LinearIndexStore())
+        svc.build_index(".")
+        return svc
+
+    @pytest.mark.parametrize(
+        ("options", "found"),
+        [
+            ({}, ["f1.py", "f2.py", "f3.py"]),
+            ({"top_k": 2}, ["f1.py", "f2.py"]),
+            ({"max_distance": 0.5}, ["f1.py", "f2.py"]),
+            ({"max_distance": 0.1}, ["f1.py"]),
+            ({"max_distance": -1}, []),
+        ],
+    )
+    def test_search(self, svc, options, found):
+        assert [r["file"] for r in svc.search("query", **options)] == found
+
+    def test_search_with_confidence_returns_report(self, svc):
+        results, report = svc.search_with_confidence("query", confidence_threshold=0.5)
+        assert [(r["file"], r["score"]) for r in results] == [
+            ("f1.py", "1.0000"),
+            ("f2.py", "0.7071"),
+        ]
+        assert report == {
+            "total_evaluated": 3,
+            "passed_threshold": 2,
+            "threshold": 0.5,
+            "min_score": "0.7071",
+            "max_score": "1.0000",
+        }

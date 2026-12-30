@@ -9,7 +9,6 @@ Strategy:
 - Patch container functions (get_rag_service, get_generation_service)
 - Mock the generation service with real stream events
 - Use tmp_path fixture for temporary directories
-- Leverage fake_embedder, fake_store from conftest.py
 
 The tests verify:
 1. Index building (fresh, update, error cases, progress callbacks)
@@ -18,12 +17,21 @@ The tests verify:
 4. End-to-end RAG workflow (search + generation)
 """
 
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
+from devtool.utils.index_files import (
+    VECTORSTORE_DIR,
+    Manifest,
+    StoredIndex,
+    save_index,
+)
 
 from .llm_fakes import answer, failing
 
@@ -31,12 +39,15 @@ runner = CliRunner()
 
 
 def _make_rag_service_mock(
-    has_index_ret: bool = False,
+    age_in_hours: float | None = 1,
     build_index_ret: int = 10,
     update_index_ret: tuple[int, int, int] = (2, 1, 7),
     search_ret: list[dict] | None = None,
 ) -> MagicMock:
-    """Create a mock RAGService with configurable returns."""
+    """Create a mock RAGService with configurable returns.
+
+    There is an index, unless its age is None.
+    """
     if search_ret is None:
         search_ret = [
             {
@@ -53,7 +64,10 @@ def _make_rag_service_mock(
             },
         ]
     mock_svc = MagicMock()
-    mock_svc.has_index.return_value = has_index_ret
+    mock_svc.find_index.return_value = None
+    if age_in_hours is not None:
+        updated = datetime.now(timezone.utc) - timedelta(hours=age_in_hours)
+        mock_svc.find_index.return_value = StoredIndex(Path(), updated)
     mock_svc.build_index.return_value = build_index_ret
     mock_svc.update_index.return_value = update_index_ret
     mock_svc.search.return_value = search_ret
@@ -72,7 +86,7 @@ class TestIndexCommand:
 
     def test_index_builds_new_index(self, tmp_path, mocker):
         """Test that index_cmd successfully builds a new index."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=42)
+        mock_rag = _make_rag_service_mock(age_in_hours=None, build_index_ret=42)
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
@@ -85,7 +99,6 @@ class TestIndexCommand:
     def test_index_update_succeeds(self, tmp_path):
         """Test that --update flag works to incrementally update an index."""
         mock_rag = _make_rag_service_mock(
-            has_index_ret=True,
             update_index_ret=(5, 2, 35),
         )
 
@@ -101,7 +114,7 @@ class TestIndexCommand:
 
     def test_index_update_without_existing_index_fails(self, tmp_path):
         """Test that --update fails when no index exists yet."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False)
+        mock_rag = _make_rag_service_mock(age_in_hours=None)
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
@@ -111,7 +124,7 @@ class TestIndexCommand:
 
     def test_index_no_files_found(self, tmp_path):
         """Test that a warning is emitted when no source files match."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=0)
+        mock_rag = _make_rag_service_mock(age_in_hours=None, build_index_ret=0)
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
@@ -144,7 +157,7 @@ class TestIndexCommand:
             return 9  # 3 chunks per file
 
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = False
+        mock_rag.find_index.return_value = None
         mock_rag.build_index.side_effect = mock_build_with_progress
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
@@ -158,7 +171,9 @@ class TestIndexCommand:
     def test_index_file_not_found_error(self, tmp_path):
         """Test that FileNotFoundError during update is caught gracefully."""
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = StoredIndex(
+            Path(), datetime.now(timezone.utc)
+        )
         mock_rag.update_index.side_effect = FileNotFoundError("Path not found")
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
@@ -202,7 +217,7 @@ class TestAskCommand:
 
     def test_ask_with_no_index_fails(self):
         """Test that ask fails with helpful message when index is missing."""
-        mock_rag = MagicMock()
+        mock_rag = _make_rag_service_mock(age_in_hours=None)
         mock_rag.search.side_effect = FileNotFoundError(
             "No vector index found. Run `devtool index` first."
         )
@@ -213,64 +228,18 @@ class TestAskCommand:
         assert result.exit_code == 1
         assert "No vector index found" in result.output
 
-    def test_ask_with_stale_index_warns(self, tmp_path):
-        """Test that a warning is emitted for stale index (>24 hours old)."""
-
-        mock_rag = _make_rag_service_mock()
+    @pytest.mark.parametrize(("hours", "warned"), [(48, True), (1, False)])
+    def test_ask_warns_if_the_index_is_old(self, hours: int, warned: bool) -> None:
+        mock_rag = _make_rag_service_mock(age_in_hours=hours)
         mock_gen = _make_gen_service_mock("The answer is here.")
-
-        # Create a fake old metadata file
-        devtool_dir = tmp_path / ".devtool" / "vectorstore"
-        devtool_dir.mkdir(parents=True, exist_ok=True)
-        metadata_file = devtool_dir / "metadata.json"
-        metadata_file.write_text("{}")
-
-        # Set mtime to be 48 hours old
-        import time
-
-        old_time = time.time() - (48 * 3600)
-        import os
-
-        os.utime(str(metadata_file), (old_time, old_time))
-
         with (
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
-            result = runner.invoke(app, ["ask", "Question?", "--dir", str(tmp_path)])
-
+            result = runner.invoke(app, ["ask", "Question?"])
         assert result.exit_code == 0
-        assert "stale" in result.output.lower()
-
-    def test_ask_with_recent_index_no_warning(self, tmp_path):
-        """Test that no warning is shown for recent index (<24 hours)."""
-
-        mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock("The answer is here.")
-
-        # Create a fake recent metadata file
-        devtool_dir = tmp_path / ".devtool" / "vectorstore"
-        devtool_dir.mkdir(parents=True, exist_ok=True)
-        metadata_file = devtool_dir / "metadata.json"
-        metadata_file.write_text("{}")
-
-        # Set mtime to be 1 hour old (recent)
-        import time
-
-        recent_time = time.time() - (1 * 3600)
-        import os
-
-        os.utime(str(metadata_file), (recent_time, recent_time))
-
-        with (
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-            patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
-        ):
-            result = runner.invoke(app, ["ask", "Question?", "--dir", str(tmp_path)])
-
-        assert result.exit_code == 0
-        # Stale warning should NOT appear
-        assert "stale" not in result.output.lower()
+        assert ("last updated 48.0 hours ago" in result.output) is warned
+        assert ("stale" in result.output) is warned
 
     def test_ask_respects_top_k_argument(self):
         """Test that --top-k parameter is passed to search."""
@@ -387,7 +356,7 @@ class TestAskCommandErrorHandling:
 
     def test_ask_embedding_error_handling(self):
         """Test that a failing embedding provider makes the command fail."""
-        mock_rag = MagicMock()
+        mock_rag = _make_rag_service_mock()
         mock_rag.search.side_effect = ProviderUnavailable("Connection failed")
 
         with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
@@ -459,7 +428,9 @@ class TestAskCommandErrorHandling:
         """Test: below-threshold results show helpful message (RFC 016)."""
         # Mock search to return empty on first call (filtered), then non-empty on second (unfiltered)
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = StoredIndex(
+            Path(), datetime.now(timezone.utc)
+        )
 
         # First search with threshold: returns empty
         # Second search without threshold: returns results
@@ -485,3 +456,56 @@ class TestAskCommandErrorHandling:
             "confidence threshold" in result.output.lower()
             or "threshold" in result.output.lower()
         )
+
+
+# ── devtool index --list ─────────────────────────────────────────────────────
+
+
+def _save(root: Path, model: str, chunks: int) -> None:
+    manifest = Manifest(
+        provider="ollama",
+        provider_type="ollama",
+        model=model,
+        dimension=3,
+        metric="cosine",
+        chunker=1,
+        chunks=chunks,
+        updated="2026-05-10T12:00:00+00:00",
+    )
+    save_index(root, manifest, lambda folder: Path(folder).mkdir(parents=True))
+
+
+def _rows(root: Path, *options: str) -> dict[str, str]:
+    """Return the rows of the list by model, without their borders."""
+    result = runner.invoke(app, ["index", str(root), "--list", *options])
+    assert result.exit_code == 0
+    lines = [line.strip("│ ") for line in result.output.splitlines() if "│" in line]
+    return {line.split("│")[0].strip(): line for line in lines}
+
+
+def test_the_list_shows_every_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "120")
+    _save(tmp_path, "nomic-embed-text:latest", 296)
+    _save(tmp_path, "bge-m3", 12)
+    rows = _rows(tmp_path)
+    assert set(rows) == {"ollama/nomic-embed-text:latest", "ollama/bge-m3:latest"}
+    assert "296" in rows["ollama/nomic-embed-text:latest"]
+    assert "2026-05-1" in rows["ollama/nomic-embed-text:latest"]
+    assert "✓" in rows["ollama/nomic-embed-text:latest"]
+    assert "✓" not in rows["ollama/bge-m3:latest"]
+    rows = _rows(tmp_path, "-m", "embedding=ollama/bge-m3")
+    assert "✓" in rows["ollama/bge-m3:latest"]
+
+
+def test_the_list_shows_an_index_of_an_older_devtool(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "120")
+    _save(tmp_path, "bge-m3", 12)
+    (tmp_path / VECTORSTORE_DIR / "metadata.json").write_text("[]")
+    rows = _rows(tmp_path)
+    assert rows["an unknown model"].split("│")[-1].strip() == "?"
+
+
+def test_the_list_without_an_index(tmp_path):
+    result = runner.invoke(app, ["index", str(tmp_path), "--list"])
+    assert result.exit_code == 0
+    assert "No index yet" in result.output

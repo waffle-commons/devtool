@@ -9,6 +9,7 @@ from rich.table import Table
 from ..config import PURPOSES
 from ..container import find_route, list_models
 from ..services.routing import Route
+from ..utils.providers.ollama import full_name
 from ._options import uses_models
 
 console = Console()
@@ -68,19 +69,13 @@ def _check(routes: list[Route]) -> list[str]:
         )
     console.print(table)
 
-    installed = {_full_name(m.get("name", "")) for m in models}
+    installed = {full_name(m.get("name", "")) for m in models}
     missing: dict[str, None] = {}
     for route in routes:
         line = f"[bold]{route.purpose}[/bold] → {escape(route.model)}"
-        if _full_name(route.model) in installed:
+        if full_name(route.model) in installed:
             console.print(f"  [green]✓[/green] {line}")
         else:
             console.print(f"  [red]✗[/red] {line} [red]NOT INSTALLED[/red]")
             missing[route.model] = None
     return list(missing)
-
-
-def _full_name(model: str) -> str:
-    """Return the name that Ollama looks up: it ignores case, and has a default tag."""
-    name = model.lower()
-    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"

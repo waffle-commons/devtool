@@ -160,10 +160,10 @@ class TestLinearIndexStore:
 
         assert results == []
 
-    def test_reconstruct_vectors_returns_correct_vectors(
+    def test_reconstruct_returns_correct_vectors(
         self, store: LinearIndexStore, temp_store_dir: str
     ) -> None:
-        """Test: reconstruct_vectors() returns vectors by ID."""
+        """Test: reconstruct() returns vectors by ID."""
         vectors = [
             [0.1, 0.2, 0.3],
             [0.4, 0.5, 0.6],
@@ -173,31 +173,29 @@ class TestLinearIndexStore:
         store.save(vectors, metadata, temp_store_dir)
 
         index, _ = store.load(temp_store_dir)
-        reconstructed = store.reconstruct_vectors(index, [0, 2])
+        reconstructed = store.reconstruct(index, [0, 2])
 
         assert len(reconstructed) == 2
         np.testing.assert_array_almost_equal(reconstructed[0], [0.1, 0.2, 0.3])
         np.testing.assert_array_almost_equal(reconstructed[1], [0.7, 0.8, 0.9])
 
-    def test_reconstruct_vectors_with_invalid_ids(
+    def test_reconstruct_with_invalid_ids(
         self, store: LinearIndexStore, temp_store_dir: str
     ) -> None:
-        """Test: reconstruct_vectors() skips out-of-bounds IDs."""
+        """Test: reconstruct() skips out-of-bounds IDs."""
         vectors = [[1.0, 2.0], [3.0, 4.0]]
         metadata = [{"file": "a.py"}, {"file": "b.py"}]
         store.save(vectors, metadata, temp_store_dir)
 
         index, _ = store.load(temp_store_dir)
-        reconstructed = store.reconstruct_vectors(index, [0, 999])
+        reconstructed = store.reconstruct(index, [0, 999])
 
         # Should only return the valid ID
         assert len(reconstructed) == 1
         np.testing.assert_array_almost_equal(reconstructed[0], [1.0, 2.0])
 
-    def test_reconstruct_vectors_with_invalid_index_type(
-        self, store: LinearIndexStore
-    ) -> None:
-        """Test: reconstruct_vectors() with non-numpy index returns empty list."""
-        result = store.reconstruct_vectors("invalid", [0, 1])  # type: ignore
+    def test_reconstruct_with_invalid_index_type(self, store: LinearIndexStore) -> None:
+        """Test: reconstruct() with non-numpy index returns empty list."""
+        result = store.reconstruct("invalid", [0, 1])  # type: ignore
 
         assert result == []

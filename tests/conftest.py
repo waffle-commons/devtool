@@ -14,7 +14,7 @@ import pytest
 import requests
 
 from devtool.config import Config
-from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+from devtool.interfaces import IEmbeddingModel, ModelInfo
 
 from .http_fakes import ScriptedAdapter
 from .llm_fakes import FakeLanguageModel
@@ -72,47 +72,6 @@ class FakeEmbeddingModel(IEmbeddingModel):
 @pytest.fixture
 def fake_embedder() -> FakeEmbeddingModel:
     return FakeEmbeddingModel()
-
-
-# ── Mock IIndexStore ────────────────────────────────────────────────────────
-
-
-class FakeIndexStore(IIndexStore):
-    """In-memory vector store (no FAISS dependency)."""
-
-    def __init__(self):
-        self._storage: dict[str, tuple[list[list[float]], list[dict]]] = {}
-
-    def save(
-        self, vectors: list[list[float]], metadata: list[dict], store_path: str
-    ) -> None:
-        self._storage[store_path] = (vectors, metadata)
-
-    def load(self, store_path: str) -> tuple[object, list[dict]]:
-        vectors, metadata = self._storage[store_path]
-        return vectors, metadata  # return raw list as the "index"
-
-    def search(
-        self, index: object, query_vector: list[float], top_k: int
-    ) -> list[tuple[float, int]]:
-        vectors = index  # type: list[list[float]]
-        if not vectors:
-            return []
-        # Brute-force L2 search
-        distances: list[tuple[float, int]] = []
-        for i, vec in enumerate(vectors):
-            dist = sum((a - b) ** 2 for a, b in zip(query_vector, vec))
-            distances.append((dist, i))
-        distances.sort(key=lambda x: x[0])
-        return distances[:top_k]
-
-    def exists(self, store_path: str) -> bool:
-        return store_path in self._storage
-
-
-@pytest.fixture
-def fake_store() -> FakeIndexStore:
-    return FakeIndexStore()
 
 
 # ── Git mocks ────────────────────────────────────────────────────────────────

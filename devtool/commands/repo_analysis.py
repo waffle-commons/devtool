@@ -1,7 +1,6 @@
 """repo-analysis command — holistic architectural audit."""
 
 import fnmatch
-import json
 from pathlib import Path
 
 import typer
@@ -17,7 +16,6 @@ from rich.text import Text
 
 from ..container import get_generation_service, get_rag_service, get_route
 from ..errors import REQUEST_SPECIFIC_ERRORS
-from ..services.rag_service import METADATA_FILE, VECTORSTORE_DIR
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
 from ._llm_helpers import render_answer, show_routes
@@ -51,7 +49,7 @@ def repo_analysis_cmd(
     # ── RAG-accelerated path ─────────────────────────────────────────────
     if use_rag:
         rag_svc = get_rag_service()
-        if not rag_svc.has_index(target_dir):
+        if not rag_svc.find_index(target_dir):
             console.print(
                 "[yellow]--use-rag was set but no index found. Run `devtool index` first. "
                 "Falling back to brute-force Map-Reduce.[/yellow]\n"
@@ -102,13 +100,7 @@ def repo_analysis_cmd(
 
         all_summaries = "\n\n".join(sampled_chunks)
 
-        meta_path = Path(target_dir).resolve() / VECTORSTORE_DIR / METADATA_FILE
-        try:
-            with open(meta_path, encoding="utf-8") as f:
-                meta: list[dict[str, str]] = json.load(f)
-            tree_structure = "\n".join(sorted({entry["file"] for entry in meta}))
-        except Exception:
-            tree_structure = "(tree unavailable)"
+        tree_structure = "\n".join(rag_svc.indexed_files(target_dir))
 
     else:
         # ── Brute-force Map-Reduce path ──────────────────────────────────

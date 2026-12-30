@@ -16,6 +16,8 @@ METADATA_FILE = "metadata.json"
 class FaissIndexStore(IIndexStore):
     """Local FAISS flat-L2 vector store."""
 
+    metric = "squared-l2"
+
     def save(
         self, vectors: list[list[float]], metadata: list[dict], store_path: str
     ) -> None:
@@ -54,7 +56,6 @@ class FaissIndexStore(IIndexStore):
         path = Path(store_path)
         return (path / INDEX_FILE).exists() and (path / METADATA_FILE).exists()
 
-    @staticmethod
-    def reconstruct_vectors(index: Any, ids: list[int]) -> list[list[float]]:
+    def reconstruct(self, index: Any, ids: list[int]) -> list[list[float]]:
         """Extract specific vectors from a FAISS index by ID."""
         return [index.reconstruct(int(i)).tolist() for i in ids]

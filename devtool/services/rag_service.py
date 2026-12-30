@@ -3,18 +3,24 @@
 Depends on IEmbeddingModel and IIndexStore — no direct FAISS or Ollama imports.
 """
 
+import math
 import subprocess
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
+from ..errors import IndexMismatchError
 from ..interfaces import IEmbeddingModel, IIndexStore
+from ..utils.index_files import (
+    Manifest,
+    StoredIndex,
+    list_indexes,
+    remove_old_index,
+    save_index,
+)
 from ..utils.path_utils import is_ignored_path
-from .ast_chunker import chunk_file
+from .ast_chunker import CHUNKER_VERSION, chunk_file
 
 # ── Constants ────────────────────────────────────────────────────────────────
-
-VECTORSTORE_DIR = ".devtool/vectorstore"
-METADATA_FILE = "metadata.json"
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
@@ -106,12 +112,85 @@ class RAGService:
     def __init__(self, embedder: IEmbeddingModel, store: IIndexStore):
         self._embedder = embedder
         self._store = store
+        self._loaded: dict[Path, tuple[Any, list[dict]]] = {}
 
     # -- Queries -----------------------------------------------------------
 
-    def has_index(self, target_dir: str = ".") -> bool:
-        store_path = str(Path(target_dir).resolve() / VECTORSTORE_DIR)
-        return self._store.exists(store_path)
+    def find_index(self, target_dir: str = ".") -> StoredIndex | None:
+        """Return the index of the current embedding model, or None if there is no index.
+
+        It may be one that does not say which model built it. This is only checked when
+        it is used.
+
+        Raises:
+            IndexMismatchError: If there are indexes, but none for this model.
+        """
+        stored = list_indexes(Path(target_dir).resolve())
+        info = self._embedder.info
+        mine = [i for i in stored if i.may_be_for(info.provider_name, info.model)]
+        for index in mine:
+            if self._store.exists(str(index.folder)):
+                return index
+        if not stored:
+            return None
+        if mine:
+            raise self._mismatch(
+                f"The index for {self._label} was made with another index_backend."
+            )
+        others = " and ".join(index.label for index in stored)
+        raise self._mismatch(f"There is no index for {self._label}, only for {others}.")
+
+    def indexed_files(self, target_dir: str = ".") -> list[str]:
+        """Return the files that are in the index, in alphabetical order."""
+        _, metadata = self._open(target_dir)
+        return sorted({entry["file"] for entry in metadata})
+
+    @property
+    def _label(self) -> str:
+        return f"{self._embedder.info.provider_name}/{self._embedder.info.model}"
+
+    def _mismatch(self, message: str) -> IndexMismatchError:
+        return IndexMismatchError(
+            message,
+            hint="Run `devtool index` with the same model options. The other indexes "
+            "stay.",
+        )
+
+    def _open(self, target_dir: str) -> tuple[Any, list[dict]]:
+        """Load the vectors and the metadata of the index that searches use."""
+        root = Path(target_dir).resolve()
+        if root not in self._loaded:
+            index = self.find_index(target_dir)
+            if index is None:
+                raise FileNotFoundError(
+                    "No vector index found. Run `devtool index` first to build one."
+                )
+            loaded = self._store.load(str(index.folder))
+            if index.manifest is None and not self._built(*loaded):
+                raise self._mismatch(f"{self._label} did not build this index.")
+            self._loaded[root] = loaded
+        return self._loaded[root]
+
+    def _built(self, vectors: Any, metadata: list[dict]) -> bool:
+        """Find out whether the current model built an index that does not say so.
+
+        Only the same model gives the same vector for the same text.
+        """
+        before = self._store.reconstruct(vectors, [0])[0]
+        again = self._embedder.embed(metadata[0]["text"])
+        if len(before) != len(again):
+            return False
+        lengths = math.hypot(*before) * math.hypot(*again)
+        return math.sumprod(before, again) > 0.99 * lengths
+
+    def _check_dimension(self, vector: list[float], index: Any) -> None:
+        """Refuse to compare vectors of different sizes: the model has changed."""
+        size = len(self._store.reconstruct(index, [0])[0])
+        if len(vector) != size:
+            raise self._mismatch(
+                f"{self._label} gives vectors of {len(vector)} numbers now, but those of "
+                f"its index have {size}."
+            )
 
     @staticmethod
     def format_rag_context(results: list[dict[str, str]]) -> str:
@@ -149,8 +228,6 @@ class RAGService:
         progress_callback: Optional[ProgressCallback] = None,
     ) -> int:
         root = Path(target_dir).resolve()
-        store_path = str(root / VECTORSTORE_DIR)
-
         source_files = _collect_source_files(root)
 
         all_chunks: list[str] = []
@@ -186,8 +263,40 @@ class RAGService:
             if progress_callback is not None:
                 progress_callback(i + 1, total, metadata[i]["file"])
 
-        self._store.save(embeddings, metadata, store_path)
+        self._save(root, embeddings, metadata)
         return total
+
+    def _save(
+        self, root: Path, vectors: list[list[float]], metadata: list[dict]
+    ) -> None:
+        """Store the index of the current model, in place of its previous one."""
+        info = self._embedder.info
+        manifest = Manifest(
+            provider=info.provider_name,
+            provider_type=info.provider_type,
+            model=info.model,
+            dimension=len(vectors[0]),
+            metric=self._store.metric,
+            chunker=CHUNKER_VERSION,
+            chunks=len(vectors),
+        )
+        replaces_old = self._built_old_index(root)
+        save_index(
+            root, manifest, lambda path: self._store.save(vectors, metadata, path)
+        )
+        self._loaded.pop(root, None)
+        if replaces_old:
+            remove_old_index(root)
+
+    def _built_old_index(self, root: Path) -> bool:
+        """Tell whether there is an index without a manifest, and it is of this model."""
+        old = next((i for i in list_indexes(root) if i.manifest is None), None)
+        if old is None or not self._store.exists(str(old.folder)):
+            return False
+        try:
+            return self._built(*self._store.load(str(old.folder)))
+        except (LookupError, OSError, RuntimeError, ValueError):  # it is damaged
+            return False
 
     # -- Incremental update ------------------------------------------------
 
@@ -198,14 +307,7 @@ class RAGService:
         progress_callback: Optional[ProgressCallback] = None,
     ) -> tuple[int, int, int]:
         root = Path(target_dir).resolve()
-        store_path = str(root / VECTORSTORE_DIR)
-
-        if not self._store.exists(store_path):
-            raise FileNotFoundError(
-                "No existing index found. Run `devtool index` (without --update) first."
-            )
-
-        old_index, old_metadata = self._store.load(store_path)
+        old_index, old_metadata = self._open(target_dir)
 
         # Build file -> latest mtime map
         old_mtimes: dict[str, float] = {}
@@ -263,25 +365,20 @@ class RAGService:
         total_new = len(new_chunks)
         for i, chunk in enumerate(new_chunks):
             vec = self._embedder.embed(chunk)
+            if i == 0:
+                self._check_dimension(vec, old_index)
             new_embeddings.append(vec)
             if progress_callback is not None:
                 progress_callback(i + 1, total_new, new_metadata[i]["file"])
 
-        # Reconstruct kept vectors
-        from .faiss_store import FaissIndexStore
-
-        if kept_indices:
-            kept_vectors = FaissIndexStore.reconstruct_vectors(old_index, kept_indices)
-        else:
-            kept_vectors = []
-
+        kept_vectors = self._store.reconstruct(old_index, kept_indices)
         all_vectors = kept_vectors + new_embeddings
         final_metadata = kept_metadata + new_metadata
 
         if not all_vectors:
             return 0, len(old_metadata), 0
 
-        self._store.save(all_vectors, final_metadata, store_path)
+        self._save(root, all_vectors, final_metadata)
 
         removed_chunks = len(old_metadata) - len(kept_metadata)
         return len(new_chunks), removed_chunks, len(kept_metadata)
@@ -309,16 +406,9 @@ class RAGService:
             List of result dicts with 'file', 'text', 'score', and other metadata.
             Empty list if no chunks meet the threshold.
         """
-        root = Path(target_dir).resolve()
-        store_path = str(root / VECTORSTORE_DIR)
-
-        if not self._store.exists(store_path):
-            raise FileNotFoundError(
-                "No vector index found. Run `devtool index` first to build one."
-            )
-
-        index, metadata = self._store.load(store_path)
+        index, metadata = self._open(target_dir)
         query_vec = self._embedder.embed(query)
+        self._check_dimension(query_vec, index)
         raw_results = self._store.search(index, query_vec, top_k)
 
         # Filter by max_distance (RFC 016: confidence threshold)
@@ -367,16 +457,9 @@ class RAGService:
         Raises:
             FileNotFoundError: If index doesn't exist.
         """
-        root = Path(target_dir).resolve()
-        store_path = str(root / VECTORSTORE_DIR)
-
-        if not self._store.exists(store_path):
-            raise FileNotFoundError(
-                "No vector index found. Run `devtool index` first to build one."
-            )
-
-        index, metadata = self._store.load(store_path)
+        index, metadata = self._open(target_dir)
         query_vec = self._embedder.embed(query)
+        self._check_dimension(query_vec, index)
         raw_results = self._store.search(index, query_vec, top_k)
 
         # Convert distance to confidence (1 - distance, so 1.0 is perfect, 0.0 is terrible)

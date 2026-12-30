@@ -190,6 +190,8 @@ class IEmbeddingModel(ABC):
 class IIndexStore(ABC):
     """Contract for a vector index store (FAISS, Chroma, etc.)."""
 
+    metric: str  # how distances are computed
+
     @abstractmethod
     def save(
         self, vectors: list[list[float]], metadata: list[dict], store_path: str
@@ -212,4 +214,9 @@ class IIndexStore(ABC):
     @abstractmethod
     def exists(self, store_path: str) -> bool:
         """Return True if a persisted index exists at *store_path*."""
+        ...
+
+    @abstractmethod
+    def reconstruct(self, index: Any, ids: list[int]) -> list[list[float]]:
+        """Return the vectors of *index* that have these ids, in the same order."""
         ...

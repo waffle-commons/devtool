@@ -21,6 +21,8 @@ class LinearIndexStore(IIndexStore):
     Uses numpy cosine similarity for search.
     """
 
+    metric = "cosine"
+
     def save(
         self, vectors: list[list[float]], metadata: list[dict], store_path: str
     ) -> None:
@@ -127,8 +129,7 @@ class LinearIndexStore(IIndexStore):
         path = Path(store_path)
         return (path / VECTORS_FILE).exists()
 
-    @staticmethod
-    def reconstruct_vectors(index: object, ids: list[int]) -> list[list[float]]:
+    def reconstruct(self, index: object, ids: list[int]) -> list[list[float]]:
         """Extract specific vectors from the store by ID.
 
         Args:

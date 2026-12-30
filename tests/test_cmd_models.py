@@ -267,6 +267,47 @@ def test_an_answer_that_was_cut_is_reported(
     assert ("\n⚠ The answer stops here" in result.output) is warned
 
 
+# ── One index per embedding model ────────────────────────────────────────────
+
+
+def test_every_embedding_model_has_its_index(
+    server: ScriptedAdapter, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    (project / "a.py").write_text("x = 1")
+
+    def _embed(vector: list[float]) -> None:
+        server.script = [reply(body={"embedding": vector})]
+
+    _embed([0.1, 0.2])
+    assert _run("index").exit_code == 0
+    result = _run("ask", "?", "-m", "embedding=ollama/bge-m3")
+    assert result.exit_code == 1
+    assert "no index for ollama/bge-m3, only for ollama/nomic" in result.stderr
+    assert "devtool index" in result.stderr
+
+    _embed([0.1, 0.2, 0.3])
+    assert _run("index", "-m", "embedding=ollama/bge-m3").exit_code == 0
+    for options in ([], ["-m", "embedding=ollama/bge-m3"]):
+        size = 3 if options else 2
+        _embed([0.1, 0.2, 0.3][:size])
+        server.script.append(reply(body=b'{"response":"It is 1.","done":true}\n'))
+        result = _run("ask", "?", *options)
+        assert result.exit_code == 0
+        assert "It is 1." in result.output
+
+
+def test_an_index_is_never_built_in_the_cloud(
+    server: ScriptedAdapter, project: Path, user_file: Path
+) -> None:
+    user_file.write_text("[privacy]\nallow_cloud = true")
+    (project / "a.py").write_text("x = 1")
+    result = _run("index", "-m", "embedding=mistral/mistral-embed")
+    assert result.exit_code == 1
+    assert "only on this machine or your network" in result.stderr
+    assert server.sent == []
+
+
 # ── The example of RFC 017 ───────────────────────────────────────────────────
 
 
