@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":"gen-made-up","object":"chat.completion","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"logprobs":null,"finish_reason":"stop","native_finish_reason":"stop","message":{"role":"assistant","refusal":null,"reasoning":"The user asks for a capital.","content":"The capital of France is Paris."}}],"usage":{"prompt_tokens":26,"completion_tokens":15,"total_tokens":41}}

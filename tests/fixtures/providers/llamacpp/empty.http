@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":""}}],"created":1798623877,"model":"qwen2.5-coder:3b","system_fingerprint":"b13171-88405c1af","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":26,"total_tokens":27,"prompt_tokens_details":{"cached_tokens":25}},"id":"chatcmpl-X8RhSlieiGcGjgtC5AzKGfkikMR2Zt3O","timings":{"cache_n":25,"prompt_n":1,"prompt_ms":438.364,"prompt_per_token_ms":438.364,"prompt_per_second":2.281209223385132,"predicted_n":1,"predicted_ms":0.001,"predicted_per_token_ms":0.0,"predicted_per_second":0.0}}

@@ -10,6 +10,7 @@ import ipaddress
 import json
 import math
 import random
+import re
 import time
 from contextlib import closing, suppress
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ _SENSITIVE_HEADERS = frozenset(
     {"authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key"}
 )
 _REDACTED = "[redacted]"
+_LONGEST_FLAG = len("false")  # some headers are switches: such a value is no secret
 _LAN_NETWORKS = tuple(
     ipaddress.ip_network(network)
     for network in (
@@ -67,6 +69,10 @@ _CONTEXT_MARKERS = (
     "context size",
     "prompt is too long",
 )
+# Not every server answers 404 if it does not have the model.
+_UNKNOWN_MODEL_CODES = ("model_not_found", "model_not_supported", "invalid_model")
+# Where an error says what happened: the first one that has a text counts.
+_ERROR_FIELDS = ("error", "detail", "message", "msg", "code", "type")
 # Ollama reports an embedding input that is too long as HTTP 500. Any other 5xx answer
 # that mentions the context may be about the memory of the server.
 _INPUT_TOO_LONG = "exceeds the context length"
@@ -197,7 +203,9 @@ def _explain(status: int, body: str) -> tuple[type[ProviderError], str]:
         or (status < 500 and _mentions_context(body))
     ):
         return ContextLengthExceededError, _CONTEXT_HINT
-    if status == 404 and "model" in lowered:
+    if (status == 404 and "model" in lowered) or (
+        status == 400 and any(code in lowered for code in _UNKNOWN_MODEL_CODES)
+    ):
         return ModelNotFoundError, "Check the model name in .devtool.toml."
     if status in (400, 422):
         return RequestRefusedError, (
@@ -213,32 +221,48 @@ def _explain(status: int, body: str) -> tuple[type[ProviderError], str]:
 
 def _status_of(error: Any) -> int:
     """Return the HTTP status that stands for an error reported inside an answer."""
-    name = error.get("type") if isinstance(error, dict) else ""
-    return _STATUS_OF_ERROR.get(str(name), 500)
+    if not isinstance(error, dict):
+        return 500
+    code = error.get("code")
+    if isinstance(code, int) and 400 <= code < 600:
+        return code
+    return _STATUS_OF_ERROR.get(str(error.get("type")), 500)
 
 
 def _error_detail(body: str) -> str:
-    """Find the message in an error body, whatever shape the server uses.
+    """Find the message in an error body, whatever shape the server uses."""
+    try:
+        return _message_of(json.loads(body))
+    except ValueError:
+        # A proxy in front of the server answers with a page for browsers.
+        title = re.search(r"<title>(.*?)</title>", body, re.DOTALL | re.IGNORECASE)
+        return " ".join(title[1].split()) if title else body.strip()
+
+
+def _message_of(error: Any) -> str:
+    """Return the readable part of an error, or an empty string.
 
     Only known message fields are quoted: validation errors also echo the rejected input,
     which is the user's code.
     """
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return body.strip()
-    if isinstance(data, dict):
-        data = data.get("error") or data.get("detail") or data.get("message")
-    items = data if isinstance(data, list) else [data]
-    return "; ".join(filter(None, map(_message_of, items)))
+    if isinstance(error, str):
+        return error.strip()
+    if isinstance(error, list):
+        return "; ".join(filter(None, map(_message_of, error)))
+    if not isinstance(error, dict):
+        return ""
+    texts = (_message_of(error.get(field)) for field in _ERROR_FIELDS)
+    message = next(filter(None, texts), "")
+    place = _name_field(error)
+    return f"{place}: {message}" if message and place not in message else message
 
 
-def _message_of(item: Any) -> str:
-    """Return the readable part of one error entry, or an empty string."""
-    if isinstance(item, dict):
-        fields = (item.get(key) for key in ("message", "msg", "code", "type"))
-        item = next((field for field in fields if isinstance(field, str)), "")
-    return item.strip() if isinstance(item, str) else ""
+def _name_field(error: Mapping[str, Any]) -> str:
+    """Return the field of the request that an error is about, or an empty string."""
+    place = error.get("param")
+    if isinstance(error.get("loc"), list):
+        place = ".".join(str(step) for step in error["loc"] if step != "body")
+    return place if isinstance(place, str) else ""
 
 
 class HttpTransport:
@@ -637,8 +661,10 @@ class HttpTransport:
         """List every form of our credentials a server could echo, longest first."""
         secrets: set[str] = set()
         for name, value in self._headers.items():
-            if name.lower() in _SENSITIVE_HEADERS:
-                secrets |= {value, value.partition(" ")[2].strip()}
+            parts = {value, value.partition(" ")[2].strip()}
+            if name.lower() not in _SENSITIVE_HEADERS:
+                parts = {part for part in parts if len(part) > _LONGEST_FLAG}
+            secrets |= parts
         if isinstance(self._auth, tuple):
             pair = ":".join(self._auth).encode("latin-1")
             raw_password = urlsplit(base_url).password or ""

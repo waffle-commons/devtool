@@ -84,10 +84,10 @@ SCENARIOS: dict[str, tuple[list[list[str]], list[str]]] = {
 def _fake_response(url: str, body: dict[str, Any] | None) -> requests.Response:
     """Answer like Ollama or an OpenAI-compatible server, streaming when asked to."""
     streaming = bool(body and body.get("stream"))
-    if url.endswith("/api/generate"):
-        lines = [{"response": "o"}, {"response": "k", "done": True}]
+    if url.endswith("/api/chat"):
+        lines = [{"message": {"content": c}, "done": c == "k"} for c in "ok"]
         text = "\n".join(map(json.dumps, lines))
-        content = text if streaming else json.dumps({"response": "ok"})
+        content = text if streaming else json.dumps({"message": {"content": "ok"}})
     elif url.endswith("/v1/chat/completions"):
         events = [{"choices": [{"delta": {"content": c}}]} for c in "ok"]
         text = "".join(f"data: {json.dumps(e)}\n\n" for e in events)

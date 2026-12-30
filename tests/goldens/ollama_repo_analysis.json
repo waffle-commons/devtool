@@ -5,12 +5,20 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-fast",
-        "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "Summarize the purpose, main components, and obvious technical debt of this code in 3 bullet points. Keep it extremely brief.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Summarize the purpose, main components, and obvious technical debt of this code in 3 bullet points. Keep it extremely brief."
+          },
+          {
+            "role": "user",
+            "content": "def add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": false,
         "options": {
           "num_ctx": 4000,
@@ -21,12 +29,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-default",
-        "prompt": "[DIRECTORY STRUCTURE]\ncalc.py\n\n[FILE SUMMARIES]\n### calc.py\nok",
-        "system": "You are a Lead Software Architect. Based on the provided file tree and summaries, conduct a complete audit of the repository. Identify systemic architectural flaws, SOLID violations, and technical debt. Output a comprehensive Markdown report including an 'Architecture Overview' and a 'Prioritized Action Plan'.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a Lead Software Architect. Based on the provided file tree and summaries, conduct a complete audit of the repository. Identify systemic architectural flaws, SOLID violations, and technical debt. Output a comprehensive Markdown report including an 'Architecture Overview' and a 'Prioritized Action Plan'."
+          },
+          {
+            "role": "user",
+            "content": "[DIRECTORY STRUCTURE]\ncalc.py\n\n[FILE SUMMARIES]\n### calc.py\nok"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8000,

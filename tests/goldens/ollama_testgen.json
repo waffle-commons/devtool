@@ -5,12 +5,20 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-coding",
-        "prompt": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "You are an expert SDET (Software Development Engineer in Test). Write unit tests for the following Python code using the pytest framework. Identify edge cases, null checks, and happy paths. Structure every test strictly using the Arrange, Act, Assert (AAA) pattern. Output ONLY the test file code, no markdown wrappers unless requested.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an expert SDET (Software Development Engineer in Test). Write unit tests for the following Python code using the pytest framework. Identify edge cases, null checks, and happy paths. Structure every test strictly using the Arrange, Act, Assert (AAA) pattern. Output ONLY the test file code, no markdown wrappers unless requested."
+          },
+          {
+            "role": "user",
+            "content": "Framework: pytest\n\n[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8001,

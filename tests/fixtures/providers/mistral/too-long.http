@@ -1,0 +1,4 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"object":"error","message":"Prompt 140000 > 131072 maximum context length","type":"invalid_request_prompt_too_long","param":null,"code":"3059","raw_status_code":400}

@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":"made-up","object":"chat.completion","created":1798624000,"model":"mistral-medium-latest","choices":[{"index":0,"message":{"role":"assistant","tool_calls":null,"content":"The capital of France is Paris."},"finish_reason":"stop"}],"usage":{"prompt_tokens":26,"completion_tokens":8,"total_tokens":34}}

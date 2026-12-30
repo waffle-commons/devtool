@@ -9,6 +9,7 @@ import pytest
 
 from devtool.config.loader import load_config
 from devtool.config.model import PURPOSES, Config, PrivacyConfig, RouteConfig
+from devtool.config.providers import PRESETS
 from devtool.config.references import config_route
 from devtool.errors import ConfigError
 from devtool.interfaces import GenerationOptions
@@ -233,6 +234,50 @@ def test_a_key_that_others_can_read(
     assert [w for w in warnings if "chmod 600 ~/.devtool.toml" in w] == list(warnings)
     assert bool(warnings) == warns
     assert "sk-123" not in str(warnings)
+
+
+def test_how_a_server_wants_to_be_called(user_file: Path) -> None:
+    user_file.write_text("""
+[providers.vllm]
+supports = []
+[providers.work]
+type = "openai_compat"
+base_url = "https://work.example.com/v1"
+auth_header = "X-Key"
+auth_scheme = ""
+extra_headers = { X-Team = "ENV:TEAM_TOKEN" }
+supports = ["stream_options"]
+""")
+    config = load_config()
+    work = config.providers["work"]
+    assert (work.auth_header, work.auth_scheme) == ("X-Key", "")
+    assert work.extra_headers == {"X-Team": "ENV:TEAM_TOKEN"}
+    assert work.supports == ("stream_options",)
+    assert PRESETS["vllm"].supports != config.providers["vllm"].supports == ()
+
+
+def test_what_a_preset_knows_about_its_models(user_file: Path) -> None:
+    """Another address may have other models."""
+    user_file.write_text("""
+[providers.openai]
+base_url = "https://api.openai.com/v1/"
+[providers.gateway]
+preset = "openai"
+base_url = "https://gateway.example.com/v1"
+[providers.azure]
+preset = "azure-openai"
+base_url = "https://made-up.openai.azure.com/openai/v1"
+""")
+    providers = load_config().providers
+    assert providers["openai"].max_context == PRESETS["openai"].max_context == 128_000
+    assert providers["gateway"].max_context is None
+    assert providers["azure"].max_context == 128_000
+
+
+def test_a_header_needs_a_name_that_http_allows(user_file: Path) -> None:
+    user_file.write_text('[providers.vllm]\nextra_headers = { "X Team:" = "a" }')
+    with pytest.raises(ConfigError, match="line 2, .*X Team.*HTTP does not allow"):
+        load_config()
 
 
 # ── The files of a project ───────────────────────────────────────────────────

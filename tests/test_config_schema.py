@@ -91,6 +91,19 @@ def _problems(text: str) -> list[tuple[str, str]]:
         ("[providers.x]\napi_key = 'ENV:'", "providers.x.api_key", "a reference"),
         ("[providers.x]\napi_key = 'KEYCHAIN:a'", "providers.x.api_key", "reference"),
         ("[providers.x]\nmodels = {review = {}}", "providers.x.models.review", "text"),
+        ("[providers.x]\nauth_header = 'a b'", "providers.x.auth_header", "name of"),
+        ("[providers.x]\nauth_scheme = 1", "providers.x.auth_scheme", 'or "" for none'),
+        (
+            "[providers.x]\nextra_headers = {A = 'CMD:pass'}",
+            "providers.x.extra_headers.A",
+            "never run",
+        ),
+        ("[providers.x]\nsupports = ['tools']", "providers.x.supports", "a list with"),
+        (
+            "[providers.x]\nsupports = 'stream_options'",
+            "providers.x.supports",
+            "a list",
+        ),
         ("[providers.'a b']\nx = 1", 'providers."a b".x', "no such setting"),
         (
             "[options.fast]\ncontext_window = 0",

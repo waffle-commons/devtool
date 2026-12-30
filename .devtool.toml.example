@@ -57,6 +57,13 @@ embedding = "nomic-embed-text:latest"
 #type = "openai_compat"
 #base_url = "http://localhost:8000/v1"
 #models = { default = "default" }
+# If the server wants its key in a header of its own, or more headers than that. Their
+# values count as secrets, and can be references too, as explained below:
+#auth_header = "api-key"    # instead of "Authorization"
+#auth_scheme = "Token"      # a word before the key, as "Bearer" is in "Authorization"
+#extra_headers = { X-Team = "ENV:TEAM_TOKEN" }
+# Fields that only some servers know. The others may refuse a request that has them:
+#supports = ["stream_options", "reasoning_effort"]
 
 # A cloud provider. Your code leaves this machine, so read [privacy] below first.
 # Do not write the key here. "ENV:NAME" reads it from a variable of your shell, and
@@ -78,6 +85,12 @@ embedding = "nomic-embed-text:latest"
 #preset = "groq"
 #api_key = "ENV:GROQ_WORK_KEY"
 #models = { default = "openai/gpt-oss-20b" }
+#
+# On Azure, everybody has an address of their own, and gives the models their names:
+#[providers.azure-openai]
+#base_url = "https://my-resource.openai.azure.com/openai/v1"
+#api_key = "ENV:AZURE_OPENAI_API_KEY"
+#models = { default = "my-deployment" }
 
 # Claude Code and Antigravity work on the plan of your account. devtool starts the program
 # that you have installed and signed in to, without its tools. This is experimental, and
@@ -165,9 +178,10 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 # How much a task may read and write, in tokens. These are the values without a file.
 # A longer context takes more memory. "temperature" (from 0 to 2) can be set here as well.
 #
-# For the models of Anthropic, max_output_tokens includes their reasoning, so it is 32000
-# unless you set it. "reasoning" says how much they reason: off, low, medium, high or max.
-# Claude Code knows it too. Other providers do not use that setting yet.
+# "reasoning" says how much a model reasons before it answers: off, low, medium, high or
+# max. A model that cannot do that ignores it, and so does Antigravity: there, the level is
+# in the name of a model. max_output_tokens includes the reasoning. For the models of
+# Anthropic, it is therefore 32000 unless you set it.
 #[options.default]
 #max_output_tokens = 4096
 #context_window = 8192
@@ -184,6 +198,7 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 # The same for one model, whatever the task. [options] wins over it.
 #[model_options."gpu/gemma3:27b"]
 #temperature = 0.2
+#reasoning = "off"
 
 
 # ── In a project ─────────────────────────────────────────────────────────────

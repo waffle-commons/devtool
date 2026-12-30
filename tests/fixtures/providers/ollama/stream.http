@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+Content-Type: application/x-ndjson
+Transfer-Encoding: chunked
+
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.127352Z","message":{"role":"assistant","content":"The"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.299948Z","message":{"role":"assistant","content":" capital"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.408315Z","message":{"role":"assistant","content":" of"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.516175Z","message":{"role":"assistant","content":" France"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.629984Z","message":{"role":"assistant","content":" is"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.762611Z","message":{"role":"assistant","content":" Paris"},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:51.900329Z","message":{"role":"assistant","content":"."},"done":false}
+{"model":"qwen2.5-coder:3b","created_at":"2026-12-30T09:42:52.027826Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":1526715622,"load_duration":323128426,"prompt_eval_count":26,"prompt_eval_duration":294419526,"eval_count":8,"eval_duration":877041570}

@@ -26,12 +26,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-review",
-        "prompt": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n\n\n[REPOSITORY CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
-        "system": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.\n\nYou are also provided with [REPOSITORY CONTEXT] containing related classes, interfaces, and modules from the same codebase. Use this context to understand the broader architecture and detect violations that span across files — such as broken contracts, misused abstractions, or coupling issues invisible from the diff alone.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.\n\nYou are also provided with [REPOSITORY CONTEXT] containing related classes, interfaces, and modules from the same codebase. Use this context to understand the broader architecture and detect violations that span across files — such as broken contracts, misused abstractions, or coupling issues invisible from the diff alone."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n\n\n[REPOSITORY CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 12000,

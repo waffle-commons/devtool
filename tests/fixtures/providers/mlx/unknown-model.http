@@ -1,0 +1,4 @@
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+
+{"error":"404 Client Error. (Request ID: made-up)\n\nRepository Not Found for url: https://huggingface.co/api/models/nope/nope/revision/main.\nPlease make sure you specified the correct `repo_id` and `repo_type`."}

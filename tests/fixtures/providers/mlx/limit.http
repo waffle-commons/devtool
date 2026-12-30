@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion","model":"default_model","created":1798624000,"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"The capital"}}],"usage":{"prompt_tokens":26,"completion_tokens":2,"total_tokens":28,"prompt_tokens_details":{"cached_tokens":0}}}

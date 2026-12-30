@@ -2,11 +2,12 @@
 
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from devtool.config.providers import ProviderConfig
-from devtool.config.secrets import hide_password, resolve_key
+from devtool.config.secrets import hide_password, resolve_headers, resolve_key
 from devtool.errors import ConfigError
 
 
@@ -74,6 +75,58 @@ def test_a_server_of_my_own_may_need_no_key(
     monkeypatch.delenv("GPU_KEY")
     with pytest.raises(ConfigError, match="GPU_KEY is not set"):
         resolve_key(gpu)
+
+
+def _headers(
+    url: str = "https://api.example.com/v1", type: str = "openai_compat", **how: Any
+) -> dict[str, str]:
+    return resolve_headers(ProviderConfig("work", type, url, **how))
+
+
+def test_a_server_gets_nothing_that_nobody_asked_for() -> None:
+    assert _headers() == {}
+
+
+@pytest.mark.parametrize(
+    ("how", "sent"),
+    [
+        ({}, {"Authorization": "Bearer not-a-real-key"}),
+        ({"auth_scheme": "Token"}, {"Authorization": "Token not-a-real-key"}),
+        ({"auth_scheme": ""}, {"Authorization": "not-a-real-key"}),
+        ({"auth_header": "api-key"}, {"api-key": "not-a-real-key"}),
+        (
+            {"auth_header": "X-Key", "auth_scheme": "Key"},
+            {"X-Key": "Key not-a-real-key"},
+        ),
+        ({"type": "anthropic"}, {"x-api-key": "not-a-real-key"}),
+        (
+            {"type": "anthropic", "auth_header": "authorization"},
+            {"authorization": "Bearer not-a-real-key"},
+        ),
+    ],
+)
+def test_how_a_server_wants_its_key(how: dict[str, str], sent: dict[str, str]) -> None:
+    assert _headers(api_key="not-a-real-key", **how) == sent
+
+
+def test_other_headers_can_be_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TEAM_TOKEN", "not-a-real-token")
+    headers = {"X-Team": "ENV:TEAM_TOKEN", "X-Title": "made up"}
+    assert _headers(extra_headers=headers, api_key="k") == {
+        "X-Team": "not-a-real-token",
+        "X-Title": "made up",
+        "Authorization": "Bearer k",
+    }
+    assert "made up" not in repr(ProviderConfig("w", "ollama", extra_headers=headers))
+    monkeypatch.setenv("TEAM_TOKEN", "")  # a server of one's own may not need it
+    assert _headers("http://10.0.0.5/v1", extra_headers=headers) == {
+        "X-Title": "made up"
+    }
+    with pytest.raises(ConfigError) as caught:
+        _headers(extra_headers=headers)
+    assert caught.value.message == (
+        "work needs a value for X-Team, and the variable TEAM_TOKEN is not set."
+    )
 
 
 def test_a_key_in_the_keychain(monkeypatch: pytest.MonkeyPatch) -> None:

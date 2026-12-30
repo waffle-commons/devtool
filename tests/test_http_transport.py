@@ -194,6 +194,14 @@ class TestProxiesAndCredentials:
             transport.request_json("POST", "x", {})
         assert echo not in str(caught.value)
 
+    @pytest.mark.parametrize("name", ["X-Team", "cookie"])
+    def test_every_header_that_we_set_may_be_a_secret(self, name):
+        headers = {name: KEY, "X-Beta": "true"}
+        body = {"error": f"it is true that {KEY} is wrong"}
+        transport, _, _ = make(reply(401, body), headers=headers)
+        with pytest.raises(AuthenticationError, match="it is true that .redacted. is"):
+            transport.request_json("POST", "x", {})
+
     def test_a_key_echoed_by_the_server_is_redacted(self):
         transport, _, _ = make(
             reply(401, {"error": {"message": f"Incorrect API key: {KEY}"}}),
@@ -217,6 +225,9 @@ class TestStatusMapping:
             (403, {}, AuthenticationError),
             (404, {"error": "model 'x' not found"}, ModelNotFoundError),
             (404, b"404 page not found", InvalidRequestError),
+            (400, {"error": {"code": "model_not_found"}}, ModelNotFoundError),
+            (400, {"error": {"code": "model_not_supported"}}, ModelNotFoundError),
+            (400, {"type": "invalid_model", "message": "?"}, ModelNotFoundError),
             (413, {}, ContextLengthExceededError),
             (429, {"error": {"code": "insufficient_quota"}}, QuotaExceededError),
             (429, {"error": {"details": {"error_code": "contract_spend_limit_reached"}}}, QuotaExceededError),
@@ -280,13 +291,35 @@ class TestStatusMapping:
             {"detail": "why"},
             {"detail": [{"msg": "why"}]},
             {"message": "why"},
+            {"error": True, "message": "why"},
+            [{"error": {"code": 400, "message": "why", "status": "INVALID"}}],
+            {"object": "error", "message": {"detail": [{"type": "x", "msg": "why"}]}},
+            {"error": {"message": None, "type": "why"}},
+            b"<html><head><TITLE>\n why </title></head><body>nginx</body></html>",
             b"why",
         ],
     )
     def test_the_reason_is_found_in_any_body_shape(self, body):
         transport, _, _ = make(reply(400, body))
-        with pytest.raises(InvalidRequestError, match="why"):
+        with pytest.raises(InvalidRequestError, match=": why$"):
             transport.request_json("POST", "x", {})
+
+    @pytest.mark.parametrize(
+        ("body", "said"),
+        [
+            ({"error": {"message": "too low", "param": "top_p"}}, "top_p: too low"),
+            ({"error": {"message": "bad top_p", "param": "top_p"}}, "bad top_p"),
+            (
+                {"detail": [{"loc": ["body", "messages", 0, "x"], "msg": "extra"}]},
+                "messages.0.x: extra",
+            ),
+        ],
+    )
+    def test_the_reason_names_the_field(self, body, said):
+        transport, _, _ = make(reply(422, body))
+        with pytest.raises(RequestRefusedError) as caught:
+            transport.request_json("POST", "x", {})
+        assert caught.value.message == f"localhost answered HTTP 422: {said}"
 
     @pytest.mark.parametrize(
         "body",
@@ -354,6 +387,13 @@ class TestStatusMapping:
             ({"message": "m", "type": "rate_limit_error"}, RateLimitedError),
             ({"message": "m", "type": "overloaded_error"}, ProviderResponseError),
             ({"message": "m", "type": ["what?"]}, ProviderResponseError),
+            ({"message": "m", "code": 429}, RateLimitedError),
+            ({"message": "m", "code": 1300}, ProviderResponseError),
+            # A number of the vendor is not a status: the type decides.
+            (
+                {"message": "m", "type": "rate_limit_error", "code": 1300},
+                RateLimitedError,
+            ),
         ],
     )
     def test_a_failure_reported_with_http_200(self, error, expected):

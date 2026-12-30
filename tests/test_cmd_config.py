@@ -143,6 +143,28 @@ def test_no_secret_is_shown(user_file: Path) -> None:
     assert shown["providers.gpu.base_url"][0] == '"http://(hidden)@10.0.0.5:11434"'
 
 
+def test_headers_are_shown_like_keys(user_file: Path) -> None:
+    headers = '{ X-Team = "ENV:TEAM_TOKEN", X-Title = "made up" }'
+    _write(
+        user_file,
+        f"[providers.gpu]\npreset = 'vllm'\nextra_headers = {headers}\n"
+        "[providers.azure]\npreset = 'azure-openai'\n"
+        "base_url = 'https://made-up.openai.azure.com/openai/v1/'\n",
+    )
+    result = _config("show")
+    assert "made up" not in result.output
+    shown = _shown(result)
+    mine = "~/.devtool.toml"
+    gpu = "providers.gpu"
+    assert shown[f"{gpu}.extra_headers.X-Team"] == ('"ENV:TEAM_TOKEN"', mine)
+    assert shown[f"{gpu}.extra_headers.X-Title"] == ('"(hidden)"', mine)
+    both = '["stream_options", "reasoning_effort"]'
+    assert shown[f"{gpu}.supports"] == (both, "built-in")
+    assert f"{gpu}.auth_header" not in shown
+    assert shown["providers.azure.auth_header"] == ('"api-key"', "built-in")
+    assert "providers.azure.auth_scheme" not in shown
+
+
 def test_what_is_shown_is_complete(user_file: Path) -> None:
     """As a config file, it means the same."""
     _write(user_file, MINE.replace("me:hunter2@", "").replace("gsk-literal", "ENV:K"))

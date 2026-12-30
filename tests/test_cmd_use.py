@@ -129,7 +129,7 @@ def test_commands_follow_the_choice(
     _use("small", "review=box")
     monkeypatch.chdir(tmp_path)
     Path("schema.sql").write_text("CREATE TABLE t (id INT);")
-    server.script = [reply(body={"response": "ok"})]
+    server.script = [reply(body={"message": {"content": "ok"}})]
     result = runner.invoke(app, ["mock-data", "schema.sql"])
     assert f"default → ollama/tiny ({GLOBAL})" in result.stdout
     assert server.payload()["model"] == "tiny"

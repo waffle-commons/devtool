@@ -122,7 +122,7 @@ class Capabilities:
     reasoning_stream: bool = False
     embeddings: bool = False
     native_system: bool = True
-    max_context: int | None = None
+    max_context: int | None = field(default=None, repr=False)  # may ask the server
     list_models: bool = False
 
 

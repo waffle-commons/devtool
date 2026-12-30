@@ -2,10 +2,11 @@
 
 import shlex
 from contextlib import contextmanager
+from functools import cached_property
 from typing import Any, Iterator
 
 from ...config.providers import PRESETS
-from ...errors import ModelNotFoundError
+from ...errors import ModelNotFoundError, ProviderError, RequestRefusedError
 from ...interfaces import (
     Capabilities,
     ChatRequest,
@@ -19,7 +20,7 @@ from ...interfaces import (
 )
 from ..http_transport import HttpTransport
 from ..sse import parse_ndjson
-from ._shared import given, to_events, to_vector
+from ._shared import AskedCapabilities, given, to_events, to_vector
 
 
 def full_name(model: str) -> str:
@@ -37,9 +38,7 @@ def pull_command(address: str, model: str) -> str:
 
 
 class OllamaLanguageModel(ILanguageModel):
-    """Text generation through ``/api/generate``.
-
-    ``GenerationOptions.reasoning`` is not sent yet: it comes with ``/api/chat`` (P6).
+    """Text generation through ``/api/chat``.
 
     Args:
         http: Transport bound to the Ollama server.
@@ -56,24 +55,22 @@ class OllamaLanguageModel(ILanguageModel):
         options: GenerationOptions = GenerationOptions(),
         keep_alive: str | int | None = None,
     ) -> None:
-        self.info = _model_info(http, model, Capabilities(list_models=True))
+        capabilities = AskedCapabilities(
+            self._find_max_context, reasoning_stream=True, list_models=True
+        )
+        self.info = _model_info(http, model, capabilities)
         self._http = http
         self._options = options
         self._keep_alive = keep_alive
+        self._can_think = True  # until the model refuses
 
     def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
         """Answer step by step, as the model writes."""
-        payload = self._payload(request, stream=True)
-        with _pull_hint(self._http, self.info.model):
-            lines = self._http.stream_lines("POST", "/api/generate", payload)
-            yield from to_events(self._http, parse_ndjson(lines), _convert)
+        return self._answer(request, stream=True)
 
     def complete(self, request: ChatRequest) -> Completion:
         """Answer in one piece."""
-        payload = self._payload(request, stream=False)
-        with _pull_hint(self._http, self.info.model):
-            answer = self._http.request_json("POST", "/api/generate", payload)
-        return Completion.from_events(to_events(self._http, [answer], _convert))
+        return Completion.from_events(self._answer(request, stream=False))
 
     def list_models(self) -> list[dict[str, Any]]:
         """Return the installed models, as Ollama describes them.
@@ -86,23 +83,76 @@ class OllamaLanguageModel(ILanguageModel):
             raise self._http.malformed_answer()
         return answer["models"] or []
 
+    def _answer(self, request: ChatRequest, *, stream: bool) -> Iterator[StreamEvent]:
+        """Send *request*, a second time without ``think`` if the model refuses that."""
+        with _pull_hint(self._http, self.info.model):
+            payload = self._payload(request, stream=stream)
+            try:
+                yield from self._send(payload)
+            except RequestRefusedError as error:
+                if "think" not in payload or "think" not in error.message:
+                    raise
+                self._can_think = False
+                del payload["think"]
+                yield from self._send(payload)
+
+    def _send(self, payload: dict[str, Any]) -> Iterator[StreamEvent]:
+        if payload["stream"]:
+            lines = self._http.stream_lines("POST", "/api/chat", payload)
+            return to_events(self._http, parse_ndjson(lines), _convert)
+        answer = self._http.request_json("POST", "/api/chat", payload)
+        return to_events(self._http, [answer], _convert)
+
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
-        # This endpoint takes a single prompt; conversations need /api/chat (P6).
-        [message] = request.messages
         options = request.options.with_defaults(self._options)
         settings = given(
             num_ctx=options.context_window,
             num_predict=options.max_output_tokens,
             temperature=options.temperature,
         )
+        turns = [{"role": m.role, "content": m.content} for m in request.messages]
+        if request.system:  # an empty one would replace the one that the model has
+            turns.insert(0, {"role": "system", "content": request.system})
         return {
             "model": self.info.model,
-            "prompt": message.content,
-            "system": request.system,
+            "messages": turns,
             "stream": stream,
             "options": {**settings, **options.extra},
-            **given(keep_alive=self._keep_alive),
+            **given(
+                keep_alive=self._keep_alive, think=self._choose_think(options.reasoning)
+            ),
         }
+
+    def _choose_think(self, reasoning: str | None) -> bool | str | None:
+        """Translate the setting ``reasoning`` into what the model knows.
+
+        Some models have levels, others can only turn reasoning on and off. A level that
+        a model does not have is no error for Ollama: it then does what is usual for the
+        model, which may be not to reason at all.
+        """
+        if reasoning is None or not self._can_think:
+            return None
+        if reasoning == "off":
+            return False
+        controls = self._description.get("thinking") or {}  # only a recent Ollama tells
+        levels = controls.get("values", [reasoning])
+        choices = (reasoning, "high") if reasoning == "max" else (reasoning,)
+        return next((level for level in choices if level in levels), True)
+
+    def _find_max_context(self) -> int | None:
+        facts = self._description.get("model_info") or {}
+        size = facts.get(f"{facts.get('general.architecture')}.context_length")
+        return size if isinstance(size, int) else None
+
+    @cached_property
+    def _description(self) -> dict[str, Any]:
+        """What Ollama tells about the model. It is empty if Ollama does not answer."""
+        try:
+            return self._http.request_json(
+                "POST", "/api/show", {"model": self.info.model}
+            )
+        except ProviderError:  # the request that needs the model will say why
+            return {}
 
 
 class OllamaEmbeddingModel(IEmbeddingModel):
@@ -162,15 +212,15 @@ def _pull_hint(http: HttpTransport, model: str) -> Iterator[None]:
 
 
 def _convert(part: dict[str, Any]) -> list[StreamEvent] | None:
-    """Map a whole answer, or one streamed chunk: both have the same fields.
-
-    The separate ``thinking`` field is still ignored, as before this adapter (P6).
-    """
-    if "response" not in part and "done" not in part:
+    """Map a whole answer, or one streamed chunk: both have the same fields."""
+    if "message" not in part and "done" not in part:
         return None
+    message = part.get("message") or {}
     events: list[StreamEvent] = []
-    if part.get("response"):
-        events.append(StreamEvent("text", part["response"]))
+    if message.get("thinking"):
+        events.append(StreamEvent("thinking", message["thinking"]))
+    if message.get("content"):
+        events.append(StreamEvent("text", message["content"]))
     if part.get("done"):
         if "eval_count" in part:
             usage = Usage(part.get("prompt_eval_count") or 0, part["eval_count"] or 0)

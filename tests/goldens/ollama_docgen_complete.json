@@ -5,12 +5,20 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-coding",
-        "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "You are a technical writer using the Diátaxis documentation framework. Create a 'Tutorial' document for the provided Python source code. Focus on LEARNING by DOING. Guide the reader step-by-step through a practical implementation. Do not explain deep theory — keep it action-oriented and beginner-friendly. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings, fenced code blocks with language tags, and clear numbered steps.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a technical writer using the Diátaxis documentation framework. Create a 'Tutorial' document for the provided Python source code. Focus on LEARNING by DOING. Guide the reader step-by-step through a practical implementation. Do not explain deep theory — keep it action-oriented and beginner-friendly. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings, fenced code blocks with language tags, and clear numbered steps."
+          },
+          {
+            "role": "user",
+            "content": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8001,
@@ -21,12 +29,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-coding",
-        "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "You are a technical writer using the Diátaxis documentation framework. Create a 'How-to Guide' for the provided Python source code. Focus on achieving a SPECIFIC GOAL. Provide practical, problem-solving steps. Assume the reader already understands the domain basics. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings, fenced code blocks with language tags, and concise numbered steps.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a technical writer using the Diátaxis documentation framework. Create a 'How-to Guide' for the provided Python source code. Focus on achieving a SPECIFIC GOAL. Provide practical, problem-solving steps. Assume the reader already understands the domain basics. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings, fenced code blocks with language tags, and concise numbered steps."
+          },
+          {
+            "role": "user",
+            "content": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8001,
@@ -37,12 +53,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-coding",
-        "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "You are a technical writer using the Diátaxis documentation framework. Create a 'Reference' document for the provided Python source code. Focus on INFORMATION. Document every public class, method, parameter, return type, and exception in a structured, austere, and accurate format. Use tables where appropriate. Output strict, clean Markdown compatible with Obsidian and MkDocs.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a technical writer using the Diátaxis documentation framework. Create a 'Reference' document for the provided Python source code. Focus on INFORMATION. Document every public class, method, parameter, return type, and exception in a structured, austere, and accurate format. Use tables where appropriate. Output strict, clean Markdown compatible with Obsidian and MkDocs."
+          },
+          {
+            "role": "user",
+            "content": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8001,
@@ -53,12 +77,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-coding",
-        "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
-        "system": "You are a technical writer using the Diátaxis documentation framework. Create an 'Explanation' document for the provided Python source code. Focus on UNDERSTANDING. Discuss the architectural choices, underlying concepts, design patterns, and the reasoning behind key decisions. Do not focus on step-by-step instructions. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings and narrative prose.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a technical writer using the Diátaxis documentation framework. Create an 'Explanation' document for the provided Python source code. Focus on UNDERSTANDING. Discuss the architectural choices, underlying concepts, design patterns, and the reasoning behind key decisions. Do not focus on step-by-step instructions. Output strict, clean Markdown compatible with Obsidian and MkDocs. Use ## headings and narrative prose."
+          },
+          {
+            "role": "user",
+            "content": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8001,

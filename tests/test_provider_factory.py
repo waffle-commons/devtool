@@ -18,7 +18,7 @@ from devtool.errors import (
     ProviderError,
     ProviderUnavailable,
 )
-from devtool.interfaces import GenerationOptions
+from devtool.interfaces import ChatRequest, GenerationOptions
 from devtool.utils.providers import (
     build_embedding_model,
     build_language_model,
@@ -36,6 +36,7 @@ CLAUDE_ANSWER = (
     Path(__file__).parent / "fixtures/providers/anthropic/text.sse"
 ).read_bytes()
 LIMITS = GenerationOptions(context_window=4096, max_output_tokens=100)
+CHAT = {"choices": [{"message": {"content": "Hi"}}]}
 
 
 def _change(provider: ProviderConfig, **changes: Any) -> ProviderConfig:
@@ -43,17 +44,19 @@ def _change(provider: ProviderConfig, **changes: Any) -> ProviderConfig:
 
 
 def test_a_model_of_ollama(server: ScriptedAdapter) -> None:
-    server.script = [reply(body={"response": " Hello \n", "done": True})]
+    server.script = [reply(body={"message": {"content": " Hello \n"}, "done": True})]
     model = build_language_model(OLLAMA, "gemma4", LIMITS, timeout=42)
     assert model.generate("question", "system") == "Hello"
     request, options = server.sent[0]
-    assert request.url == "https://ollama.test:11434/api/generate"
+    assert request.url == "https://ollama.test:11434/api/chat"
     assert "Authorization" not in request.headers
     assert options["timeout"] == (10, 42)
     assert server.payload() == {
         "model": "gemma4",
-        "prompt": "question",
-        "system": "system",
+        "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "question"},
+        ],
         "stream": False,
         "options": {"num_ctx": 4096, "num_predict": 100},
         "keep_alive": "7m",
@@ -101,7 +104,8 @@ def test_the_key_and_the_timeout_of_a_provider(
 ) -> None:
     monkeypatch.setenv("WORK_KEY", "s3cret")
     provider = _change(provider, api_key="ENV:WORK_KEY", request_timeout=900)
-    chat = {"response": "Hi", "choices": [{"message": {"content": "Hi"}}]}
+    answer = {"message": {"content": "Hi"}}
+    chat = {**answer, "choices": [answer]}
     vectors = {"embedding": [0.1], "data": [{"embedding": [0.1]}]}
     server.script = [reply(body=chat), reply(body=vectors)]
     llm = build_language_model(provider, "chat", LIMITS, timeout=42)
@@ -131,6 +135,29 @@ def test_a_model_of_the_claude_api(server: ScriptedAdapter, key: str) -> None:
         assert "Authorization" not in request.headers
 
 
+def test_a_gateway_that_wants_other_headers(server: ScriptedAdapter) -> None:
+    server.script = [reply(body=CLAUDE_ANSWER)]
+    version = {"anthropic-version": "made-up"}
+    provider = _change(
+        CLAUDE,
+        api_key="not-a-real-key",
+        auth_header="Authorization",
+        extra_headers=version,
+    )
+    build_language_model(provider, "claude-haiku-5-5", LIMITS, 1).generate("q", "s")
+    headers = server.sent[0][0].headers
+    assert headers["Authorization"] == "Bearer not-a-real-key"
+    assert headers["anthropic-version"] == "made-up"
+    assert "x-api-key" not in headers
+
+
+def test_what_a_preset_knows_is_not_asked(server: ScriptedAdapter) -> None:
+    provider = _change(PRESETS["cerebras"], api_key="not-a-real-key")
+    model = build_language_model(provider, "m", LIMITS, timeout=42)
+    assert model.info.capabilities.max_context == 64_000
+    assert server.sent == []
+
+
 def test_the_claude_api_has_no_embeddings(server: ScriptedAdapter) -> None:
     """It is the reason that counts, even if the key is missing as well."""
     for provider in (CLAUDE, PRESETS["anthropic"]):
@@ -152,7 +179,112 @@ def test_a_model_knows_where_it_runs(build: Callable[..., Any]) -> None:
     assert build(tunnel, "m", timeout=1, **how).info.provider_name == "work"
 
 
+def test_what_a_server_supports_and_expects(server: ScriptedAdapter) -> None:
+    azure = _change(
+        PRESETS["azure-openai"],
+        base_url="https://made-up.openai.azure.com/openai/v1",
+        api_key="not-a-real-key",
+        extra_headers={"X-Team": "not-a-real-token"},
+    )
+    server.script = [reply(body=CHAT)]
+    options = GenerationOptions(max_output_tokens=9, reasoning="low")
+    model = build_language_model(azure, "my-deployment", options, timeout=42)
+    assert model.generate("question", "system") == "Hi"
+    headers = server.sent[0][0].headers
+    assert headers["api-key"] == "not-a-real-key"
+    assert headers["X-Team"] == "not-a-real-token"
+    assert "Authorization" not in headers
+    payload = server.payload()
+    assert payload["reasoning_effort"] == "low"
+    assert payload["max_completion_tokens"] == 9
+
+
+def test_nothing_identifies_devtool_or_its_user(server: ScriptedAdapter) -> None:
+    server.script = [reply(body=CHAT)]
+    build_language_model(WORK, "gpt", LIMITS, timeout=42).generate("q", "s")
+    headers = {name.lower() for name in server.sent[0][0].headers}
+    assert headers == {
+        "accept",
+        "accept-encoding",
+        "connection",
+        "content-length",
+        "content-type",
+        "user-agent",
+    }
+    assert server.sent[0][0].headers["User-Agent"].startswith("python-requests/")
+
+
+# ── Hugging Face, in the cloud and on this machine ───────────────────────────
+
+HUB = PRESETS["huggingface"]
+ENDPOINT = ProviderConfig(
+    "mine",
+    "openai_compat",
+    "https://made-up.us-east-1.aws.endpoints.huggingface.cloud/v1",
+    api_key="ENV:HF_TOKEN",
+)
+
+
+@pytest.mark.parametrize("provider", [HUB, ENDPOINT])
+def test_a_model_in_the_cloud_of_hugging_face(
+    server: ScriptedAdapter, monkeypatch: pytest.MonkeyPatch, provider: ProviderConfig
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", "not-a-real-key")
+    server.script = [reply(body=CHAT)]
+    name = "openai/gpt-oss-120b:groq"
+    model = build_language_model(provider, name, LIMITS, timeout=42)
+    assert model.generate("question", "system") == "Hi"
+    request = server.sent[0][0]
+    assert request.url == f"{provider.base_url}/chat/completions"
+    assert request.headers["Authorization"] == "Bearer not-a-real-key"
+    assert server.payload()["model"] == model.info.model == name
+    assert model.info.locality == "cloud"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        (HUB, "openai/gpt-oss-120b", True),
+        (HUB, "openai/gpt-oss-120b:fastest", True),
+        (HUB, "openai/gpt-oss-120b:cheapest", True),
+        (HUB, "openai/gpt-oss-120b:groq", False),
+        (ENDPOINT, "openai/gpt-oss-120b", False),
+        (PRESETS["groq"], "openai/gpt-oss-120b", False),
+    ],
+)
+def test_who_decides_which_company_runs_a_model(
+    provider: ProviderConfig, model: str, expected: bool
+) -> None:
+    assert provider.is_auto_routed(model) is expected
+    assert _change(provider, name="another").is_auto_routed(model) is expected
+
+
+def test_transformers_serve_refuses_unknown_fields(server: ScriptedAdapter) -> None:
+    """It does not know how much a model should reason, so it is not told."""
+    server.script = [reply(body=b'data: {"choices": [{"delta": {"content": "Hi"}}]}')]
+    options = GenerationOptions(reasoning="low")
+    local = PRESETS["transformers-serve"]
+    model = build_language_model(local, "Qwen/Qwen3-0.6B", options, timeout=42)
+    request = ChatRequest.single_turn("system", "question")
+    assert [e.text for e in model.stream_events(request)] == ["Hi", ""]
+    assert model.info.locality == "local"
+    assert {*server.payload()} == {"model", "messages", "stream", "stream_options"}
+
+
+def test_embeddings_of_tei(server: ScriptedAdapter) -> None:
+    server.script = [reply(body={"data": [{"embedding": [0.1, 0.2]}]})]
+    model = build_embedding_model(PRESETS["tei"], "BAAI/bge-small-en-v1.5", timeout=42)
+    assert model.embed("text") == [0.1, 0.2]
+    assert server.sent[0][0].url == "http://localhost:8080/v1/embeddings"
+    assert server.payload() == {"model": "BAAI/bge-small-en-v1.5", "input": "text"}
+
+
 # ── The model that the server runs ───────────────────────────────────────────
+
+
+def test_mlx_has_a_name_for_the_model_it_runs() -> None:
+    """Its list has every model on the disk, so the first one may be another."""
+    assert PRESETS["mlx"].model_for("default") == "default_model"
 
 
 def test_whatever_the_server_serves(server: ScriptedAdapter) -> None:

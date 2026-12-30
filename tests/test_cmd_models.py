@@ -48,7 +48,7 @@ def ask_model(
     (project / "schema.sql").write_text("CREATE TABLE t (id INT);")
 
     def run(*options: str, before: tuple[str, ...] = ()) -> Result:
-        server.script = [reply(body={"response": "ok", **CHAT})]
+        server.script = [reply(body={"message": {"content": "ok"}, **CHAT})]
         return _run(*before, "mock-data", "schema.sql", *options)
 
     return run
@@ -127,7 +127,7 @@ def test_an_option_that_only_counts_without_an_index(
 ) -> None:
     """The analysis falls back on ``fast`` if there is no index: then the flag counts."""
     (project / "a.py").write_text("x = 1")
-    server.script = [reply(body={"response": "ok"})]
+    server.script = [reply(body={"message": {"content": "ok"}})]
     result = _run("repo-analysis", ".", "--use-rag", "-m", "fast=tiny")
     assert "no index found" in result.output
     assert "fast → ollama/tiny (-m)" in result.output
@@ -389,7 +389,7 @@ def test_an_answer_that_was_cut_is_reported(
     if "ask" in command:
         server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
         assert _run("index").exit_code == 0
-    end = {"response": "- a", "done": True, "done_reason": reason}
+    end = {"message": {"content": "- a"}, "done": True, "done_reason": reason}
     server.script.append(reply(body=end))
     if "repo-analysis" in command:  # the report itself is complete
         server.script.append(reply(body={**end, "done_reason": "stop"}))
@@ -428,7 +428,7 @@ def test_hints_about_an_index_work_when_they_are_followed(
     assert _hint("index", "my code", "--update") == build
     assert _hint("index", "my code", "--list") == build
     assert _hint("ask", "?", "--dir", "my code") == build
-    server.script = [reply(body={"response": "ok"}) for _ in range(2)]
+    server.script = [reply(body={"message": {"content": "ok"}}) for _ in range(2)]
     assert _hint("repo-analysis", "my code", "--use-rag") == build
 
     server.script = [reply(body={"embedding": [0.1, 0.2]}) for _ in range(2)]
@@ -439,13 +439,13 @@ def test_hints_about_an_index_work_when_they_are_followed(
     content = json.loads(manifest.read_text())
     manifest.write_text(json.dumps({**content, "updated": "2025-01-01T00:00:00+00:00"}))
     ask = ("ask", "?", "--dir", "my code", *options)
-    server.script.append(reply(body={"response": "ok"}))
+    server.script.append(reply(body={"message": {"content": "ok"}}))
     update = _hint(*ask[:4])
     assert update == shlex.join(["devtool", "index", "my code", "--update", *options])
     assert _run(*shlex.split(update)[1:]).exit_code == 0
     server.script = [
         reply(body={"embedding": [0.1, 0.2]}),
-        reply(body={"response": "ok"}),
+        reply(body={"message": {"content": "ok"}}),
     ]
     result = _run(*ask)
     assert result.exit_code == 0
@@ -473,7 +473,9 @@ def test_every_embedding_model_has_its_index(
     for options in ([], ["-m", "embedding=ollama/bge-m3"]):
         size = 3 if options else 2
         _embed([0.1, 0.2, 0.3][:size])
-        server.script.append(reply(body=b'{"response":"It is 1.","done":true}\n'))
+        server.script.append(
+            reply(body=b'{"message":{"content":"It is 1."},"done":true}\n')
+        )
         result = _run("ask", "?", *options)
         assert result.exit_code == 0
         assert "It is 1." in result.output
@@ -508,10 +510,10 @@ review = { provider = "ollama", endpoint = "http://10.0.0.5:11434", model = "big
     git = "devtool.utils.git_utils"
     mocker.patch(f"{git}.get_branch_diff", return_value=("+x = 1", "main"))
     mocker.patch(f"{git}.get_branch_files", return_value=[project / "a.py"])
-    server.script = [reply(body=b'{"response":"Fine.","done":true}\n')]
+    server.script = [reply(body=b'{"message":{"content":"Fine."},"done":true}\n')]
     result = _run("review", "--compare", "main")
     assert result.exit_code == 0
     assert "Fine." in result.output
     [(request, _)] = server.sent
-    assert request.url == "http://10.0.0.5:11434/api/generate"
+    assert request.url == "http://10.0.0.5:11434/api/chat"
     assert server.payload()["model"] == "big:70b"

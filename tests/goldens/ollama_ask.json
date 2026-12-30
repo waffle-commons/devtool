@@ -26,12 +26,20 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-default",
-        "prompt": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?",
-        "system": "You are a code analysis expert. Use ONLY the provided code context to answer. If the answer is not found in the context, explicitly say so. Do not use external knowledge or make assumptions.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a code analysis expert. Use ONLY the provided code context to answer. If the answer is not found in the context, explicitly say so. Do not use external knowledge or make assumptions."
+          },
+          {
+            "role": "user",
+            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 8000,

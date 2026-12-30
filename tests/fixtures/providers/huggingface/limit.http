@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":"gen-made-up","object":"chat.completion","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"logprobs":null,"finish_reason":"length","native_finish_reason":"length","message":{"role":"assistant","refusal":null,"reasoning":null,"content":"The capital"}}],"usage":{"prompt_tokens":26,"completion_tokens":2,"total_tokens":28}}

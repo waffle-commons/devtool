@@ -1,0 +1,18 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Transfer-Encoding: chunked
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"content":"The capital"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"content":" of France"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"content":" is Paris"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[{"index":0,"delta":{"content":"."},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-made-up","object":"chat.completion.chunk","created":1798624000,"model":"Qwen/Qwen3-0.6B","choices":[],"usage":{"prompt_tokens":26,"total_tokens":34,"completion_tokens":8}}
+
+data: [DONE]
+
