@@ -35,6 +35,12 @@ class DevtoolError(Exception):
         self.hint = hint
 
 
+class ConfigError(DevtoolError):
+    """The configuration, or a name given on the command line, cannot be used."""
+
+    title = "Configuration error"
+
+
 # ── Provider errors: the model could not answer ──────────────────────────────
 
 

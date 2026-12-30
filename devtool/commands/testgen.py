@@ -6,18 +6,19 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_config, get_generation_service
+from ..container import get_generation_service, protect
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
-from ._errors import handle_errors, show_error
-from ._llm_helpers import render_answer
+from ._errors import show_error
+from ._llm_helpers import model_label, render_answer, show_routes
+from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
 
 
-@handle_errors
+@uses_models(target="file_path")
 def testgen_cmd(
     file_path: Optional[Path] = typer.Argument(
         None,
@@ -33,7 +34,7 @@ def testgen_cmd(
     ),
 ) -> None:
     """Generate or update unit tests for a specific file or batch process modified files."""
-    config = get_config()
+    show_routes(console, "coding", *(["embedding"] if use_rag else []))
     gen_service = get_generation_service()
 
     target_files: list[Path] = []
@@ -67,6 +68,7 @@ def testgen_cmd(
             f"[cyan]Batch mode: Discovered {len(target_files)} modified target(s) for test generation.[/cyan]"
         )
 
+    protect(target_files)
     failed = False
     for current_file in target_files:
         console.rule(f"[bold cyan]Processing {current_file}[/bold cyan]")
@@ -111,6 +113,7 @@ def testgen_cmd(
         existing_test_content: Optional[str] = None
         is_update = False
         if default_dest.exists():
+            protect([default_dest])
             try:
                 existing_test_content = default_dest.read_text()
                 is_update = True
@@ -118,10 +121,12 @@ def testgen_cmd(
                     f"[blue]Found existing test file at {default_dest}! Launching in UPDATE mode.[/blue]"
                 )
             except Exception:
+                # Without its content, this counts as a new file. The old one is only
+                # replaced after a second question.
                 pass
 
         console.print(
-            f"[blue]Requesting AI via Ollama ({config.resolve_model('coding')}) "
+            f"[blue]Requesting tests from {model_label('coding')} "
             f"using {detected_language} and {detected_framework}...[/blue]"
         )
 
@@ -139,7 +144,7 @@ def testgen_cmd(
             rag_context=rag_context,
         )
         try:
-            tests = render_answer(events, config, console)
+            tests = render_answer(events, console, "coding")
         except REQUEST_SPECIFIC_ERRORS as error:
             show_error(error)
             failed = True

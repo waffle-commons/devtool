@@ -52,8 +52,11 @@ class ReviewRenderer:
                     live.update(self._generate_ui(state))
                     final_state = state
         except DevtoolError:
-            if not self.console.is_terminal:
-                # Live leaves its last line open there: the error needs its own line.
-                self.console.line()
+            self.end_line()
             raise
         return final_state
+
+    def end_line(self) -> None:
+        """Make sure that what follows the answer, such as an error, has its own line."""
+        if not self.console.is_terminal:  # Live leaves its last line open there
+            self.console.line()

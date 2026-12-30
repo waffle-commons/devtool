@@ -1,18 +1,39 @@
 import typer
 from rich.console import Console
 
+from . import container
+from .commands._errors import handle_errors, show_warning
+from .commands._options import ModelOption, ProfileOption, ProviderOption
+
 app = typer.Typer(
-    help="devtool - A privacy-first, local DevSecOps CLI tool", no_args_is_help=True
+    help="devtool - A privacy-first, local DevSecOps CLI tool",
+    no_args_is_help=True,
+    # A crash report must not contain a key. Older versions of Typer show variables.
+    pretty_exceptions_show_locals=False,
 )
 console = Console()
 
+WITHOUT_MODELS = ("anonymize", "config")
+
 
 @app.callback()
-def main():
+@handle_errors
+def main(
+    context: typer.Context,
+    model: ModelOption = None,
+    provider: ProviderOption = None,
+    profile: ProfileOption = None,
+) -> None:
     """
     devtool - local DevSecOps CLI
     """
-    pass
+    container.reset()
+    container.apply_overrides(models=model or (), provider=provider, profile=profile)
+    command = context.invoked_subcommand
+    if (model or provider or profile) and command in WITHOUT_MODELS:
+        show_warning(
+            f"The options in front of {command} change nothing: it asks no model."
+        )
 
 
 from .commands.commit import commit_cmd  # noqa: E402
@@ -55,3 +76,11 @@ app.command("anonymize")(anonymize_cmd)
 from .commands.mock_data import mock_data_cmd  # noqa: E402
 
 app.command("mock-data")(mock_data_cmd)
+
+from .commands.use import use_cmd  # noqa: E402
+
+app.command("use")(use_cmd)
+
+from .commands.config import app as config_app  # noqa: E402
+
+app.add_typer(config_app, name="config")

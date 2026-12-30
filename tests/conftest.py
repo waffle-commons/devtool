@@ -8,21 +8,26 @@ from __future__ import annotations
 
 import os
 import socket
+from pathlib import Path
 
 import pytest
+import requests
 
 from devtool.config import Config
-from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+from devtool.interfaces import IEmbeddingModel, ModelInfo
 
+from .http_fakes import ScriptedAdapter
 from .llm_fakes import FakeLanguageModel
 
 
 def pytest_sessionstart() -> None:
     """Keep the output of the commands plain, whatever colors the shell or CI forces.
 
-    Rich reads these variables when a console is created: when a command is imported.
+    The width of the screen is the usual one, too. Rich reads these variables when a
+    console is created: when a command is imported. Typer has its own for help pages.
     """
-    for name in ("FORCE_COLOR", "TTY_COMPATIBLE"):
+    colors = ("FORCE_COLOR", "TTY_COMPATIBLE", "GITHUB_ACTIONS", "PY_COLORS")
+    for name in (*colors, "COLUMNS", "TERMINAL_WIDTH"):
         os.environ.pop(name, None)
 
 
@@ -31,14 +36,8 @@ def pytest_sessionstart() -> None:
 
 @pytest.fixture
 def config() -> Config:
-    """Return a deterministic test Config (no TOML parsing)."""
-    return Config(
-        ollama_endpoint="http://test-ollama:11434",
-        ollama_model="test-model",
-        embedding_model="test-embed",
-        show_thoughts=False,
-        request_timeout=10,
-    )
+    """Return the config of someone who has no config file."""
+    return Config()
 
 
 # ── Mock ILanguageModel ─────────────────────────────────────────────────────
@@ -77,47 +76,6 @@ def fake_embedder() -> FakeEmbeddingModel:
     return FakeEmbeddingModel()
 
 
-# ── Mock IIndexStore ────────────────────────────────────────────────────────
-
-
-class FakeIndexStore(IIndexStore):
-    """In-memory vector store (no FAISS dependency)."""
-
-    def __init__(self):
-        self._storage: dict[str, tuple[list[list[float]], list[dict]]] = {}
-
-    def save(
-        self, vectors: list[list[float]], metadata: list[dict], store_path: str
-    ) -> None:
-        self._storage[store_path] = (vectors, metadata)
-
-    def load(self, store_path: str) -> tuple[object, list[dict]]:
-        vectors, metadata = self._storage[store_path]
-        return vectors, metadata  # return raw list as the "index"
-
-    def search(
-        self, index: object, query_vector: list[float], top_k: int
-    ) -> list[tuple[float, int]]:
-        vectors = index  # type: list[list[float]]
-        if not vectors:
-            return []
-        # Brute-force L2 search
-        distances: list[tuple[float, int]] = []
-        for i, vec in enumerate(vectors):
-            dist = sum((a - b) ** 2 for a, b in zip(query_vector, vec))
-            distances.append((dist, i))
-        distances.sort(key=lambda x: x[0])
-        return distances[:top_k]
-
-    def exists(self, store_path: str) -> bool:
-        return store_path in self._storage
-
-
-@pytest.fixture
-def fake_store() -> FakeIndexStore:
-    return FakeIndexStore()
-
-
 # ── Git mocks ────────────────────────────────────────────────────────────────
 
 
@@ -142,29 +100,49 @@ def mock_git(mocker):
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path_factory, monkeypatch):
-    """Keep the developer's real HOME, and so ~/.devtool.toml, out of every test."""
+    """Keep the developer's settings out of every test: files, saved choices, variables.
+
+    devtool also looks for rules in the folders around the current one, so that is an
+    empty one too.
+    """
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.chdir(tmp_path_factory.mktemp("folder"))
+    for name in [name for name in os.environ if name.startswith("DEVTOOL_")]:
+        monkeypatch.delenv(name)
 
 
-def _clear_container_caches() -> None:
-    from devtool import container
+@pytest.fixture
+def user_file() -> Path:
+    """The user's own config file, which does not exist yet."""
+    return Path.home() / ".devtool.toml"
 
-    for factory in (
-        container.get_config,
-        container.get_embedding_model,
-        container.get_index_store,
-        container.get_rag_service,
-        container.get_generation_service,
-    ):
-        factory.cache_clear()
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    """The current folder: the root of a git repository without a config file."""
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.fixture
+def server(monkeypatch) -> ScriptedAdapter:
+    """Answer every HTTP request from ``server.script``, without retries."""
+    adapter = ScriptedAdapter()
+    monkeypatch.setattr(requests.Session, "get_adapter", lambda self, url: adapter)
+    monkeypatch.setattr("devtool.utils.http_transport.MAX_ATTEMPTS", 1)
+    return adapter
 
 
 @pytest.fixture(autouse=True)
 def _fresh_container():
     """Start every test with an empty DI cache, so no config or service leaks between tests."""
-    _clear_container_caches()
+    from devtool import container
+
+    container.reset()
     yield
-    _clear_container_caches()
+    container.reset()
 
 
 @pytest.fixture(autouse=True)

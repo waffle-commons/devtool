@@ -33,13 +33,14 @@ def _service(text: str = "ok", **how: str) -> tuple[GenerationService, dict]:
     models = {
         purpose: FakeLanguageModel(f"m-{purpose}", text, **how) for purpose in PURPOSES
     }
-    return GenerationService(**{f"{p}_model": m for p, m in models.items()}), models
+    return GenerationService(models.__getitem__), models
 
 
 def _run(service: GenerationService, method: str, args: tuple) -> str:
     """Call *method* and return the answer, whichever way it comes."""
     result = getattr(service, method)(*args)
-    return result if isinstance(result, str) else Completion.from_events(result).text
+    whole = isinstance(result, Completion)
+    return (result if whole else Completion.from_events(result)).text
 
 
 @pytest.mark.parametrize(("method", "args", "purpose"), WHOLE + STREAMED)
@@ -67,17 +68,24 @@ class TestEveryTask:
         service, _ = _service("", thinking="hmm", stop_reason="length")
         with pytest.raises(EmptyAnswerError, match="output limit") as caught:
             _run(service, method, args)
-        assert f"num_predict_{purpose} under [ollama]" in caught.value.hint
+        setting = f"max_output_tokens under [options.{purpose}]"
+        assert setting in caught.value.hint
 
 
-def test_a_truncated_answer_is_still_an_answer():
-    service, _ = _service("feat: x", stop_reason="length")
-    assert service.generate_commit_message("diff") == "feat: x"
+@pytest.mark.parametrize(("reason", "is_cut"), [("length", True), ("end", False)])
+def test_a_truncated_answer_is_still_an_answer(reason, is_cut):
+    service, _ = _service("feat: x", stop_reason=reason)
+    for answer in (
+        service.generate_commit_message("diff"),
+        service.summarize_file("code"),
+        service.generate_text("prompt", "system"),
+    ):
+        assert (answer.text, answer.is_cut) == ("feat: x", is_cut)
 
 
 def test_whole_answers_are_stripped():
     service, _ = _service("\n feat: x \n", thinking="hmm")
-    assert service.generate_commit_message("diff") == "feat: x"
+    assert service.generate_commit_message("diff").text == "feat: x"
 
 
 def test_a_stream_is_live_and_its_errors_reach_the_reader(monkeypatch):

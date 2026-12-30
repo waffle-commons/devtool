@@ -1,21 +1,22 @@
-"""commit command — generate AI-powered commit messages from staged changes."""
+"""commit command — stage all changes, and generate a commit message for them."""
 
 import click
 import typer
 from rich.console import Console
 
-from ..container import get_config, get_generation_service
+from ..container import get_generation_service, protect
 from ..utils import git_utils
 from ..utils.secrets_scanner import SecretsScanner
-from ._errors import handle_errors
+from ._llm_helpers import model_label, show_routes, warn_about_limit
+from ._options import uses_models
 
 console = Console()
 
 
-@handle_errors
+@uses_models()
 def commit_cmd() -> None:
-    """Analyze staged changes and generate a commit message using local Ollama."""
-    config = get_config()
+    """Stage all changes (git add .), and generate a commit message for them."""
+    show_routes(console, "fast", scanned=True)
     gen_service = get_generation_service()
 
     console.print("[blue]Staging all changes (git add .)...[/blue]")
@@ -33,6 +34,7 @@ def commit_cmd() -> None:
     if not diff:
         console.print("[red]Failed to extract staged diff.[/red]")
         raise typer.Exit(code=1)
+    protect(git_utils.get_staged_files())
 
     # RFC 014: Pre-LLM secrets scanner
     console.print("[blue]Scanning for exposed secrets...[/blue]")
@@ -53,23 +55,26 @@ def commit_cmd() -> None:
         raise typer.Exit(code=1)
 
     console.print(
-        f"[blue]Analyzing staged changes with Ollama ({config.resolve_model('fast')})...[/blue]"
+        f"[blue]Analyzing staged changes with {model_label('fast')}...[/blue]"
     )
 
     diff, was_truncated = git_utils.truncate_diff(diff)
     if was_truncated:
         console.print(
-            "[bold yellow]Diff was truncated before sending to Ollama (too large for context window).[/bold yellow]"
+            "[bold yellow]Diff was truncated before sending (too large for context window).[/bold yellow]"
         )
 
     with console.status(
-        "[dim]Waiting for Ollama to process (this may take a while if the model is loading)...[/dim]",
+        "[dim]Waiting for the model to answer (this may take a while if it is loading)...[/dim]",
         spinner="dots",
     ):
-        commit_msg = gen_service.generate_commit_message(diff)
+        answer = gen_service.generate_commit_message(diff)
+    commit_msg = answer.text
 
     console.print("\n[bold green]Generated Commit Message:[/bold green]")
     console.print(f"[bold]{commit_msg}[/bold]\n")
+    if answer.is_cut:
+        warn_about_limit("The message stops here because it", "fast")
 
     choice = typer.prompt(
         "Do you want to apply this commit? [y/N/edit]", default="N", show_default=False

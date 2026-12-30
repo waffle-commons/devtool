@@ -87,6 +87,11 @@ class Completion:
     usage: Usage | None = None
     stop_reason: str | None = None
 
+    @property
+    def is_cut(self) -> bool:
+        """Whether it ends too early, because it reached the output limit."""
+        return self.stop_reason == "length"
+
     @classmethod
     def from_events(cls, events: Iterable[StreamEvent]) -> "Completion":
         """Consume a stream of events into one answer."""
@@ -144,7 +149,6 @@ class ILanguageModel(ABC):
     @abstractmethod
     def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
         """Answer step by step, as the model writes. The last event is ``done``."""
-        ...
 
     def complete(self, request: ChatRequest) -> Completion:
         """Answer in one piece."""
@@ -180,7 +184,6 @@ class IEmbeddingModel(ABC):
     @abstractmethod
     def embed(self, text: str) -> list[float]:
         """Return a vector embedding for *text*."""
-        ...
 
     def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
         """Return one vector per text, in the same order."""
@@ -190,26 +193,33 @@ class IEmbeddingModel(ABC):
 class IIndexStore(ABC):
     """Contract for a vector index store (FAISS, Chroma, etc.)."""
 
+    name: str  # as in the setting ``index_backend``
+    metric: str  # how distances are computed
+
     @abstractmethod
     def save(
         self, vectors: list[list[float]], metadata: list[dict], store_path: str
     ) -> None:
         """Persist vectors and their metadata."""
-        ...
 
     @abstractmethod
     def load(self, store_path: str) -> tuple[Any, list[dict]]:
         """Load index + metadata from disk. Returns (index_handle, metadata)."""
-        ...
 
     @abstractmethod
     def search(
         self, index: Any, query_vector: list[float], top_k: int
     ) -> list[tuple[float, int]]:
         """Search *index* for nearest neighbours. Returns list of (distance, id)."""
-        ...
 
     @abstractmethod
     def exists(self, store_path: str) -> bool:
         """Return True if a persisted index exists at *store_path*."""
-        ...
+
+    @abstractmethod
+    def count(self, index: Any) -> int:
+        """Return the number of vectors in *index*."""
+
+    @abstractmethod
+    def reconstruct(self, index: Any, ids: list[int]) -> list[list[float]]:
+        """Return the vectors of *index* that have these ids, in the same order."""

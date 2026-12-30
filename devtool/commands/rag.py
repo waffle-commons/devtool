@@ -1,10 +1,11 @@
 """RAG commands: index the codebase and ask semantic questions."""
 
-import time
+import math
 from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
@@ -12,41 +13,65 @@ from rich.progress import (
     SpinnerColumn,
     TextColumn,
 )
+from rich.table import Table
 
-from ..container import get_config, get_generation_service, get_rag_service
-from ._errors import handle_errors
-from ._llm_helpers import render_answer
+from ..container import get_generation_service, get_rag_service
+from ..errors import DevtoolError
+from ..utils.index_files import StoredIndex, list_indexes
+from ._llm_helpers import model_label, render_answer, show_routes
+from ._options import uses_models
+from ._rag_helpers import index_command, warn_about_outdated
 
 console = Console()
 
 
-def _check_index_staleness(target: str, stale_hours: int = 24) -> None:
-    """Check if the FAISS index metadata is older than stale_hours and warn if so.
+def _check_index_staleness(
+    index: StoredIndex, target: str = ".", stale_hours: int = 24
+) -> None:
+    """Warn if the index was not updated for a while.
 
     Args:
-        target: Root directory where the .devtool/vectorstore lives.
-        stale_hours: Number of hours after which to consider the index stale (default 24).
+        index: The index that the command searches.
+        target: The folder that it describes.
+        stale_hours: Number of hours after which to consider it stale (default 24).
     """
-    metadata_path = Path(target) / ".devtool" / "vectorstore" / "metadata.json"
-
-    if not metadata_path.exists():
-        # Index doesn't exist, no need to warn about staleness
-        return
-
-    # Get the modification time of the metadata file
-    mtime = metadata_path.stat().st_mtime
-    current_time = time.time()
-    hours_since_update = (current_time - mtime) / 3600
-
-    if hours_since_update > stale_hours:
+    if index.age_in_hours > stale_hours:
         console.print(
             f"[yellow]⚠ Index may be stale[/yellow] "
-            f"(last updated {hours_since_update:.1f} hours ago).\n"
-            f"Consider running [bold]devtool index --update[/bold] to refresh it."
+            f"(last updated {index.age_in_hours:.1f} hours ago).\n"
+            f"To refresh it, run [bold]{escape(index_command(target, '--update'))}[/bold]."
         )
 
 
-@handle_errors
+def _show_indexes(target: str) -> None:
+    """List the indexes of a project, and mark the one that searches use."""
+    indexes = list_indexes(Path(target).resolve())
+    if not indexes:
+        command = escape(index_command(target))
+        console.print(f"[yellow]No index yet. Build one with `{command}`.[/yellow]")
+        return
+    try:
+        in_use = get_rag_service().find_index(target)
+    except DevtoolError:  # there is none for this model, or its server does not answer
+        in_use = None
+    table = Table(title="Indexes")
+    table.add_column("Built by", style="cyan", overflow="fold")
+    table.add_column("Backend")
+    table.add_column("Chunks", justify="right")
+    table.add_column("Updated")
+    table.add_column("In use", justify="center")
+    for index in indexes:
+        table.add_row(
+            escape(index.label),
+            index.backend,
+            str(index.manifest.chunks) if index.manifest else "?",
+            f"{index.updated.astimezone():%Y-%m-%d %H:%M}",
+            ("✓" if index.manifest else "?") if index == in_use else "",
+        )
+    console.print(table)
+
+
+@uses_models(target="target")
 def index_cmd(
     target: str = typer.Argument(
         default=".",
@@ -58,22 +83,33 @@ def index_cmd(
         "-u",
         help="Incrementally update the existing index (only re-embed changed/new files).",
     ),
+    list_all: bool = typer.Option(
+        False,
+        "--list",
+        "-l",
+        help="Show the indexes that exist: there is one per embedding model.",
+    ),
 ) -> None:
     """Build (or rebuild) a local FAISS vector index of the codebase."""
-    config = get_config()
+    if list_all:
+        _show_indexes(target)
+        return
+
+    show_routes(console, "embedding")
     rag_svc = get_rag_service()
 
     if update:
         # ── Incremental update path ──────────────────────────────────────
-        if not rag_svc.has_index(target):
+        if not rag_svc.find_index(target):
             console.print(
-                "[red]No existing index found. Run `devtool index` without --update first.[/red]"
+                "[red]No existing index found. Build it first: "
+                f"`{escape(index_command(target))}`[/red]"
             )
             raise typer.Exit(code=1)
 
         console.print(
             f"[blue]Incrementally updating index under [bold]{target}[/bold] "
-            f"using embedding model [cyan]{config.embedding_model}[/cyan]...[/blue]\n"
+            f"using embedding model [cyan]{model_label('embedding')}[/cyan]...[/blue]\n"
         )
 
         with Progress(
@@ -113,7 +149,7 @@ def index_cmd(
     # ── Full rebuild path ────────────────────────────────────────────────
     console.print(
         f"[blue]Indexing source files under [bold]{target}[/bold] "
-        f"using embedding model [cyan]{config.embedding_model}[/cyan]...[/blue]\n"
+        f"using embedding model [cyan]{model_label('embedding')}[/cyan]...[/blue]\n"
     )
 
     with Progress(
@@ -148,7 +184,7 @@ def index_cmd(
     )
 
 
-@handle_errors
+@uses_models(target="target")
 def ask_cmd(
     question: str = typer.Argument(
         ...,
@@ -175,14 +211,16 @@ def ask_cmd(
     ),
 ) -> None:
     """Ask a semantic question against the indexed codebase (RFC 016)."""
-    config = get_config()
+    show_routes(console, "embedding", "default")
     rag_svc = get_rag_service()
     gen_service = get_generation_service()
 
     console.print(f"[blue]Searching index for: [bold]{question}[/bold][/blue]\n")
 
     # Check if index is stale and warn user
-    _check_index_staleness(target)
+    index = rag_svc.find_index(target)
+    if index:
+        _check_index_staleness(index, target)
 
     try:
         results = rag_svc.search(
@@ -191,35 +229,25 @@ def ask_cmd(
             top_k=top_k,
             max_distance=threshold,
         )
-    except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+    except FileNotFoundError:
+        console.print(
+            f"[red]No vector index found. Run `{escape(index_command(target))}` first "
+            "to build one.[/red]"
+        )
         raise typer.Exit(code=1)
 
+    warn_about_outdated(rag_svc, target)
     if not results:
-        # Check if this is due to confidence threshold filtering
-        # by searching again with very high threshold
-        try:
-            all_results = rag_svc.search(
-                query=question,
-                target_dir=target,
-                top_k=top_k,
-                max_distance=999.0,  # Very high; get all results
-            )
-            if all_results:
-                # Results exist but didn't meet threshold
-                best_distance = float(all_results[0]["score"])
-                console.print(
-                    f"[yellow]No chunks met confidence threshold (max distance: {threshold}). "
-                    f"Best match distance: {best_distance:.4f}. "
-                    f"Consider lowering --threshold.[/yellow]"
-                )
-            else:
-                # No results at all
-                console.print("[yellow]No relevant chunks found.[/yellow]")
-        except Exception:
-            # Fallback if second search fails
+        best_distance = rag_svc.closest_distance(question, target)
+        if best_distance is None:
             console.print("[yellow]No relevant chunks found.[/yellow]")
-
+            raise typer.Exit(code=0)
+        enough = math.floor(best_distance * 100 + 1) / 100
+        console.print(
+            f"[yellow]No chunks met confidence threshold (max distance: {threshold}). "
+            f"Best match distance: {best_distance:.4f}. "
+            f"To accept it, raise the limit: --threshold {enough}[/yellow]"
+        )
         raise typer.Exit(code=0)
 
     # Build context block from retrieved chunks
@@ -230,14 +258,12 @@ def ask_cmd(
         )
     context_block = "\n\n".join(context_parts)
 
-    console.print(
-        f"[blue]Generating answer from Ollama ({config.ollama_model})...[/blue]\n"
-    )
+    console.print(f"[blue]Generating answer from {model_label('default')}...[/blue]\n")
 
     events = gen_service.rag_ask_stream(
         question=question,
         context_block=context_block,
     )
-    render_answer(events, config, console)
+    render_answer(events, console, "default")
 
     console.print("\n[bold green]Done.[/bold green]")

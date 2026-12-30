@@ -275,14 +275,14 @@ class TestFaissIndexStore:
         store_path = str(temp_store_dir / "does_not_exist")
         assert not store.exists(store_path)
 
-    def test_reconstruct_vectors_returns_correct_shape(
+    def test_reconstruct_returns_correct_shape(
         self,
         store: FaissIndexStore,
         temp_store_dir: Path,
         sample_vectors: list[list[float]],
         sample_metadata: list[dict],
     ) -> None:
-        """Test reconstruct_vectors returns vectors with correct dimensionality."""
+        """Test reconstruct returns vectors with correct dimensionality."""
         store_path = str(temp_store_dir / "test_store")
 
         store.save(
@@ -294,7 +294,7 @@ class TestFaissIndexStore:
         index, _ = store.load(store_path)
 
         ids = [0, 1, 2]
-        result = FaissIndexStore.reconstruct_vectors(index, ids)
+        result = FaissIndexStore().reconstruct(index, ids)
 
         # Verify result format
         assert isinstance(result, list)
@@ -304,20 +304,20 @@ class TestFaissIndexStore:
         # Each vector should have 384 dimensions
         assert all(len(v) == 384 for v in result)
 
-    def test_reconstruct_vectors_with_empty_ids(
+    def test_reconstruct_with_empty_ids(
         self,
         store: FaissIndexStore,
     ) -> None:
-        """Test reconstruct_vectors with empty ID list."""
+        """Test reconstruct with empty ID list."""
         # Create a minimal mock index
         mock_index = MagicMock()
 
-        result = FaissIndexStore.reconstruct_vectors(mock_index, [])
+        result = FaissIndexStore().reconstruct(mock_index, [])
 
         # Should return empty list
         assert result == []
 
-    def test_reconstruct_vectors_converts_numpy_to_list(
+    def test_reconstruct_converts_numpy_to_list(
         self,
         store: FaissIndexStore,
         temp_store_dir: Path,
@@ -335,7 +335,7 @@ class TestFaissIndexStore:
         index, _ = store.load(store_path)
 
         ids = [0, 1]
-        result = FaissIndexStore.reconstruct_vectors(index, ids)
+        result = FaissIndexStore().reconstruct(index, ids)
 
         # Verify all elements are Python lists, not numpy types
         assert all(isinstance(v, list) for v in result)
@@ -373,7 +373,7 @@ class TestFaissIndexStore:
         assert index.d == 384  # Dimensionality
 
         # Reconstruct and verify vectors
-        reconstructed = FaissIndexStore.reconstruct_vectors(
+        reconstructed = FaissIndexStore().reconstruct(
             index, list(range(len(sample_vectors)))
         )
         assert len(reconstructed) == len(sample_vectors)

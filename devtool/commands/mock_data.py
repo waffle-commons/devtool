@@ -7,15 +7,17 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
-from ._errors import handle_errors
+from ._llm_helpers import show_routes, warn_about_limit
+from ._options import uses_models
 
 console = Console()
 
 
-@handle_errors
+@uses_models(target="schema_file")
 def mock_data_cmd(
     schema_file: str = typer.Argument(..., help="SQL schema or JSON schema file"),
     rows: int = typer.Option(50, "--rows", "-r", help="Number of rows to generate"),
@@ -26,6 +28,7 @@ def mock_data_cmd(
     Generates completely fake but logically consistent data for databases,
     ensuring GDPR compliance and testing without production data.
     """
+    show_routes(console, "default")
     schema_path = Path(schema_file)
 
     if not schema_path.exists():
@@ -62,16 +65,17 @@ Schema:
 Generate the {rows} rows now:"""
 
     with console.status(
-        "[dim]Waiting for Ollama to generate synthetic data...[/dim]",
+        "[dim]Waiting for the model to generate synthetic data...[/dim]",
         spinner="dots",
     ):
-        generated = gen_service.generate_text(
+        answer = gen_service.generate_text(
             prompt=prompt,
             system=MOCK_DATA_SYSTEM_PROMPT,
             purpose="default",
         )
+    generated = answer.text
 
-    if output:
+    if output and not answer.is_cut:
         try:
             Path(output).write_text(generated, encoding="utf-8")
         except (OSError, UnicodeError) as e:
@@ -82,4 +86,11 @@ Generate the {rows} rows now:"""
         console.print(f"\n[bold cyan]Generated {file_type} Data:[/bold cyan]")
         console.print(generated, markup=False)
 
+    if answer.is_cut:  # half of the rows must not pass for the whole
+        warn_about_limit("The data stop here because they", "default")
+        if output:
+            console.print(
+                f"[red]{escape(output)} was not written: it would be incomplete.[/red]"
+            )
+        raise typer.Exit(code=1)
     console.print(f"\n[dim]Generated {rows} rows of synthetic data.[/dim]")

@@ -6,6 +6,7 @@ the helper used to decide whether a path lives inside an ignored directory.
 the set locally.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 # Directory *names* (not paths) that should be skipped during traversal.
@@ -53,6 +54,20 @@ _SOURCE_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 
+def find_repo_root(path: Path) -> Path | None:
+    """Return the root of the git repository around *path*, or None."""
+    folders = [path, *path.parents]
+    return next((folder for folder in folders if (folder / ".git").exists()), None)
+
+
+def short_path(path: Path) -> str:
+    """Write *path* for a message: from the current folder, or from ``~``."""
+    for base, prefix in ((Path.cwd(), Path()), (Path.home(), Path("~"))):
+        if path.is_relative_to(base):
+            return str(prefix / path.relative_to(base))
+    return str(path)
+
+
 def is_ignored_path(path: Path, root: Path) -> bool:
     """Return True if *path* lives inside an ignored directory relative to *root*.
 
@@ -70,16 +85,31 @@ def is_ignored_path(path: Path, root: Path) -> bool:
     return any(part in _IGNORE_DIRS for part in rel.parts)
 
 
-def collect_source_files(root: Path) -> str:
-    """Recursively collect source file contents from a directory, skipping binary/dependency dirs."""
+def list_source_files(root: Path) -> list[Path]:
+    """List the source files in a directory, without those of dependencies and builds."""
+    return [
+        item
+        for item in sorted(root.rglob("*"))
+        if not is_ignored_path(item, root)
+        and item.is_file()
+        and item.suffix.lower() in _SOURCE_EXTENSIONS
+    ]
+
+
+def join_source_files(files: Iterable[Path]) -> str:
+    """Return the content of *files*, each under its name. Unreadable ones are left out."""
     parts: list[str] = []
-    for item in sorted(root.rglob("*")):
-        if is_ignored_path(item, root):
+    for file in files:
+        try:
+            parts.append(f"### File: {file}\n{file.read_text(errors='replace')}")
+        except OSError:
             continue
-        if item.is_file() and item.suffix.lower() in _SOURCE_EXTENSIONS:
-            try:
-                content = item.read_text(errors="replace")
-                parts.append(f"### File: {item}\n{content}")
-            except Exception:
-                pass
     return "\n\n".join(parts)
+
+
+def real_path(path: Path) -> Path:
+    """Return where *path* leads, once all links are followed as far as possible."""
+    try:
+        return path.resolve()
+    except RuntimeError:  # before Python 3.13, links that lead to each other
+        return path.absolute()

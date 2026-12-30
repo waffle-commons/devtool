@@ -1,270 +1,164 @@
 """Tests for devtool.commands.debug_ollama — debug-ollama command."""
 
-from unittest.mock import patch
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
 
+import pytest
 from typer.testing import CliRunner
 
-from devtool.config import Config
+from devtool.config import ProviderConfig
 from devtool.errors import ProviderUnavailable
 from devtool.main import app
 
 runner = CliRunner()
 
+CONFIG = """
+[providers.ollama]
+models = { default = "gemma4", fast = "qwen:0.5b", coding = "Deepseek-Coder" }
+"""
+INSTALLED = {
+    "gemma4:latest": 6_000_000_000,
+    "qwen:0.5b": 500_000_000,
+    "deepseek-coder:latest": 0,
+    "nomic-embed-text:latest": 300_000_000,
+}
 
-def _make_config() -> Config:
-    """Create a test Config instance."""
-    return Config(
-        ollama_endpoint="http://localhost:11434",
-        ollama_model="gemma4",
-        embedding_model="nomic-embed-text",
-        model_fast="qwen:0.5b",
-        model_coding="deepseek-coder",
-        model_review="gemma4",
-        show_thoughts=False,
-        request_timeout=10,
+
+def _models(*names: str) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "size": INSTALLED.get(name, 1), "modified_at": "2025-05-10T12"}
+        for name in names
+    ]
+
+
+@pytest.fixture
+def servers(monkeypatch: pytest.MonkeyPatch, user_file: Path) -> MagicMock:
+    """Every Ollama server: they all have the models above, unless a test says else."""
+    user_file.write_text(CONFIG)
+    list_models = MagicMock(return_value=_models(*INSTALLED))
+    monkeypatch.setattr("devtool.commands.debug_ollama.list_models", list_models)
+    return list_models
+
+
+def test_all_models_are_installed(servers: MagicMock) -> None:
+    """Ollama ignores the case of a name, and adds ``:latest`` to it."""
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 0
+    assert "All configured models are available" in result.output
+    assert result.output.count("✓") == 5
+    for shown in (
+        "http://localhost:11434",
+        "coding: Deepseek-Coder",
+        "embedding: nomic-embed-text",
+        "gemma4:latest",
+        "6.00 GB",
+        "2025-05-10",
+    ):
+        assert shown in result.output
+
+
+def test_the_server_does_not_answer(servers: MagicMock) -> None:
+    servers.side_effect = ProviderUnavailable("Nobody is listening.")
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    assert "Nobody is listening." in result.output
+    assert "no models installed" not in result.output
+
+
+def test_no_model_is_installed(servers: MagicMock) -> None:
+    servers.return_value = []
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    assert "Ollama is reachable but has no models installed" in result.output
+    assert result.output.count("ollama pull") == 4  # gemma4 is needed twice
+
+
+def test_missing_models_are_listed_once(servers: MagicMock) -> None:
+    servers.return_value = _models("gemma4:e4b", "qwen:0.5b", "deepseek-coder:latest")
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    assert "✓ fast → qwen:0.5b" in result.output
+    assert "✗ review → gemma4 NOT INSTALLED" in result.output  # another tag
+    assert "Some models are missing" in result.output
+    assert result.output.count("ollama pull gemma4\n") == 1
+    assert result.output.count("ollama pull nomic-embed-text\n") == 1
+
+
+def test_every_server_in_use_is_checked(servers: MagicMock, user_file: Path) -> None:
+    user_file.write_text("""
+[providers.big]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+[models]
+review = "big/gemma4"
+""")
+    result = runner.invoke(app, ["debug-ollama"])
+    checked = [call.args[0].base_url for call in servers.call_args_list]
+    assert checked == ["http://localhost:11434", "http://10.0.0.5:11434"]
+    assert "Ollama Configuration (big)" in result.output
+
+
+def test_one_server_that_is_down_does_not_hide_the_others(
+    servers: MagicMock, user_file: Path
+) -> None:
+    user_file.write_text("""
+[providers.gpu]
+type = "ollama"
+base_url = "http://10.0.0.5:11434"
+[models]
+review = "gpu/big"
+fast = "small; rm x"
+""")
+    servers.side_effect = lambda provider: (
+        _models(*INSTALLED) if provider.name == "ollama" else _models("other")
     )
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    # Without an address, the command would install the model on this machine.
+    assert "  OLLAMA_HOST=http://10.0.0.5:11434 ollama pull big\n" in result.output
+    assert "  ollama pull 'small; rm x'\n" in result.output  # it comes from a file
+
+    def _first_is_down(provider: ProviderConfig) -> list[dict[str, Any]]:
+        if provider.name == "ollama":
+            raise ProviderUnavailable("Nobody is listening.")
+        return _models("big")
+
+    servers.side_effect = _first_is_down
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 1
+    assert "Nobody is listening." in result.stderr
+    assert "✓ review → big" in result.output
+    assert "All configured models are available" not in result.output
 
 
-class TestDebugOllamaCommand:
-    """Tests for debug-ollama command diagnostics."""
+def test_a_password_in_the_address_is_not_shown(
+    servers: MagicMock, user_file: Path
+) -> None:
+    """People paste this output into bug reports."""
+    user_file.write_text('[providers.ollama]\nbase_url = "http://me:hunter2@gpu.lan:1"')
+    servers.return_value = _models("other")
+    result = runner.invoke(app, ["debug-ollama"])
+    assert "Endpoint: http://(hidden)@gpu.lan:1" in result.output
+    address = "'http://(hidden)@gpu.lan:1'"
+    assert f"OLLAMA_HOST={address} ollama pull gemma4\n" in result.output
+    assert "hunter2" not in result.output
 
-    def test_all_configured_models_installed(self) -> None:
-        """Test: all configured models are installed -> exits with code 0, shows checkmarks."""
-        config = _make_config()
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-            {
-                "name": "qwen:0.5b",
-                "size": 500000000,
-                "modified_at": "2025-05-09T10:30:00Z",
-            },
-            {
-                "name": "deepseek-coder:latest",
-                "size": 8000000000,
-                "modified_at": "2025-05-08T08:15:00Z",
-            },
-            {
-                "name": "nomic-embed-text:latest",
-                "size": 300000000,
-                "modified_at": "2025-05-07T16:45:00Z",
-            },
-        ]
 
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
+def test_nothing_uses_ollama(servers: MagicMock, user_file: Path) -> None:
+    """Diagnosing never needs the consent to use the cloud."""
+    user_file.write_text("""
+[models]
+default = "groq/x"
+embedding = "tei/y"
+""")
+    result = runner.invoke(app, ["debug-ollama"])
+    assert result.exit_code == 0
+    assert "Nothing to check" in result.output
+    servers.assert_not_called()
 
-        assert result.exit_code == 0
-        assert "✓" in result.output
-        assert "All configured models are available" in result.output
 
-    def test_ollama_unreachable(self) -> None:
-        """Test: Ollama unreachable -> says so and exits with code 1."""
-        config = _make_config()
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                side_effect=ProviderUnavailable("Nobody is listening."),
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        assert result.exit_code == 1
-        assert "Nobody is listening." in result.output
-        assert "no models installed" not in result.output
-
-    def test_no_models_installed(self) -> None:
-        """Test: no models installed (empty list) -> exits with code 1, suggests `ollama pull`."""
-        config = _make_config()
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=[],
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        assert result.exit_code == 1
-        assert "Ollama is reachable but has no models installed" in result.output
-        assert "ollama pull" in result.output
-
-    def test_some_configured_models_missing(self) -> None:
-        """Test: some configured models missing -> exits with code 1, shows `✗` for missing."""
-        config = _make_config()
-        # Only gemma4 is installed, others are missing
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-        ]
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        assert result.exit_code == 1
-        assert "✗" in result.output
-        assert "NOT INSTALLED" in result.output
-        assert "Some models are missing" in result.output
-        # Check for pull commands
-        assert "ollama pull" in result.output
-
-    def test_partial_models_installed(self) -> None:
-        """Test: partial models installed -> shows both `✓` and `✗`."""
-        config = _make_config()
-        # Two of four configured models are installed
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-            {
-                "name": "nomic-embed-text:latest",
-                "size": 300000000,
-                "modified_at": "2025-05-07T16:45:00Z",
-            },
-        ]
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        assert result.exit_code == 1
-        # Should show both success and failure indicators
-        assert "✓" in result.output
-        assert "✗" in result.output
-
-    def test_config_panel_displayed(self) -> None:
-        """Test: config panel is shown with endpoint, models, purposes."""
-        config = _make_config()
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-        ]
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        # Check for configuration panel display
-        assert "Ollama Configuration" in result.output
-        assert config.ollama_endpoint in result.output
-        assert config.ollama_model in result.output
-        assert "nomic-embed-text" in result.output  # embedding model
-
-    def test_installed_models_table_displayed(self) -> None:
-        """Test: installed models table is displayed with name, size, modified date."""
-        config = _make_config()
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-            {
-                "name": "qwen:0.5b",
-                "size": 500000000,
-                "modified_at": "2025-05-09T10:30:00Z",
-            },
-        ]
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        # Check for table display and model data
-        assert "Installed Models" in result.output
-        assert "gemma4:latest" in result.output
-        assert "qwen:0.5b" in result.output
-        # Check for size display (should show GB)
-        assert "GB" in result.output or "?" in result.output
-        # Check for dates
-        assert "2025-05-10" in result.output or "2025-05-09" in result.output
-
-    def test_model_matching_is_case_insensitive(self) -> None:
-        """Test: model matching ignores case and handles tags properly."""
-        # Config has "Deepseek-Coder" but installed is "deepseek-coder:latest"
-        config = Config(
-            ollama_endpoint="http://localhost:11434",
-            ollama_model="Gemma4:latest",
-            embedding_model="Nomic-Embed-Text",
-            model_fast="QWEN:0.5b",
-            model_coding="Deepseek-Coder",  # Different case
-            model_review="gemma4",
-            show_thoughts=False,
-            request_timeout=10,
-        )
-        models = [
-            {
-                "name": "gemma4:latest",
-                "size": 6000000000,
-                "modified_at": "2025-05-10T12:00:00Z",
-            },
-            {
-                "name": "qwen:0.5b",
-                "size": 500000000,
-                "modified_at": "2025-05-09T10:30:00Z",
-            },
-            {
-                "name": "deepseek-coder:latest",
-                "size": 8000000000,
-                "modified_at": "2025-05-08T08:15:00Z",
-            },
-            {
-                "name": "nomic-embed-text:latest",
-                "size": 300000000,
-                "modified_at": "2025-05-07T16:45:00Z",
-            },
-        ]
-
-        with (
-            patch("devtool.commands.debug_ollama.get_config", return_value=config),
-            patch(
-                "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=models,
-            ),
-        ):
-            result = runner.invoke(app, ["debug-ollama"])
-
-        # Should match despite case differences
-        assert result.exit_code == 0
-        assert "All configured models are available" in result.output
+def test_one_model_can_be_checked_before_it_is_used(servers: MagicMock) -> None:
+    result = runner.invoke(app, ["debug-ollama", "-m", "ollama/llama3"])
+    assert result.exit_code == 1
+    assert "ollama pull llama3" in result.output

@@ -4,8 +4,10 @@ Prompts come from prompts.py and models from the DI container. Commands get this
 from the container too, and never talk to a model directly.
 """
 
-from typing import Iterator, Optional
+from dataclasses import replace
+from typing import Callable, Iterator, Optional
 
+from ..config.model import GENERATION_PURPOSES
 from ..errors import EmptyAnswerError
 from ..interfaces import ChatRequest, Completion, ILanguageModel, StreamEvent
 from ..prompts import (
@@ -26,26 +28,18 @@ class GenerationService:
 
     Every answer has text, reasoning aside. Otherwise a ``DevtoolError`` is raised: at
     once for a whole answer, and while a stream is consumed.
+
+    Args:
+        get_model: Returns the model for a purpose: ``fast``, ``coding``, ``review`` or
+            ``default``. It is only called for the purposes that are used.
     """
 
-    def __init__(
-        self,
-        *,
-        fast_model: ILanguageModel,
-        coding_model: ILanguageModel,
-        review_model: ILanguageModel,
-        default_model: ILanguageModel,
-    ) -> None:
-        self._models = {
-            "fast": fast_model,
-            "coding": coding_model,
-            "review": review_model,
-            "default": default_model,
-        }
+    def __init__(self, get_model: Callable[[str], ILanguageModel]) -> None:
+        self._get_model = get_model
 
     # ── Commit ───────────────────────────────────────────────────────────
 
-    def generate_commit_message(self, diff: str) -> str:
+    def generate_commit_message(self, diff: str) -> Completion:
         """Generate a Conventional Commits message from a staged diff."""
         return self._complete("fast", *commit_prompt(diff))
 
@@ -78,7 +72,7 @@ class GenerationService:
             DevtoolError: If the model could not answer.
         """
         answer = self._complete("fast", *identify_external_calls_prompt(code))
-        names = [line.strip() for line in answer.splitlines()]
+        names = [line.strip() for line in answer.text.splitlines()]
         return [name for name in names if name and name.upper() != "NONE"]
 
     def sec_audit_stream(
@@ -133,7 +127,7 @@ class GenerationService:
 
     # ── Repository Analysis ──────────────────────────────────────────────
 
-    def summarize_file(self, content: str) -> str:
+    def summarize_file(self, content: str) -> Completion:
         """Summarize a single file (Map phase of repo-analysis)."""
         return self._complete("fast", *summarize_file_prompt(content))
 
@@ -151,7 +145,9 @@ class GenerationService:
 
     # ── Generic Text Generation ──────────────────────────────────────────
 
-    def generate_text(self, prompt: str, system: str, purpose: str = "default") -> str:
+    def generate_text(
+        self, prompt: str, system: str, purpose: str = "default"
+    ) -> Completion:
         """Generate text using a specific model based on purpose.
 
         Args:
@@ -160,41 +156,45 @@ class GenerationService:
             purpose: Model selection ('fast', 'coding', 'review', 'default').
 
         Returns:
-            The generated text.
+            The generated text, and whether it is complete.
 
         Raises:
             DevtoolError: If the model could not answer.
         """
-        known = purpose if purpose in self._models else "default"
+        known = purpose if purpose in GENERATION_PURPOSES else "default"
         return self._complete(known, system, prompt)
 
     # ── Model calls ──────────────────────────────────────────────────────
 
-    def _complete(self, purpose: str, system: str, prompt: str) -> str:
+    def _complete(self, purpose: str, system: str, prompt: str) -> Completion:
         request = ChatRequest.single_turn(system, prompt)
-        answer = self._models[purpose].complete(request)
-        self._require_text(answer, purpose)
-        return answer.text.strip()
+        model = self._get_model(purpose)
+        answer = model.complete(request)
+        self._require_text(answer, model, purpose)
+        return replace(answer, text=answer.text.strip())
 
     def _stream(self, purpose: str, system: str, prompt: str) -> Iterator[StreamEvent]:
         request = ChatRequest.single_turn(system, prompt)
+        model = self._get_model(purpose)
         events: list[StreamEvent] = []
-        for event in self._models[purpose].stream_events(request):
+        for event in model.stream_events(request):
             events.append(event)
             yield event
-        self._require_text(Completion.from_events(events), purpose)
+        self._require_text(Completion.from_events(events), model, purpose)
 
-    def _require_text(self, answer: Completion, purpose: str) -> None:
+    def _require_text(
+        self, answer: Completion, model: ILanguageModel, purpose: str
+    ) -> None:
         if answer.text.strip():
             return
-        info = self._models[purpose].info
+        info = model.info
         message = f"{info.model} returned an empty answer."
         hint = "Try again. If it keeps happening, use another model."
-        if answer.stop_reason == "length":
+        if answer.is_cut:
             message = f"{info.model} reached its output limit before it could answer."
             hint = (
-                "Use a model that reasons less, or raise its output limit "
-                f"(for Ollama: num_predict_{purpose} under [ollama] in .devtool.toml)."
+                "Use a model that reasons less, or raise its output limit: "
+                f"max_output_tokens under [options.{purpose}] in .devtool.toml."
             )
         raise EmptyAnswerError(
             message, provider_name=info.provider_name, model=info.model, hint=hint

@@ -5,23 +5,12 @@ from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-
-
-def _make_config() -> Config:
-    """Create a test Config instance."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 def _make_gen_service_mock(
@@ -41,7 +30,6 @@ class TestTestgenCommand:
     def test_nonexistent_file_exits_with_code_1(self, mocker: MagicMock) -> None:
         """Test: nonexistent file → exits with code 1."""
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(),
@@ -57,7 +45,6 @@ class TestTestgenCommand:
         src.write_text("def add(a, b):\n    return a + b\n")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -78,7 +65,6 @@ class TestTestgenCommand:
         dest = tmp_path / "test_example.py"
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock("def test_foo():\n    assert True"),
@@ -100,7 +86,6 @@ class TestTestgenCommand:
         test_dest.write_text("def test_bar():\n    assert True\n")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -120,7 +105,6 @@ class TestTestgenCommand:
 
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(),
@@ -142,7 +126,6 @@ class TestTestgenCommand:
 
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -162,7 +145,6 @@ class TestTestgenCommand:
 
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(),
@@ -181,7 +163,6 @@ class TestTestgenCommand:
         py_file.write_text("x = 1\n")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock("def test_x():\n    assert True"),
@@ -199,7 +180,6 @@ class TestTestgenCommand:
         py_file.write_text("x = 1\n")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock("def test_x():\n    assert True"),
@@ -230,7 +210,6 @@ class TestTestgenCommand:
         )
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -255,7 +234,6 @@ class TestTestgenCommand:
         mock_fetch_rag = mocker.patch("devtool.commands.testgen.fetch_rag_context")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -285,7 +263,6 @@ class TestTestgenCommand:
         mock_svc.testgen_stream.side_effect = streams
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=mock_svc,
@@ -369,7 +346,6 @@ class TestTestgenCommand:
 
         with (
             patch("devtool.commands.testgen.git_utils", mock_git),
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock("def test_foo():\n    assert True"),
@@ -386,7 +362,6 @@ class TestTestgenCommand:
         py_file.write_text("def example():\n    pass\n")
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -406,7 +381,6 @@ class TestTestgenCommand:
         custom_dest = tmp_path / "custom_test_path.py"
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(
@@ -432,7 +406,6 @@ class TestTestgenCommand:
         response_with_fences = "```python\ndef test_example():\n    assert True\n```"
 
         with (
-            patch("devtool.commands.testgen.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.testgen.get_generation_service",
                 return_value=_make_gen_service_mock(response_with_fences),

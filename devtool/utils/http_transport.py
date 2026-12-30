@@ -94,7 +94,7 @@ def classify_host(host: str) -> Locality:
         return "cloud"
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
-    if address.is_loopback:
+    if address.is_loopback or address.is_unspecified:  # 0.0.0.0 leads to this machine
         return "local"
     in_lan = any(
         address in network
@@ -187,6 +187,8 @@ def _message_of(item: Any) -> str:
 class HttpTransport:
     """HTTP client bound to one provider endpoint.
 
+    ``base_url`` can be shown: it has no credentials.
+
     Args:
         base_url: Endpoint root; request paths are appended to it. Credentials in the
             URL are used for basic auth and never appear in errors.
@@ -196,6 +198,7 @@ class HttpTransport:
         read_timeout: Seconds to wait for data. While streaming, this is the longest
             silence allowed between two chunks.
         connect_timeout: Seconds to wait for the connection.
+        locality: Where the endpoint is, if its host name alone does not tell.
         allow_insecure_http: Accept plain HTTP to a host outside the local network.
         on_egress: Called before every attempt. If it raises, nothing is sent.
         session: The ``requests`` session to use.
@@ -215,6 +218,7 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         read_timeout: float = 300,
         connect_timeout: float = CONNECT_TIMEOUT,
+        locality: Locality | None = None,
         allow_insecure_http: bool = False,
         on_egress: Callable[[EgressRecord], None] | None = None,
         session: requests.Session | None = None,
@@ -228,12 +232,12 @@ class HttpTransport:
         self._session = session or requests.Session()
         self._sleep = sleep
         self._auth: Any = _keep_our_headers
-        self._base_url, self.host = self._parse_base_url(base_url)
+        self.base_url, self.host = self._parse_base_url(base_url)
         self._check_headers()
         self._secrets = self._collect_secrets(base_url)
-        self.locality: Locality = classify_host(self.host)
+        self.locality: Locality = locality or classify_host(self.host)
         if (
-            self._base_url.startswith("http:")
+            self.base_url.startswith("http:")
             and self.locality == "cloud"
             and not allow_insecure_http
         ):
@@ -375,7 +379,7 @@ class HttpTransport:
         try:
             response = self._session.request(
                 method,
-                f"{self._base_url}/{path.lstrip('/')}",
+                f"{self.base_url}/{path.lstrip('/')}",
                 json=payload,
                 headers=self._headers,
                 timeout=self._timeout,
@@ -436,7 +440,8 @@ class HttpTransport:
                 ProviderTimeout,
                 f"{self.host} sent nothing for {self._timeout[1]:g} seconds.",
                 "The model may still be loading or reasoning, or the input is too large. "
-                "Raise request_timeout under [ollama] in .devtool.toml.",
+                "Raise request_timeout in .devtool.toml, under [general] or, for this "
+                f"provider only, under [providers.{self.provider_name}].",
             )
             return _AttemptFailed(error, retryable=False)
         if started:  # the server works, and so does TLS: only this answer is lost
@@ -601,7 +606,7 @@ class HttpTransport:
             parts = urlsplit(base_url)
             host = parts.hostname
             valid = parts.scheme in ("http", "https") and bool(host)
-            parts.port  # raises ValueError when out of range
+            _ = parts.port  # raises ValueError when out of range
             if host and ":" not in host:
                 host.encode("idna")  # raises UnicodeError on an empty or long label
         except ValueError:

@@ -1,8 +1,16 @@
+import os
 import subprocess
+from pathlib import Path
 from typing import Optional
+
+from ..errors import DevtoolError
 
 # Maximum characters allowed for a diff chunk before we warn the user
 MAX_DIFF_LENGTH = 15000
+
+# Whatever the settings of the user are, a diff and the list of its files say the same:
+# with paths from the root of the repository, and without the content of submodules.
+_DIFF = ("git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff")
 
 
 def has_staged_changes() -> bool:
@@ -22,7 +30,7 @@ def get_staged_diff() -> Optional[str]:
     """Retrieve the staged diff."""
     try:
         result = subprocess.run(
-            ["git", "diff", "--staged", "--"],
+            [*_DIFF, "--staged", "--"],
             capture_output=True,
             text=True,
             check=True,
@@ -30,6 +38,37 @@ def get_staged_diff() -> Optional[str]:
         return result.stdout.strip()
     except subprocess.SubprocessError:
         return None
+
+
+def get_staged_files() -> list[Path]:
+    """Return the files in the staged diff. Those that it deletes do not exist anymore."""
+    return _list_files("--staged")
+
+
+def get_branch_files(target_branch: str) -> list[Path]:
+    """Return the files in the diff that :func:`get_branch_diff` made with this branch."""
+    is_head = target_branch == "HEAD"
+    return _list_files("HEAD" if is_head else f"{target_branch}...HEAD")
+
+
+def _list_files(scope: str) -> list[Path]:
+    """Return the files that ``git diff`` compares, both names for one that has moved.
+
+    Raises:
+        DevtoolError: If git fails. Without them, nobody knows which privacy rules apply.
+    """
+    try:
+        top, names = (
+            subprocess.run(command, capture_output=True, check=True).stdout
+            for command in (
+                ["git", "rev-parse", "--show-toplevel"],
+                [*_DIFF, "--name-only", "--no-renames", "-z", scope, "--"],
+            )
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DevtoolError("git cannot list the files of this diff.") from error
+    root = Path(os.fsdecode(top.rstrip(b"\r\n")))
+    return [root / os.fsdecode(name) for name in names.split(b"\0") if name]
 
 
 def stage_all() -> bool:
@@ -96,7 +135,7 @@ def get_branch_diff(
     try:
         if target_branch == "HEAD":
             result = subprocess.run(
-                ["git", "diff", "HEAD", "--"],
+                [*_DIFF, "HEAD", "--"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -110,7 +149,7 @@ def get_branch_diff(
             return None, target_branch
 
         result = subprocess.run(
-            ["git", "diff", f"{target_branch}...HEAD", "--"],
+            [*_DIFF, f"{target_branch}...HEAD", "--"],
             capture_output=True,
             text=True,
             check=True,

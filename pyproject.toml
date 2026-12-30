@@ -26,6 +26,7 @@ dependencies = [
 devtool = "devtool.main:app"
 
 [project.optional-dependencies]
+keyring = ["keyring>=24"]
 test = [
     "pytest>=7.0.0",
     "pytest-mock",

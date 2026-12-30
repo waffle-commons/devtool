@@ -1,117 +1,214 @@
-"""Lightweight Dependency Injection container for devtool.
+"""Dependency injection: wires the config, the models and the services together.
 
-Wires Config -> concrete implementations -> services in a single place.
-Commands retrieve fully-assembled services from here instead of importing
-concrete modules directly.
-
-Supports RFC 017 multi-provider routing via ModelRoute objects.
+Commands get assembled services from here instead of importing concrete modules. Nothing
+is built before it is needed, so a provider that is down, or a key that is missing, only
+fails the commands that use it.
 """
 
+from collections.abc import Iterable
 from functools import lru_cache
-from typing import cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from .config import Config, load_config
+from .config import Config, ProviderConfig, Selection, load_config
+from .config.files import find_rules
+from .config.selections import make_selection, read_environment
 from .interfaces import IEmbeddingModel, IIndexStore, ILanguageModel
+from .utils.path_utils import find_repo_root
+
+if TYPE_CHECKING:
+    from .services.generation_service import GenerationService
+    from .services.rag_service import RAGService
+    from .services.routing import Route
+
+_flags = Selection("flags")
+_targets: tuple[Path, ...] = ()  # the places whose privacy rules count
+_used: set[str] = set()  # the purposes whose model was given to a command
+
+
+def apply_overrides(
+    *,
+    models: Iterable[str] = (),
+    provider: str | None = None,
+    profile: str | None = None,
+    target: Path | None = None,
+) -> None:
+    """Take the command line into account. What a later call names wins.
+
+    Args:
+        models: Values of ``-m``: ``ref`` or ``purpose=ref``.
+        provider: Value of ``--provider``.
+        profile: Value of ``--profile``.
+        target: The file or folder that the command works on, if it takes one.
+
+    Raises:
+        ConfigError: If the flags make no sense.
+    """
+    global _flags, _targets
+    chosen = make_selection("flags", models, provider=provider, profile=profile)
+    _flags = Selection(
+        "flags",
+        {**_flags.models, **chosen.models},
+        chosen.model or _flags.model,
+        chosen.provider or _flags.provider,
+        chosen.profile or _flags.profile,
+    )
+    _targets = (*_targets, target) if target else _targets
+    _forget_all()
+
+
+def protect(files: Iterable[Path]) -> None:
+    """Apply the privacy rules of the folders around *files* too.
+
+    A command calls this once it knows which files it is about to send: a folder inside
+    the one that it works on may have rules of its own.
+
+    Raises:
+        PolicyError: If these rules forbid a model that the command uses.
+    """
+    global _targets
+    found = [path for path in find_rules(files) if path not in _targets]
+    if not found:
+        return
+    _targets = (*_targets, *found)
+    _forget_all()
+    for purpose in sorted(_used):
+        get_route(purpose)
+
+
+def _is_sent() -> bool:
+    """Tell whether what a search finds may go to a model on another machine."""
+    purposes = _used - {"embedding"}
+    return not purposes or any(find_route(p).locality != "local" for p in purposes)
+
+
+def reset() -> None:
+    """Forget everything, as if devtool had just started."""
+    global _flags, _targets
+    _flags, _targets = Selection("flags"), ()
+    _used.clear()
+    _forget_all()
+
+
+def _forget_all() -> None:
+    for cached in _CACHED:
+        cached.cache_clear()
+
+
+# ── Config and routes ────────────────────────────────────────────────────────
 
 
 @lru_cache(maxsize=1)
 def get_config() -> Config:
-    """Cached config singleton."""
-    return load_config()
+    """Return the merged configuration."""
+    return load_config(*_targets)
 
 
-def get_language_model(purpose: str = "default") -> ILanguageModel:
-    """Return an ILanguageModel routed to the model for *purpose* (RFC 012 & 017).
+@lru_cache(maxsize=1)
+def get_selections() -> tuple[Selection, ...]:
+    """Return what the user asks for on top of the config, the strongest first."""
+    from .utils.state_store import read_selection
 
-    If a ModelRoute is configured for this purpose, uses it directly.
-    Otherwise, falls back to the legacy Ollama-based model.
+    repo = find_repo_root(Path.cwd())
+    here = read_selection(repo) if repo else Selection("repo")
+    return _flags, read_environment(), here, read_selection()
+
+
+@lru_cache(maxsize=None)
+def find_route(purpose: str) -> "Route":
+    """Return the model chosen for *purpose*, to show it. It may be forbidden.
+
+    Raises:
+        ConfigError: If a name leads nowhere.
     """
-    config = get_config()
-    route = config.get_model_route(purpose)
+    from .services.routing import resolve_route
 
-    if route.provider == "ollama":
-        from .utils.llm_client import OllamaLanguageModel
+    return resolve_route(purpose, get_config(), get_selections())
 
-        return OllamaLanguageModel(config, purpose=purpose)
-    else:
-        # OpenAI-compatible provider (has generate/stream methods compatible with ILanguageModel)
-        from .utils.llm_client import OpenAIProvider
 
-        return cast(
-            ILanguageModel,
-            OpenAIProvider(
-                endpoint=route.endpoint or "http://localhost:8000",
-                model=route.model,
-                api_key=route.api_key,
-                timeout=config.request_timeout,
-            ),
-        )
+def get_route(purpose: str) -> "Route":
+    """Return the model to use for *purpose*, once the privacy rules allow it.
+
+    Raises:
+        DevtoolError: If a name leads nowhere, or if the work may not go there.
+    """
+    from .services.routing import check_route
+
+    _used.add(purpose)
+    route = find_route(purpose)
+    check_route(route, get_config())
+    return route
+
+
+# ── Models ───────────────────────────────────────────────────────────────────
+
+
+@lru_cache(maxsize=None)
+def get_language_model(purpose: str = "default") -> ILanguageModel:
+    """Return the model that generates text for *purpose*."""
+    from .utils.providers import build_language_model
+
+    route = get_route(purpose)
+    timeout = get_config().request_timeout
+    return build_language_model(route.provider, route.model, route.options, timeout)
 
 
 @lru_cache(maxsize=1)
 def get_embedding_model() -> IEmbeddingModel:
-    """Return an IEmbeddingModel (supports RFC 017 multi-provider routing)."""
-    config = get_config()
-    route = config.get_model_route("embedding")
+    """Return the model that computes embeddings."""
+    from .utils.providers import build_embedding_model
 
-    if route.provider == "ollama":
-        from .utils.llm_client import OllamaEmbeddingModel
+    route = get_route("embedding")
+    timeout = get_config().request_timeout
+    return build_embedding_model(route.provider, route.model, timeout)
 
-        return OllamaEmbeddingModel(config)
-    else:
-        # OpenAI-compatible embedding provider (has embed method compatible with IEmbeddingModel)
-        from .utils.llm_client import OpenAIEmbeddingProvider
 
-        return cast(
-            IEmbeddingModel,
-            OpenAIEmbeddingProvider(
-                endpoint=route.endpoint or "http://localhost:8000",
-                model=route.model,
-                api_key=route.api_key,
-                timeout=config.request_timeout,
-            ),
-        )
+def list_models(provider: ProviderConfig) -> list[dict[str, Any]]:
+    """Return the models that a provider has, as it describes them."""
+    from .utils import providers
+
+    return providers.list_models(provider)
+
+
+# ── Services ─────────────────────────────────────────────────────────────────
 
 
 @lru_cache(maxsize=1)
 def get_index_store() -> IIndexStore:
-    """Return an IIndexStore implementation based on config.index_backend.
-
-    Supports "faiss" (default) and "linear" (pure-Python fallback).
-    """
-    config = get_config()
-
-    if config.index_backend == "linear":
+    """Return the vector store: ``faiss``, or ``linear`` in pure Python."""
+    if get_config().index_backend == "linear":
         from .services.linear_store import LinearIndexStore
 
         return LinearIndexStore()
-    else:  # default "faiss"
-        from .services.faiss_store import FaissIndexStore
+    from .services.faiss_store import FaissIndexStore
 
-        return FaissIndexStore()
+    return FaissIndexStore()
 
 
 @lru_cache(maxsize=1)
-def get_rag_service():
+def get_rag_service() -> "RAGService":
+    """Return the service that indexes and searches a codebase."""
     from .services.rag_service import RAGService
 
-    return RAGService(
-        embedder=get_embedding_model(),
-        store=get_index_store(),
-    )
+    embedder, store = get_embedding_model(), get_index_store()
+    return RAGService(embedder, store, protect=protect, is_sent=_is_sent)
 
 
 @lru_cache(maxsize=1)
-def get_generation_service():
-    """Return a fully-wired GenerationService with purpose-routed models.
-
-    Uses lru_cache to avoid re-creating models on every command call.
-    """
+def get_generation_service() -> "GenerationService":
+    """Return the service that turns each task into a prompt and an answer."""
     from .services.generation_service import GenerationService
 
-    return GenerationService(
-        fast_model=get_language_model("fast"),
-        coding_model=get_language_model("coding"),
-        review_model=get_language_model("review"),
-        default_model=get_language_model("default"),
-    )
+    return GenerationService(get_language_model)
+
+
+_CACHED = (
+    get_config,
+    get_selections,
+    find_route,
+    get_language_model,
+    get_embedding_model,
+    get_index_store,
+    get_rag_service,
+    get_generation_service,
+)

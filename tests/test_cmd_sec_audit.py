@@ -5,22 +5,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ModelNotFoundError
 from devtool.main import app
 
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-
-
-def _make_config():
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 def _make_gen_service_mock(report="NO_VULNERABILITIES_FOUND"):
@@ -49,7 +39,6 @@ class TestSecAuditCommand:
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["sec-audit", str(src)])
 
@@ -70,7 +59,6 @@ class TestSecAuditCommand:
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["sec-audit", str(src)])
 
@@ -80,7 +68,6 @@ class TestSecAuditCommand:
 
     def test_nonexistent_path(self, mocker):
         with (
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
             patch(
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=MagicMock(),
@@ -115,7 +102,6 @@ class TestSecAuditCommand:
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
         ):
             runner.invoke(app, ["sec-audit", str(src), "--use-rag"])
 
@@ -148,7 +134,6 @@ class TestSecAuditCommand:
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
         ):
             runner.invoke(app, ["sec-audit", str(src)])
 
@@ -179,7 +164,6 @@ class TestSecAuditCommand:
                 "devtool.commands.sec_audit.get_generation_service",
                 return_value=mock_svc,
             ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
         ):
             runner.invoke(app, ["sec-audit", str(src), "--use-rag"])
 
@@ -204,12 +188,9 @@ class TestVerdict:
         mock_svc = MagicMock()
         mock_svc.sec_audit_stream.return_value = events
         mock_svc.identify_external_calls.side_effect = calls
-        with (
-            patch(
-                "devtool.commands.sec_audit.get_generation_service",
-                return_value=mock_svc,
-            ),
-            patch("devtool.commands.sec_audit.get_config", return_value=_make_config()),
+        with patch(
+            "devtool.commands.sec_audit.get_generation_service",
+            return_value=mock_svc,
         ):
             return runner.invoke(app, ["sec-audit", str(src), *options])
 

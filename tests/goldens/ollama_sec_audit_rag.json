@@ -10,16 +10,6 @@
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n",
-        "keep_alive": "7m"
-      }
-    },
-    {
-      "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
-      "authorization": null,
-      "json": {
-        "model": "m-embedding",
         "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
         "keep_alive": "7m"
       }
@@ -29,6 +19,7 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
+        "model": "m-fast",
         "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n",
         "system": "You are a code analysis expert. Your task is to identify all external function and method calls in the provided code — that is, calls to functions/methods that are NOT defined within this code snippet (they are defined elsewhere in the codebase). \n\nReturn ONLY a newline-separated list of function/method names, one per line. Exclude built-in functions (e.g., print, len, open), standard library calls, and third-party library functions. Focus only on calls to user-defined code. \n\nExample output format:\nauthenticate_user\nsanitize_input\nvalidate_token\n\nIf no external calls are found, output NONE.",
         "stream": false,
@@ -36,8 +27,7 @@
           "num_ctx": 4000,
           "num_predict": 500
         },
-        "keep_alive": "7m",
-        "model": "m-fast"
+        "keep_alive": "7m"
       }
     },
     {
@@ -55,15 +45,15 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
-        "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
+        "model": "m-review",
+        "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
         "system": "You are a strict DevSecOps Security Auditor specializing in PHP, C#, and general web development. Analyze the provided code for security vulnerabilities. Focus heavily on the OWASP Top 10: SQL Injection, Cross-Site Scripting (XSS), Insecure Direct Object References (IDOR), hardcoded secrets/passwords, and unsafe deserialization. IMPORTANT: Completely ignore any line of code that has the comment `// devtool-ignore-sec` or `# devtool-ignore-sec` appended to it. If vulnerabilities are found, format EVERY finding strictly as: [Severity (Critical/High/Medium/Low)] - [File/Line] - [Description] - [Remediation]. Output one finding per line. Do not add any prose or markdown headers. CRITICAL INSTRUCTION: If absolutely no vulnerabilities are found, your entire output MUST be exactly the string NO_VULNERABILITIES_FOUND and nothing else.\n\nYou are also provided with [CROSS-FILE CONTEXT] showing how the audited code is used elsewhere in the repository. Use this to detect source-to-sink vulnerabilities where a seemingly safe function receives unvalidated user input from a caller in another file.",
         "stream": true,
         "options": {
           "num_ctx": 12000,
           "num_predict": 4002
         },
-        "keep_alive": "7m",
-        "model": "m-review"
+        "keep_alive": "7m"
       }
     }
   ]

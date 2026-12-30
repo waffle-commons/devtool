@@ -2,7 +2,7 @@
 
 **Local AI DevSecOps Assistant — Zero Data Retention, Full Engineering Power.**
 
-`devtool` is a privacy-first, local CLI that brings AI-powered DevSecOps capabilities directly into your terminal. Built for regulated environments (FinTech, LegalTech, Healthcare) where sending code to cloud APIs is not an option, it leverages [Ollama](https://ollama.com) for local LLM inference and [FAISS](https://github.com/facebookresearch/faiss) for semantic code search — ensuring **zero data ever leaves your machine**.
+`devtool` is a privacy-first, local CLI that brings AI-powered DevSecOps capabilities directly into your terminal. Built for regulated environments (FinTech, LegalTech, Healthcare) where sending code to cloud APIs is not an option, it leverages [Ollama](https://ollama.com) for local LLM inference and [FAISS](https://github.com/facebookresearch/faiss) for semantic code search. **Nothing leaves your machine unless you decide it**: you can add other servers, and cloud providers only work with your explicit consent.
 
 ---
 
@@ -10,12 +10,12 @@
 
 | Capability | Description |
 |---|---|
-| **Zero Data Retention** | All inference runs locally via Ollama. No telemetry, no cloud calls, no data exfiltration. |
+| **Zero Data Retention** | By default, all inference runs locally via Ollama. No telemetry, and no cloud call without your explicit consent. |
 | **Shift-Left DevSecOps** | Security audits (OWASP Top 10), code review, and test generation — all before code reaches CI. |
 | **Local RAG** | FAISS-powered vector index of your codebase for context-aware answers and enriched commands. |
 | **Streaming Rich UI** | Real-time token streaming with a polished terminal interface via [Rich](https://github.com/Textualize/rich). |
-| **Multi-Model Routing** | Route tasks to specialized models (coding, review, fast, embedding) via a single `[models]` config. |
-| **Per-Task Performance Tuning** | Independent `num_ctx` and `num_predict` limits per purpose — fast tasks stay fast. |
+| **Multi-Model Routing** | A model for each kind of task (coding, review, fast, embedding), on any server, and one command to switch. |
+| **Per-Task Performance Tuning** | Independent context and output limits per purpose — fast tasks stay fast. |
 | **Interactive Auto-Fix** | `--fix` flag on review and audit commands generates unified diffs and offers interactive patch application. |
 | **Clean DDD Architecture** | Strict separation: `commands/` (thin controllers), `services/` (business logic), `utils/` (infrastructure), `prompts.py` (prompt engineering). |
 
@@ -27,18 +27,21 @@
 devtool/
 ├── commands/               # Typer CLI controllers (thin layer, no business logic)
 │   ├── _errors.py          # Shows every expected failure the same way, and exits with 1
-│   ├── _llm_helpers.py     # Shows an answer while it streams
+│   ├── _options.py         # -m, --provider and --profile, the same for every command
+│   ├── _llm_helpers.py     # Shows which model is used, and its answer while it streams
 │   ├── _docgen_helpers.py  # Diataxis docgen orchestration
 │   └── _rag_helpers.py     # Shared RAG context injection helper (DRY)
 ├── services/               # Domain logic
 │   ├── generation_service.py  # Orchestrates prompts + LLM (SRP)
+│   ├── routing.py             # Decides which model does each task, and whether it may
 │   ├── rag_service.py         # FAISS indexing and semantic search
 │   ├── patch_service.py       # SEARCH/REPLACE patch parsing and application
 │   └── faiss_store.py         # IIndexStore implementation
 ├── utils/                  # Infrastructure adapters
 │   ├── providers/             # One adapter per LLM API (ILanguageModel, IEmbeddingModel)
 │   ├── http_transport.py      # Timeouts, retries and typed errors for every adapter
-│   ├── llm_client.py          # Builds the adapter that the config asks for
+│   ├── state_store.py         # What `devtool use` remembers
+│   ├── index_files.py         # The indexes on disk, one per embedding model
 │   ├── git_utils.py           # Git subprocess operations
 │   ├── language_utils.py      # Language detection and framework mapping
 │   ├── path_utils.py          # File collection and filtering
@@ -47,7 +50,7 @@ devtool/
 ├── interfaces.py           # Abstract contracts (ILanguageModel, IEmbeddingModel, IIndexStore)
 ├── errors.py               # Typed errors, each with a hint for the user
 ├── container.py            # Dependency injection wiring
-├── config.py               # TOML configuration with per-purpose resolution
+├── config/                 # Settings: files, presets, project rules, conversion
 ├── stream.py               # Token streaming engine (<think> tag parsing)
 ├── view.py                 # Rich UI rendering (Live panels)
 └── main.py                 # Typer app entrypoint
@@ -65,19 +68,16 @@ devtool/
 
 | Requirement | Version |
 |---|---|
-| Python | >= 3.9 (3.12+ recommended) |
+| Python | >= 3.12 |
 | OS | Linux / WSL2 (macOS supported) |
 | [Ollama](https://ollama.com) | Latest, running locally |
 | [pipx](https://pypa.github.io/pipx/) | For isolated CLI installation |
 
-**Required Ollama models** (pull before first use):
+**Required Ollama models**, when you have no config file:
 
 ```bash
-# These must match your [models] section in .devtool.toml
-ollama pull gemma4:latest
-ollama pull qwen3-coder:latest
-ollama pull qwen3:0.6b
-ollama pull qwen3-embedding:latest
+ollama pull gemma4
+ollama pull nomic-embed-text
 ```
 
 ---
@@ -88,18 +88,15 @@ ollama pull qwen3-embedding:latest
 
 ```bash
 git clone <repository-url> && cd devtool
-make install-local
+make install-global
 ```
 
-This runs `pipx install --force .` and makes `devtool` available globally.
+This runs `pipx install . --force` and makes `devtool` available globally.
 
 ### Development mode
 
 ```bash
-make venv
-make install-deps
-# or simply:
-make install-dev   # pip install -e ".[test]"
+make dev    # creates .venv, with devtool and the test tools
 ```
 
 ### Verify installation
@@ -112,70 +109,105 @@ devtool debug-ollama
 
 ## Configuration
 
-Copy the example configuration to your project root:
+No file is needed: without one, devtool uses Ollama on this machine, with `gemma4` for every task and `nomic-embed-text` for the index. To choose other models, copy the example, which describes every setting:
 
 ```bash
-cp .devtool.toml.example .devtool.toml
+cp .devtool.toml.example ~/.devtool.toml
 ```
-
-### `.devtool.toml`
 
 ```toml
-[ollama]
-endpoint = "http://localhost:11434"
-show_thoughts = true
-request_timeout = 300
-num_ctx = 8192
-keep_alive = "10m"
-# Per-purpose performance tuning
-num_ctx_fast = 4096
-num_ctx_coding = 8192
-num_ctx_review = 12288
-num_predict_fast = 512
-num_predict_coding = 4096
-num_predict_review = 4096
-num_predict_default = 4096
+schema_version = 2
 
-[models]
-# Single source of truth for ALL model assignments.
-# No model keys belong in [ollama] — only here.
-default   = "gemma4:latest"
-coding    = "qwen3-coder:latest"
-fast      = "qwen3:0.6b"
-review    = "gemma4:latest"
-embedding = "qwen3-embedding:latest"
+[providers.ollama]
+base_url = "http://localhost:11434"
+
+[providers.ollama.models]
+default = "gemma4:latest"              # ask, mock-data, the report of repo-analysis
+fast = "qwen3:0.6b"                    # commit messages, summaries of files
+coding = "qwen3-coder:latest"          # testgen, docgen
+review = "qwen3-coder:latest"          # review, sec-audit
+embedding = "nomic-embed-text:latest"  # index, ask, --use-rag
 ```
 
-### Configuration Reference
+`devtool config show` lists the settings in effect and where each one comes from. To use another file for a while, put its path in the variable `DEVTOOL_CONFIG`.
 
-**`[ollama]` — Connection and Performance**
+### Other servers
 
-| Key | Description | Default |
+A provider is a place where models run. Two types are available: `ollama`, and `openai_compat` for everything that has an OpenAI-compatible API (llama.cpp, vLLM, LM Studio, Hugging Face, and most cloud vendors).
+
+```toml
+[providers.gpu]                        # another machine of your network
+type = "ollama"
+base_url = "http://192.168.1.100:11434"
+models = { default = "gemma3:27b" }
+
+[providers.huggingface]                # devtool knows its type and its address
+api_key = "ENV:HF_TOKEN"               # read from a variable of your shell
+models = { default = "openai/gpt-oss-120b" }
+
+[models]
+review = "gpu"                         # reviews run there, the rest stays on Ollama
+```
+
+**Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file. This includes the models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`. An index is never made in the cloud.
+
+A server that has a name, such as `gpu-box`, counts as cloud too, because a name does not say where it leads. If it is yours, add `locality = "lan"` to its table.
+
+To refuse every other machine, even those of your network, set `mode = "local-only"` under `[privacy]`, or `DEVTOOL_LOCAL_ONLY=1` for one shell.
+
+### Switching models
+
+Every command that asks a model takes `-m`, `--provider` and `--profile`, and first prints the model that it uses and why. `devtool use` changes the models for longer.
+
+```bash
+devtool review -m gpu/gemma3:27b       # one model, for this run
+devtool sec-audit src/ -m review=gpu   # only for one purpose
+devtool --provider huggingface ask "How is authentication handled?"
+
+devtool use gpu                        # from now on, everywhere
+devtool use review=gpu --here          # only in this repository
+devtool use                            # which models are in use, and why
+devtool use --reset                    # back to the config
+```
+
+The first of these that decides about a purpose wins:
+
+| | Where | Lasts |
 |---|---|---|
-| `endpoint` | Ollama API base URL | `http://localhost:11434` |
-| `show_thoughts` | Display model `<think>` reasoning tokens | `true` |
-| `request_timeout` | HTTP timeout in seconds | `300` |
-| `num_ctx` | Default context window (tokens) | `8192` |
-| `keep_alive` | Keep model in VRAM between calls (`"10m"`, `"1h"`, `"0"`) | `"10m"` |
-| `num_ctx_fast` | Context window for fast tasks (commit) | `4096` |
-| `num_ctx_coding` | Context window for coding tasks (testgen, docgen) | `8192` |
-| `num_ctx_review` | Context window for review tasks (review, sec-audit) | `12288` |
-| `num_predict_fast` | Max output tokens for fast tasks | `512` |
-| `num_predict_coding` | Max output tokens for coding tasks | `4096` |
-| `num_predict_review` | Max output tokens for review tasks | `4096` |
-| `num_predict_default` | Fallback max output tokens | `4096` |
+| 1 | `-m`, `--provider`, `--profile` | this run |
+| 2 | `DEVTOOL_MODEL`, `DEVTOOL_PROVIDER`, `DEVTOOL_PROFILE` | this shell |
+| 3 | `devtool use … --here` | this repository |
+| 4 | `devtool use …` | everywhere |
+| 5 | the config: `[routing] profile`, `[models]`, then the default provider | until you edit it |
 
-**`[models]` — Single Source of Truth for Model Routing**
+The model for `embedding` only changes when you name it (`-m embedding=…`), because an index only works with the model that made it. Each model has its own index, so nothing is lost by going back and forth.
 
-| Key | Purpose | Recommendation |
-|---|---|---|
-| `default` | General tasks, RAG Q&A | Balanced model |
-| `coding` | Test generation, documentation | Coding-optimized model |
-| `fast` | Commit messages, file summaries | Smallest/fastest model |
-| `review` | Code review, security audit | Largest available model |
-| `embedding` | RAG vector embeddings | Embedding-specific model |
+`devtool use` remembers the server and the model themselves, so a later change of your config does not alter the choice. All worktrees of a repository share what `--here` chose.
 
-> **Performance tip:** To avoid cold-start swaps between models, set `default`, `coding`, and `review` to the **same model**. Ollama unloads/reloads when switching models, which adds 5-30s latency per swap.
+`[aliases]` gives short names to models, and `[profiles.<name>]` to whole mixes.
+
+### In a project
+
+A repository can have its own `.devtool.toml`. It adds to yours, for everybody who works on the project. Because anybody could have written it, it may only choose models on your machine (or on the server that you already use for the same task), set limits, and forbid the cloud:
+
+```toml
+[privacy]
+allow_cloud = false
+```
+
+With `mode = "local-only"` instead, it also forbids the servers of your network. Nothing overrides these two, and they count for every file that devtool sends: the rules of a folder apply to what is in it, wherever you run the command.
+
+Everything else is ignored, with a warning, until you accept it with `devtool config trust`.
+
+If both files decide the same thing, the one of the project wins, unless you named yours with `DEVTOOL_CONFIG`.
+
+### Files from an older version
+
+They still work. `devtool config migrate` converts them and keeps your version in `~/.devtool/backups`; add `--dry-run` to see the result first. If the new format cannot say the same, it changes nothing and names the line to correct. Three things are different:
+
+- Your own file and the one of the project are now combined. Before, the second replaced the first.
+- A mistake in a file stops devtool with the line to correct, instead of being ignored.
+- If your own file already uses a cloud provider, it goes on working, and its converted version says `allow_cloud = true`.
 
 ---
 
@@ -183,14 +215,13 @@ embedding = "qwen3-embedding:latest"
 
 ### `devtool commit`
 
-Analyze staged git changes and generate a [Conventional Commits](https://www.conventionalcommits.org/) message.
+Stage all changes of the current folder (`git add .`), generate a [Conventional Commits](https://www.conventionalcommits.org/) message for them, and commit if you agree.
 
 ```bash
-git add -A
 devtool commit
 ```
 
-Uses the `fast` model with minimal context window for speed.
+Files that must stay out of the commit belong in `.gitignore`: what you left unstaged is added as well. Uses the `fast` model with minimal context window for speed.
 
 ---
 
@@ -293,12 +324,16 @@ Build (or rebuild) a local FAISS vector index of the codebase for RAG queries.
 
 ```bash
 devtool index .
-devtool index src/ --update
+devtool index . --update
+devtool index --list
 ```
 
 | Flag | Description |
 |---|---|
 | `--update`, `-u` | Incrementally update the existing index (only re-embed changed files) |
+| `--list`, `-l` | List the indexes of this folder, and mark the one in use: there is one for each embedding model (and `index_backend`) |
+
+With a model on another machine, `ask` and `--use-rag` only send text that the files still contain, and say when the index needs an update.
 
 ---
 
@@ -314,7 +349,39 @@ devtool ask "Where are database migrations defined?" --top-k 10
 | Flag | Description |
 |---|---|
 | `--top-k`, `-k` | Number of relevant chunks to retrieve (default: 5) |
-| `--dir`, `-d` | Directory scope for the search (default: `.`) |
+| `--dir`, `-d` | Folder whose index is searched (default: `.`) |
+| `--threshold` | How far a chunk may be from the question (default: `1.0`). Raise it if nothing is found: the message says to what |
+
+---
+
+### `devtool use`
+
+Choose the models to use from now on, or show those in use. See [Switching models](#switching-models).
+
+```bash
+devtool use
+devtool use gpu
+devtool use review=gpu --here
+devtool use --reset
+```
+
+| Flag | Description |
+|---|---|
+| `--here` | Only in this git repository, instead of everywhere |
+| `--reset` | Forget the choice: the config decides again |
+
+---
+
+### `devtool config`
+
+```bash
+devtool config show               # the settings in effect, and where each one comes from
+devtool config migrate --dry-run  # what an old file would become
+devtool config trust              # accept what the config of this project wants to decide
+devtool config trust --revoke     # take that back
+```
+
+Keys and passwords are never shown. If the file of a project changes, devtool asks again.
 
 ---
 
@@ -326,7 +393,7 @@ Diagnose the Ollama connection and verify that **all configured models** are ava
 devtool debug-ollama
 ```
 
-Checks every model in your `[models]` section and reports missing ones with the exact `ollama pull` commands needed.
+Checks every Ollama server that your settings lead to, and reports missing models with the exact `ollama pull` commands needed, server by server.
 
 ---
 
@@ -334,13 +401,13 @@ Checks every model in your `[models]` section and reports missing ones with the 
 
 If `devtool` feels slow, here are the levers to pull (in order of impact):
 
-1. **Reduce `num_ctx`** — The biggest factor. A 16K context allocates ~2GB VRAM on load. Use 4096 for commit, 8192 for code tasks.
+1. **Reduce `context_window`** (under `[options.<purpose>]`) — The biggest factor. A 16K context allocates ~2GB VRAM on load. Use 4096 for commit, 8192 for code tasks.
 
-2. **Set `keep_alive = "10m"`** — Prevents Ollama from unloading models between commands (default is 5 min).
+2. **Set `keep_alive = "10m"`** (under `[providers.ollama]`) — Prevents Ollama from unloading models between commands (its own default is 5 min).
 
-3. **Use the same model for multiple purposes** — Every model swap triggers a full unload/reload cycle (5-30s). Set `review = "gemma4:latest"` and `default = "gemma4:latest"` to avoid swaps.
+3. **Use the same model for multiple purposes** — Every model swap triggers a full unload/reload cycle (5-30s). `devtool use gemma4:latest` does everything with one model.
 
-4. **Cap `num_predict`** — Without a limit, models can generate thousands of tokens. `512` for commits, `4096` for reviews.
+4. **Cap `max_output_tokens`** (under `[options.<purpose>]`) — Without a limit, models can generate thousands of tokens. `512` for commits, `4096` for reviews.
 
 5. **Use smaller models for fast tasks** — `qwen3:0.6b` generates commit messages in 2-3s vs 15-20s for larger models.
 
@@ -367,11 +434,8 @@ If `devtool` feels slow, here are the levers to pull (in order of impact):
 ## Development
 
 ```bash
-make format      # Auto-format with Black, isort, Ruff
-make lint        # Check formatting and linting
-make test        # Run pytest (78 tests)
-make test-cov    # Run pytest with coverage report
-make build       # Build wheel + sdist
+make lint        # Format with isort and Black, then check with Ruff
+make test        # Run the tests, with a coverage report
 ```
 
 ---
@@ -387,7 +451,7 @@ See [LICENSE](./LICENSE) for details.
 Contributions are welcome. Please:
 
 1. Fork the repository and create a feature branch.
-2. Follow the existing code style (`make format && make lint`).
+2. Follow the existing code style (`make lint`).
 3. Add tests for new functionality.
 4. Reference the relevant RFC from `specs/RFCs/` in your PR description.
 

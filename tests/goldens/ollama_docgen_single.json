@@ -8,6 +8,7 @@
       "url": "http://ollama.test:11434/api/generate",
       "authorization": null,
       "json": {
+        "model": "m-coding",
         "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
         "system": "You are a technical writer using the Diátaxis documentation framework. Create a 'Reference' document for the provided Python source code. Focus on INFORMATION. Document every public class, method, parameter, return type, and exception in a structured, austere, and accurate format. Use tables where appropriate. Output strict, clean Markdown compatible with Obsidian and MkDocs.",
         "stream": true,
@@ -15,8 +16,7 @@
           "num_ctx": 8001,
           "num_predict": 4001
         },
-        "keep_alive": "7m",
-        "model": "m-coding"
+        "keep_alive": "7m"
       }
     }
   ]

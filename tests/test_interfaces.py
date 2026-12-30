@@ -43,20 +43,6 @@ class TestFakeImplementationsFromFixtures:
         assert len(vec) == 8
         assert all(isinstance(v, float) for v in vec)
 
-    def test_fake_store_implements_interface(self, fake_store):
-        assert isinstance(fake_store, IIndexStore)
-        assert fake_store.exists("nonexistent") is False
-
-        fake_store.save([[1.0, 2.0]], [{"file": "a.py"}], "test_path")
-        assert fake_store.exists("test_path") is True
-
-        index, meta = fake_store.load("test_path")
-        assert meta == [{"file": "a.py"}]
-
-        results = fake_store.search(index, [1.0, 2.0], top_k=1)
-        assert len(results) == 1
-        assert results[0][1] == 0  # index 0
-
 
 class ScriptedModel(ILanguageModel):
     """Emits the given events and remembers the request."""

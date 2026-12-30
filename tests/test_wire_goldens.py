@@ -45,7 +45,7 @@ embedding = "m-embedding"
 """
 
 _OPENAI_ROUTE = (
-    '{{ provider = "openai", endpoint = "http://openai.test:8000", '
+    '{{ provider = "openai", endpoint = "http://localhost:8000", '
     'model = "{model}", api_key = "test-key" }}'
 )
 OPENAI_CONFIG = "[models]\n" + "\n".join(
@@ -124,6 +124,8 @@ def wire(tmp_path, monkeypatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(f"{git}.stage_all", lambda: True)
     monkeypatch.setattr(f"{git}.has_staged_changes", lambda: True)
     monkeypatch.setattr(f"{git}.get_staged_diff", lambda: DIFF)
+    monkeypatch.setattr(f"{git}.get_staged_files", lambda: [])
+    monkeypatch.setattr(f"{git}.get_branch_files", lambda branch: [])
     monkeypatch.setattr(f"{git}.get_branch_diff", lambda branch: (DIFF, "main"))
 
     calls: list[dict[str, Any]] = []
@@ -157,13 +159,11 @@ def _check_golden(name: str, recorded: dict[str, Any]) -> None:
 @pytest.mark.parametrize("backend", ["ollama", "openai"])
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_wire_traffic_is_unchanged(
-    scenario: str, backend: str, wire: list[dict[str, Any]]
+    scenario: str, backend: str, wire: list[dict[str, Any]], user_file: Path
 ) -> None:
     if backend == "openai" and scenario == "debug_ollama":
         pytest.skip("debug-ollama only talks to Ollama")
-    Path(".devtool.toml").write_text(
-        OLLAMA_CONFIG if backend == "ollama" else OPENAI_CONFIG
-    )
+    user_file.write_text(OLLAMA_CONFIG if backend == "ollama" else OPENAI_CONFIG)
     runs, purposes = SCENARIOS[scenario]
 
     results = [CliRunner().invoke(app, args, input="n\n") for args in runs]
@@ -173,7 +173,6 @@ def test_wire_traffic_is_unchanged(
     exit_codes = [result.exit_code for result in results]
 
     models = list(dict.fromkeys(c["json"]["model"] for c in wire if c["json"]))
-    # docgen bypasses the container until P2, so it ignores OpenAI routes' provider (F5).
     prefix = "m-" if backend == "ollama" else "o-"
     assert models == [prefix + purpose for purpose in purposes]
     _check_golden(f"{backend}_{scenario}", {"exit_codes": exit_codes, "requests": wire})

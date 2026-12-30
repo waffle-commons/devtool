@@ -2,29 +2,22 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError
+from devtool.interfaces import Completion
 from devtool.main import app
 
 runner = CliRunner()
 
 
-def _make_gen_service_mock(commit_msg="feat: add new feature"):
+def _make_gen_service_mock(commit_msg="feat: add new feature", stop_reason="end"):
     """Create a mock GenerationService."""
     mock_svc = MagicMock()
-    mock_svc.generate_commit_message.return_value = commit_msg
+    message = Completion(commit_msg, stop_reason=stop_reason)
+    mock_svc.generate_commit_message.return_value = message
     return mock_svc
-
-
-def _make_config():
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-    )
 
 
 class TestCommitCommand:
@@ -49,7 +42,6 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"], input="N\n")
         assert result.exit_code == 0
@@ -63,11 +55,24 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"], input="y\n")
         assert result.exit_code == 0
         assert "Commit applied successfully" in result.output
+
+    @pytest.mark.parametrize(("reason", "warned"), [("length", True), ("end", False)])
+    def test_a_message_that_was_cut_is_reported(self, mock_git, reason, warned):
+        mock_svc = _make_gen_service_mock("feat: add a", stop_reason=reason)
+        with (
+            patch("devtool.commands.commit.git_utils", mock_git),
+            patch(
+                "devtool.commands.commit.get_generation_service", return_value=mock_svc
+            ),
+        ):
+            result = runner.invoke(app, ["commit"], input="N\n")
+        assert "feat: add a" in result.stdout
+        assert ("reached the output limit" in result.stderr) is warned
+        assert ("[options.fast]" in result.stderr) is warned
 
     def test_a_failure_shows_its_hint_and_commits_nothing(self, mock_git):
         mock_svc = _make_gen_service_mock()
@@ -79,7 +84,6 @@ class TestCommitCommand:
             patch(
                 "devtool.commands.commit.get_generation_service", return_value=mock_svc
             ),
-            patch("devtool.commands.commit.get_config", return_value=_make_config()),
         ):
             result = runner.invoke(app, ["commit"])
         assert result.exit_code == 1

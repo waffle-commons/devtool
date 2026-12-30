@@ -1,35 +1,29 @@
 """Tests for devtool.commands.repo_analysis — repo-analysis command."""
 
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
+from devtool.interfaces import Completion
 from devtool.main import app
+from devtool.utils.index_files import StoredIndex
 
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 runner = CliRunner()
-
-
-def _make_config() -> Config:
-    """Return a deterministic test Config (no TOML parsing)."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        show_thoughts=False,
-        request_timeout=10,
-        num_ctx=4096,
-    )
+INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
 
 
 def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
     """Create a mock GenerationService for repo analysis."""
     mock_svc = MagicMock()
     # File summarization returns a simple summary
-    mock_svc.summarize_file.return_value = "- Purpose\n- Key components\n- No debt"
+    summary = Completion("- Purpose\n- Key components\n- No debt")
+    mock_svc.summarize_file.return_value = summary
     mock_svc.repo_architect_stream.return_value = answer(report)
     return mock_svc
 
@@ -37,7 +31,8 @@ def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
 def _make_rag_service_mock() -> MagicMock:
     """Create a mock RAGService for repo analysis."""
     mock_svc = MagicMock()
-    mock_svc.has_index.return_value = False
+    mock_svc.find_index.return_value = None
+    mock_svc.indexed_files.return_value = ["src/api.py", "src/main.py"]
     # Return list of dicts with 'text' and 'file' keys
     mock_svc.search.return_value = [
         {"text": "core domain logic", "file": "src/domain.py"},
@@ -51,10 +46,7 @@ class TestRepoAnalysisCommand:
 
     def test_nonexistent_directory_exits_with_code_1(self, mocker: MagicMock) -> None:
         """Test: nonexistent directory → exits with code 1."""
-        with patch(
-            "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-        ):
-            result = runner.invoke(app, ["repo-analysis", "/tmp/nonexistent_xyz_dir"])
+        result = runner.invoke(app, ["repo-analysis", "/tmp/nonexistent_xyz_dir"])
         assert result.exit_code == 1
         assert "does not exist" in result.output
 
@@ -67,9 +59,6 @@ class TestRepoAnalysisCommand:
         mock_gen = _make_gen_service_mock("# Analysis Report\nClean code.")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -96,14 +85,11 @@ class TestRepoAnalysisCommand:
 
         mock_gen = _make_gen_service_mock("# Repository Architecture\nWell-structured.")
         mock_gen.summarize_file.side_effect = [
-            "Module 1 summary",
-            "Module 2 summary",
+            Completion("Module 1 summary"),
+            Completion("Module 2 summary"),
         ]
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -131,9 +117,6 @@ class TestRepoAnalysisCommand:
         txt_file.write_text("This is not code")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=_make_gen_service_mock(),
@@ -163,9 +146,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -187,12 +167,9 @@ class TestRepoAnalysisCommand:
 
         mock_gen = _make_gen_service_mock("# Report\nAnalysis done.")
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = False
+        mock_rag.find_index.return_value = None
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -211,15 +188,9 @@ class TestRepoAnalysisCommand:
 
     def test_rag_path_with_valid_index_samples_chunks(self, tmp_path) -> None:
         """Test: --use-rag flag with valid index → samples chunks from FAISS, generates report."""
-        # Create a minimal metadata file
-        vectorstore_dir = tmp_path / ".devtool" / "vectorstore"
-        vectorstore_dir.mkdir(parents=True)
-        metadata_file = vectorstore_dir / "metadata.json"
-        metadata_file.write_text('[{"file": "src/main.py"}]')
-
         mock_gen = _make_gen_service_mock("# Architecture\nFrom RAG index.")
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = INDEX
         mock_rag.search.return_value = [
             {"text": "domain logic", "file": "src/core.py"},
             {"text": "api endpoints", "file": "src/api.py"},
@@ -227,9 +198,6 @@ class TestRepoAnalysisCommand:
         ]
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -245,8 +213,9 @@ class TestRepoAnalysisCommand:
         assert result.exit_code == 0
         # Verify search was called for each probe
         assert mock_rag.search.call_count == 5
-        # Verify repo_architect_stream was called with sampled chunks
-        assert mock_gen.repo_architect_stream.called
+        arguments = mock_gen.repo_architect_stream.call_args.kwargs
+        assert arguments["tree"] == "src/api.py\nsrc/main.py"
+        assert "### src/core.py\ndomain logic" in arguments["summaries"]
 
     def test_save_report_accepted_writes_file(self, tmp_path) -> None:
         """Test: save report accepted → writes REPO_ANALYSIS.md."""
@@ -257,9 +226,6 @@ class TestRepoAnalysisCommand:
         mock_gen = _make_gen_service_mock("# Comprehensive Report\nSaved to disk.")
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -288,9 +254,6 @@ class TestRepoAnalysisCommand:
 
         with (
             patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
-            patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
             ),
@@ -310,21 +273,12 @@ class TestRepoAnalysisCommand:
         self, mocker: MagicMock, tmp_path
     ) -> None:
         """Test: RAG search returns no chunks → exits with code 1."""
-        # Create metadata file
-        vectorstore_dir = tmp_path / ".devtool" / "vectorstore"
-        vectorstore_dir.mkdir(parents=True)
-        metadata_file = vectorstore_dir / "metadata.json"
-        metadata_file.write_text("[]")
-
         mock_gen = _make_gen_service_mock()
         mock_rag = _make_rag_service_mock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = INDEX
         mock_rag.search.return_value = []  # Empty results
 
         with (
-            patch(
-                "devtool.commands.repo_analysis.get_config", return_value=_make_config()
-            ),
             patch(
                 "devtool.commands.repo_analysis.get_generation_service",
                 return_value=mock_gen,
@@ -349,7 +303,6 @@ class TestFailedSummaries:
         mock_gen.summarize_file.side_effect = summaries
         module = "devtool.commands.repo_analysis"
         with (
-            patch(f"{module}.get_config", return_value=_make_config()),
             patch(f"{module}.get_generation_service", return_value=mock_gen),
             patch(f"{module}.get_rag_service", return_value=_make_rag_service_mock()),
         ):
@@ -358,13 +311,27 @@ class TestFailedSummaries:
 
     def test_a_failure_about_one_file_does_not_stop_the_others(self, tmp_path):
         result, mock_gen = self._analyze(
-            tmp_path, EmptyAnswerError("No [/text].", hint="Raise it."), "Summary of b"
+            tmp_path,
+            EmptyAnswerError("No [/text].", hint="Raise it."),
+            Completion("Summary of b"),
         )
         assert result.exit_code == 0
         assert "a.py was not summarized: No [/text]." in result.output
         assert "→ Raise it." in result.output
         summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]
         assert summaries == "### a.py\n(Failed to summarize)\n\n### b.py\nSummary of b"
+
+    def test_summaries_that_were_cut_are_counted(self, tmp_path):
+        whole, cut = Completion("a"), Completion("b", stop_reason="length")
+        result, mock_gen = self._analyze(tmp_path, whole, cut)
+        assert result.exit_code == 0
+        warning = flat(result.stderr)
+        assert "1 of 2 summaries end too early" in warning
+        assert "[options.fast]" in warning
+        summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]
+        assert summaries == "### a.py\na\n\n### b.py\nb"
+        result, _ = self._analyze(tmp_path, whole, whole)
+        assert "too early" not in result.stderr
 
     def test_a_failure_that_every_file_would_have_stops_the_analysis(self, tmp_path):
         result, mock_gen = self._analyze(tmp_path, ProviderUnavailable("down"))
@@ -382,7 +349,7 @@ class TestFailedSummaries:
             return read_text(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", _read_text)
-        result, mock_gen = self._analyze(tmp_path, "Summary of b")
+        result, mock_gen = self._analyze(tmp_path, Completion("Summary of b"))
         assert result.exit_code == 0
         assert "Could not read a.py: denied" in result.output
         assert mock_gen.summarize_file.call_count == 1

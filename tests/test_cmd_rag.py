@@ -6,10 +6,9 @@ established patterns from test_cmd_commit.py and test_cmd_pre_review.py.
 Strategy:
 - Mock all external dependencies (git, Ollama, FAISS via container DI)
 - Use CliRunner to invoke actual Typer commands (end-to-end UI tests)
-- Patch container functions (get_config, get_rag_service, get_generation_service)
+- Patch container functions (get_rag_service, get_generation_service)
 - Mock the generation service with real stream events
 - Use tmp_path fixture for temporary directories
-- Leverage fake_embedder, fake_store from conftest.py
 
 The tests verify:
 1. Index building (fresh, update, error cases, progress callbacks)
@@ -18,37 +17,39 @@ The tests verify:
 4. End-to-end RAG workflow (search + generation)
 """
 
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
-from devtool.config import Config
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
+from devtool.utils.index_files import (
+    VECTORSTORE_DIR,
+    Manifest,
+    StoredIndex,
+    save_index,
+)
 
+from .http_fakes import ScriptedAdapter, reply
 from .llm_fakes import answer, failing
+from .terminal import flat
 
 runner = CliRunner()
 
 
-def _make_config() -> Config:
-    """Create a test Config object."""
-    return Config(
-        ollama_endpoint="http://test:11434",
-        ollama_model="test-model",
-        embedding_model="test-embed",
-        show_thoughts=False,
-        request_timeout=10,
-    )
-
-
 def _make_rag_service_mock(
-    has_index_ret: bool = False,
+    age_in_hours: float | None = 1,
     build_index_ret: int = 10,
     update_index_ret: tuple[int, int, int] = (2, 1, 7),
     search_ret: list[dict] | None = None,
 ) -> MagicMock:
-    """Create a mock RAGService with configurable returns."""
+    """Create a mock RAGService with configurable returns.
+
+    There is an index, unless its age is None.
+    """
     if search_ret is None:
         search_ret = [
             {
@@ -65,7 +66,10 @@ def _make_rag_service_mock(
             },
         ]
     mock_svc = MagicMock()
-    mock_svc.has_index.return_value = has_index_ret
+    mock_svc.find_index.return_value = None
+    if age_in_hours is not None:
+        updated = datetime.now(timezone.utc) - timedelta(hours=age_in_hours)
+        mock_svc.find_index.return_value = StoredIndex(Path(), updated, "faiss")
     mock_svc.build_index.return_value = build_index_ret
     mock_svc.update_index.return_value = update_index_ret
     mock_svc.search.return_value = search_ret
@@ -84,12 +88,9 @@ class TestIndexCommand:
 
     def test_index_builds_new_index(self, tmp_path, mocker):
         """Test that index_cmd successfully builds a new index."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=42)
+        mock_rag = _make_rag_service_mock(age_in_hours=None, build_index_ret=42)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -100,14 +101,10 @@ class TestIndexCommand:
     def test_index_update_succeeds(self, tmp_path):
         """Test that --update flag works to incrementally update an index."""
         mock_rag = _make_rag_service_mock(
-            has_index_ret=True,
             update_index_ret=(5, 2, 35),
         )
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 0
@@ -119,12 +116,9 @@ class TestIndexCommand:
 
     def test_index_update_without_existing_index_fails(self, tmp_path):
         """Test that --update fails when no index exists yet."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False)
+        mock_rag = _make_rag_service_mock(age_in_hours=None)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 1
@@ -132,12 +126,9 @@ class TestIndexCommand:
 
     def test_index_no_files_found(self, tmp_path):
         """Test that a warning is emitted when no source files match."""
-        mock_rag = _make_rag_service_mock(has_index_ret=False, build_index_ret=0)
+        mock_rag = _make_rag_service_mock(age_in_hours=None, build_index_ret=0)
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -148,10 +139,7 @@ class TestIndexCommand:
         mock_rag = _make_rag_service_mock(build_index_ret=15)
         target_dir = str(tmp_path / "subdir")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", target_dir])
 
         assert result.exit_code == 0
@@ -171,13 +159,10 @@ class TestIndexCommand:
             return 9  # 3 chunks per file
 
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = False
+        mock_rag.find_index.return_value = None
         mock_rag.build_index.side_effect = mock_build_with_progress
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path)])
 
         assert result.exit_code == 0
@@ -188,13 +173,12 @@ class TestIndexCommand:
     def test_index_file_not_found_error(self, tmp_path):
         """Test that FileNotFoundError during update is caught gracefully."""
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = StoredIndex(
+            Path(), datetime.now(timezone.utc), "faiss"
+        )
         mock_rag.update_index.side_effect = FileNotFoundError("Path not found")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["index", str(tmp_path), "--update"])
 
         assert result.exit_code == 1
@@ -220,7 +204,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("The answer is that the code does X.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -236,80 +219,29 @@ class TestAskCommand:
 
     def test_ask_with_no_index_fails(self):
         """Test that ask fails with helpful message when index is missing."""
-        mock_rag = MagicMock()
+        mock_rag = _make_rag_service_mock(age_in_hours=None)
         mock_rag.search.side_effect = FileNotFoundError(
             "No vector index found. Run `devtool index` first."
         )
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "What is the main function?"])
 
         assert result.exit_code == 1
         assert "No vector index found" in result.output
 
-    def test_ask_with_stale_index_warns(self, tmp_path):
-        """Test that a warning is emitted for stale index (>24 hours old)."""
-
-        mock_rag = _make_rag_service_mock()
+    @pytest.mark.parametrize(("hours", "warned"), [(48, True), (1, False)])
+    def test_ask_warns_if_the_index_is_old(self, hours: int, warned: bool) -> None:
+        mock_rag = _make_rag_service_mock(age_in_hours=hours)
         mock_gen = _make_gen_service_mock("The answer is here.")
-
-        # Create a fake old metadata file
-        devtool_dir = tmp_path / ".devtool" / "vectorstore"
-        devtool_dir.mkdir(parents=True, exist_ok=True)
-        metadata_file = devtool_dir / "metadata.json"
-        metadata_file.write_text("{}")
-
-        # Set mtime to be 48 hours old
-        import time
-
-        old_time = time.time() - (48 * 3600)
-        import os
-
-        os.utime(str(metadata_file), (old_time, old_time))
-
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
-            result = runner.invoke(app, ["ask", "Question?", "--dir", str(tmp_path)])
-
+            result = runner.invoke(app, ["ask", "Question?"])
         assert result.exit_code == 0
-        assert "stale" in result.output.lower()
-
-    def test_ask_with_recent_index_no_warning(self, tmp_path):
-        """Test that no warning is shown for recent index (<24 hours)."""
-
-        mock_rag = _make_rag_service_mock()
-        mock_gen = _make_gen_service_mock("The answer is here.")
-
-        # Create a fake recent metadata file
-        devtool_dir = tmp_path / ".devtool" / "vectorstore"
-        devtool_dir.mkdir(parents=True, exist_ok=True)
-        metadata_file = devtool_dir / "metadata.json"
-        metadata_file.write_text("{}")
-
-        # Set mtime to be 1 hour old (recent)
-        import time
-
-        recent_time = time.time() - (1 * 3600)
-        import os
-
-        os.utime(str(metadata_file), (recent_time, recent_time))
-
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-            patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
-        ):
-            result = runner.invoke(app, ["ask", "Question?", "--dir", str(tmp_path)])
-
-        assert result.exit_code == 0
-        # Stale warning should NOT appear
-        assert "stale" not in result.output.lower()
+        assert ("last updated 48.0 hours ago" in result.output) is warned
+        assert ("stale" in result.output) is warned
 
     def test_ask_respects_top_k_argument(self):
         """Test that --top-k parameter is passed to search."""
@@ -318,7 +250,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -338,7 +269,6 @@ class TestAskCommand:
         target_dir = "/some/custom/path"
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -352,10 +282,10 @@ class TestAskCommand:
     def test_ask_no_results_found(self, mocker):
         """Test that ask handles empty search results gracefully."""
         mock_rag = _make_rag_service_mock(search_ret=[])
+        mock_rag.closest_distance.return_value = None
         mock_gen = _make_gen_service_mock()
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -373,7 +303,6 @@ class TestAskCommand:
         mock_gen.rag_ask_stream.return_value = failing(EmptyAnswerError("No text."))
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -411,7 +340,6 @@ class TestAskCommand:
         mock_gen = _make_gen_service_mock("The answer uses functions from both files.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -431,13 +359,10 @@ class TestAskCommandErrorHandling:
 
     def test_ask_embedding_error_handling(self):
         """Test that a failing embedding provider makes the command fail."""
-        mock_rag = MagicMock()
+        mock_rag = _make_rag_service_mock()
         mock_rag.search.side_effect = ProviderUnavailable("Connection failed")
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?"])
 
         assert result.exit_code == 1
@@ -460,7 +385,6 @@ class TestAskCommandErrorHandling:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -491,7 +415,6 @@ class TestAskCommandErrorHandling:
         mock_gen = _make_gen_service_mock("Answer.")
 
         with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
             patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
             patch("devtool.commands.rag.get_generation_service", return_value=mock_gen),
         ):
@@ -506,34 +429,145 @@ class TestAskCommandErrorHandling:
 
     def test_ask_below_threshold_shows_smart_message(self, mocker):
         """Test: below-threshold results show helpful message (RFC 016)."""
-        # Mock search to return empty on first call (filtered), then non-empty on second (unfiltered)
         mock_rag = MagicMock()
-        mock_rag.has_index.return_value = True
+        mock_rag.find_index.return_value = StoredIndex(
+            Path(), datetime.now(timezone.utc), "faiss"
+        )
 
-        # First search with threshold: returns empty
-        # Second search without threshold: returns results
-        mock_rag.search.side_effect = [
-            [],  # First call with max_distance=0.3 (very strict)
-            [
-                {
-                    "file": "far.py",
-                    "text": "far match",
-                    "score": "0.8500",
-                    "line_start": 1,
-                    "line_end": 10,
-                }
-            ],  # Second call with max_distance=999 (all results)
-        ]
+        mock_rag.search.return_value = []  # nothing is as close as 0.3
+        mock_rag.closest_distance.return_value = 0.85
 
-        with (
-            patch("devtool.commands.rag.get_config", return_value=_make_config()),
-            patch("devtool.commands.rag.get_rag_service", return_value=mock_rag),
-        ):
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
             result = runner.invoke(app, ["ask", "Question?", "--threshold", "0.3"])
 
         assert result.exit_code == 0
-        # Should print threshold message
-        assert (
-            "confidence threshold" in result.output.lower()
-            or "threshold" in result.output.lower()
-        )
+        output = flat(result.output)
+        assert "(max distance: 0.3). Best match distance: 0.8500." in output
+        assert "To accept it, raise the limit: --threshold 0.86" in output
+
+    def test_the_advice_about_the_threshold_works(
+        self, server: ScriptedAdapter, project: Path, user_file: Path
+    ) -> None:
+        """Whatever the scale of the distances is, one more run gives the answer."""
+        user_file.write_text('[rag]\nindex_backend = "faiss"')
+        (project / "a.py").write_text("x = 1")
+        for length, distance, limit in (
+            (1.0, "1.0004", "1.01"),
+            (21.7, "470.8904", "470.9"),
+        ):
+            question = {"embedding": [length, 0.02]}
+            server.script = [
+                reply(body={"embedding": [0.0, 0.0]}),
+                *(reply(body=question) for _ in range(2)),
+            ]
+            assert runner.invoke(app, ["index"]).exit_code == 0
+            command = ["ask", "?", "--threshold", "0.5"]
+            advice = flat(runner.invoke(app, command).output)
+            assert f"Best match distance: {distance}" in advice
+            better = advice.partition("raise the limit: --threshold ")[2]
+            assert better.startswith(limit)
+            server.script = [
+                reply(body=question),
+                reply(body=b'{"response":"found","done":true}\n'),
+            ]
+            result = runner.invoke(app, [*command[:-1], better])
+            assert "found" in result.output
+
+    def test_a_failure_while_looking_for_advice_is_shown(self) -> None:
+        mock_rag = _make_rag_service_mock()
+        mock_rag.search.return_value = []
+        mock_rag.closest_distance.side_effect = ProviderUnavailable("It is gone.")
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
+            result = runner.invoke(app, ["ask", "Question?"])
+        assert result.exit_code == 1
+        assert "It is gone." in result.stderr
+
+
+# ── devtool index --list ─────────────────────────────────────────────────────
+
+
+def _save(
+    root: Path, model: str, chunks: int, backend: str = "faiss", provider: str = ""
+) -> None:
+    manifest = Manifest(
+        provider=provider or "ollama",
+        provider_type="openai_compat" if provider else "ollama",
+        model=model,
+        dimension=3,
+        backend=backend,
+        metric="cosine",
+        chunker=1,
+        chunks=chunks,
+        updated="2026-05-10T12:00:00+00:00",
+    )
+    save_index(root, manifest, lambda folder: Path(folder).mkdir(parents=True))
+
+
+def _rows(root: Path, *options: str) -> dict[str, str]:
+    """Return the rows of the list by model, without their borders."""
+    result = runner.invoke(app, ["index", str(root), "--list", *options])
+    assert result.exit_code == 0
+    lines = [line.strip("│ ") for line in result.output.splitlines() if "│" in line]
+    return {line.split("│")[0].strip(): line for line in lines}
+
+
+def test_the_list_shows_every_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "120")
+    _save(tmp_path, "nomic-embed-text:latest", 296)
+    _save(tmp_path, "bge-m3", 12)
+    rows = _rows(tmp_path)
+    assert set(rows) == {"ollama/nomic-embed-text:latest", "ollama/bge-m3:latest"}
+    assert "296" in rows["ollama/nomic-embed-text:latest"]
+    assert "2026-05-1" in rows["ollama/nomic-embed-text:latest"]
+    assert "✓" in rows["ollama/nomic-embed-text:latest"]
+    assert "✓" not in rows["ollama/bge-m3:latest"]
+    rows = _rows(tmp_path, "-m", "embedding=ollama/bge-m3")
+    assert "✓" in rows["ollama/bge-m3:latest"]
+    assert not any("✓" in row for row in _rows(tmp_path, "-m", "embedding=x").values())
+
+
+def test_the_list_marks_what_searches_use(
+    server: ScriptedAdapter, tmp_path: Path, user_file: Path, monkeypatch
+) -> None:
+    """Which also depends on the backend, and on what a server has loaded."""
+    monkeypatch.setenv("COLUMNS", "120")
+    user_file.write_text("""
+[rag]
+index_backend = "linear"
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:9000/v1"
+""")
+    _save(tmp_path, "nomic-embed-text", 1, "faiss")
+    assert "✓" not in _rows(tmp_path)["ollama/nomic-embed-text:latest"]
+    _save(tmp_path, "nomic-embed-text", 1, "linear")
+    result = runner.invoke(app, ["index", str(tmp_path), "--list"])
+    marks = {
+        line.split("│")[2].strip(): line.split("│")[-2].strip()
+        for line in result.output.splitlines()
+        if "ollama/" in line
+    }
+    assert marks == {"faiss": "", "linear": "✓"}
+
+    _save(tmp_path, "served", 1, "linear", provider="box")
+    server.script = [reply(body={"data": [{"id": "served"}]})]
+    command = ("-m", "embedding=box/default")
+    assert "✓" in _rows(tmp_path, *command)["box/served"]
+    server.script = [reply(503)] * 9
+    assert "✓" not in _rows(tmp_path, *command)["box/served"]
+
+
+def test_the_list_shows_an_index_of_an_older_devtool(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "120")
+    _save(tmp_path, "bge-m3", 12)
+    (tmp_path / VECTORSTORE_DIR / "metadata.json").write_text("[]")
+    assert "an unknown model" not in _rows(tmp_path)  # half of an index is none
+    (tmp_path / VECTORSTORE_DIR / "index.faiss").write_text("")
+    rows = _rows(tmp_path)
+    assert rows["an unknown model"].split("│")[-1].strip() == "?"
+
+
+def test_the_list_without_an_index(tmp_path):
+    result = runner.invoke(app, ["index", str(tmp_path), "--list"])
+    assert result.exit_code == 0
+    assert "No index yet" in result.output

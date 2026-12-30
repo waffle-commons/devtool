@@ -6,7 +6,6 @@ import pytest
 from rich.console import Console
 
 from devtool.commands._llm_helpers import render_answer
-from devtool.config import Config
 from devtool.errors import ProviderUnavailable
 from devtool.interfaces import StreamEvent
 
@@ -19,9 +18,11 @@ def console() -> Console:
 
 
 @pytest.mark.parametrize("show_thoughts", [True, False])
-def test_shows_the_answer_and_returns_it_without_its_reasoning(console, show_thoughts):
-    config = Config(show_thoughts=show_thoughts)
-    text = render_answer(answer("All good.", thinking="hmm"), config, console)
+def test_shows_the_answer_and_returns_it_without_its_reasoning(
+    console, user_file, show_thoughts
+):
+    user_file.write_text(f"[general]\nshow_thoughts = {str(show_thoughts).lower()}")
+    text = render_answer(answer("All good.", thinking="hmm"), console, "review")
     assert text == "All good."
     shown = console.file.getvalue()
     assert "All good." in shown
@@ -34,7 +35,7 @@ def test_keeps_what_was_received_before_a_failure_on_screen(console):
         raise ProviderUnavailable("The connection was lost.")
 
     with pytest.raises(ProviderUnavailable):
-        render_answer(_cut_off(), Config(), console)
+        render_answer(_cut_off(), console, "review")
     shown = console.file.getvalue()
     assert "Half an ans" in shown
     assert shown.endswith("\n")  # the error that follows starts on its own line

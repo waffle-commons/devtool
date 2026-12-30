@@ -6,16 +6,7 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://openai.test:8000/v1/embeddings",
-      "authorization": "Bearer test-key",
-      "json": {
-        "model": "o-embedding",
-        "input": "[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }"
-      }
-    },
-    {
-      "method": "POST",
-      "url": "http://openai.test:8000/v1/embeddings",
+      "url": "http://localhost:8000/v1/embeddings",
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
@@ -24,7 +15,7 @@
     },
     {
       "method": "POST",
-      "url": "http://openai.test:8000/v1/chat/completions",
+      "url": "http://localhost:8000/v1/chat/completions",
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-fast",
@@ -43,7 +34,7 @@
     },
     {
       "method": "POST",
-      "url": "http://openai.test:8000/v1/embeddings",
+      "url": "http://localhost:8000/v1/embeddings",
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
@@ -52,7 +43,7 @@
     },
     {
       "method": "POST",
-      "url": "http://openai.test:8000/v1/chat/completions",
+      "url": "http://localhost:8000/v1/chat/completions",
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-review",
@@ -63,7 +54,7 @@
           },
           {
             "role": "user",
-            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
           }
         ],
         "stream": true

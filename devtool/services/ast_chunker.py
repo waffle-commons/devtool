@@ -26,6 +26,7 @@ except ImportError:
     tscsharp = None  # type: ignore
 
 # Constants
+CHUNKER_VERSION = 1  # goes into the manifest of an index: raise it when chunks change
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 

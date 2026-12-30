@@ -13,22 +13,35 @@ from ..errors import DevtoolError
 err_console = Console(stderr=True)
 
 
+def _make_visible(text: str) -> str:
+    """Replace control characters: a repository could use them to disguise a message."""
+    return "".join(
+        char if char.isprintable() or char == "\n" else " " if char.isspace() else "�"
+        for char in text
+    )
+
+
 def show_error(error: DevtoolError) -> None:
     """Print what went wrong, then what the user can do about it."""
-    body = Text(error.message)
+    body = Text(_make_visible(error.message))
     if error.hint:
-        body.append(f"\n→ {error.hint}", style="yellow")
+        body.append(_make_visible(f"\n→ {error.hint}"), style="yellow")
     source = " · ".join(filter(None, (error.provider_name, error.model)))
     err_console.print(
         Panel(
             body,
             title=Text(f"✗ {error.title}"),
             title_align="left",
-            subtitle=Text(source) if source else None,
+            subtitle=Text(_make_visible(source)) if source else None,
             subtitle_align="right",
             border_style="red",
         )
     )
+
+
+def show_warning(message: str) -> None:
+    """Print something that the user should know, but that stops nothing."""
+    err_console.print(Text(f"⚠ {_make_visible(message)}", style="yellow"))
 
 
 def handle_errors[**P](command: Callable[P, None]) -> Callable[P, None]:

@@ -29,6 +29,8 @@ class OpenAICompatLanguageModel(ILanguageModel):
         http: Transport bound to the API root, version segment included (``…/v1``).
         model: Model name, as the server knows it.
         options: Used for the options that a request leaves unset.
+        max_tokens_field: How the server calls the output limit. A negative limit means
+            none, and is not sent.
     """
 
     def __init__(
@@ -37,10 +39,12 @@ class OpenAICompatLanguageModel(ILanguageModel):
         model: str,
         *,
         options: GenerationOptions = GenerationOptions(),
+        max_tokens_field: str = "max_tokens",
     ) -> None:
         self.info = _model_info(http, model, Capabilities(list_models=True))
         self._http = http
         self._options = options
+        self._max_tokens_field = max_tokens_field
 
     def stream_events(self, request: ChatRequest) -> Iterator[StreamEvent]:
         """Answer step by step, as the model writes."""
@@ -71,8 +75,10 @@ class OpenAICompatLanguageModel(ILanguageModel):
 
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
         options = request.options.with_defaults(self._options)
+        limit = options.max_output_tokens
         settings = given(
-            max_tokens=options.max_output_tokens, temperature=options.temperature
+            **{self._max_tokens_field: limit if limit is None or limit > 0 else None},
+            temperature=options.temperature,
         )
         turns = [{"role": m.role, "content": m.content} for m in request.messages]
         return {

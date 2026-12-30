@@ -4,9 +4,11 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from devtool.commands._errors import handle_errors, show_error
+from devtool.commands._errors import handle_errors, show_error, show_warning
 from devtool.errors import DevtoolError, ModelNotFoundError
 from devtool.main import app
+
+from .terminal import flat
 
 
 @pytest.fixture
@@ -15,7 +17,7 @@ def printed(capsys):
 
     def _read() -> tuple[str, str]:
         out, err = capsys.readouterr()
-        return out, " ".join(err.translate({ord(c): " " for c in "│─╭╮╰╯"}).split())
+        return out, flat(err)
 
     return _read
 
@@ -39,6 +41,16 @@ def test_shows_only_what_is_known(printed):
 def test_server_text_is_not_read_as_markup(printed):
     show_error(DevtoolError("unexpected [/INST] in [red]template", hint="[b]"))
     assert "unexpected [/INST] in [red]template → [b]" in printed()[1]
+
+
+def test_control_characters_cannot_disguise_a_message(printed):
+    """A repository chooses some names, and a server some texts."""
+    hidden = "a\x1b[2Jb\x07\tc\u202ed"
+    show_error(DevtoolError(hidden, hint=hidden, provider_name=hidden, model="m"))
+    shown = printed()[1]
+    assert shown == "✗ Error a�[2Jb� c�d → a�[2Jb� c�d a�[2Jb� c�d · m"
+    show_warning(f"{hidden}\nsecond line")
+    assert printed()[1] == "⚠ a�[2Jb� c�d second line"
 
 
 class TestHandleErrors:
