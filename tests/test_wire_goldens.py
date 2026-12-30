@@ -122,6 +122,8 @@ def wire(tmp_path, monkeypatch) -> list[dict[str, Any]]:
     (project / "schema.sql").write_text("CREATE TABLE t (id INT);\n")
     monkeypatch.chdir(project)
 
+    # What else runs on this machine is not part of a recording.
+    monkeypatch.setattr("devtool.commands.doctor.find_servers", list)
     git = "devtool.utils.git_utils"
     monkeypatch.setattr(f"{git}.stage_all", lambda: True)
     monkeypatch.setattr(f"{git}.has_staged_changes", lambda: True)
@@ -164,7 +166,7 @@ def test_wire_traffic_is_unchanged(
     scenario: str, backend: str, wire: list[dict[str, Any]], user_file: Path
 ) -> None:
     if backend == "openai" and scenario == "debug_ollama":
-        pytest.skip("debug-ollama only talks to Ollama")
+        pytest.skip("there is no recording of debug-ollama with another server")
     user_file.write_text(OLLAMA_CONFIG if backend == "ollama" else OPENAI_CONFIG)
     runs, purposes = SCENARIOS[scenario]
 

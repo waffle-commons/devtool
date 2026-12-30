@@ -10,6 +10,7 @@ import typer
 
 from .. import container
 from ..config.model import PrivacyFlags
+from ._completion import complete_model, complete_profile, complete_provider
 from ._errors import handle_errors, show_warning
 
 ModelOption = Annotated[
@@ -22,6 +23,7 @@ ModelOption = Annotated[
         "model. With PURPOSE= (default, fast, coding, review, embedding), only for that "
         "one. Repeatable.",
         show_default=False,
+        autocompletion=complete_model,
     ),
 ]
 ProviderOption = Annotated[
@@ -31,6 +33,7 @@ ProviderOption = Annotated[
         metavar="NAME",
         help="Use the models of this provider for this run.",
         show_default=False,
+        autocompletion=complete_provider,
     ),
 ]
 ProfileOption = Annotated[
@@ -40,6 +43,7 @@ ProfileOption = Annotated[
         metavar="NAME",
         help="Use this profile of the config for this run.",
         show_default=False,
+        autocompletion=complete_profile,
     ),
 ]
 LocalOnlyOption = Annotated[

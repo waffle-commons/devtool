@@ -9,8 +9,9 @@ from __future__ import annotations
 import os
 import socket
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 import requests
@@ -19,6 +20,7 @@ from devtool.config import Config
 from devtool.interfaces import IEmbeddingModel, ModelInfo
 from devtool.utils.subprocess_runner import SubprocessRunner
 
+from .fake_servers import FakeServer
 from .http_fakes import ScriptedAdapter
 from .llm_fakes import FakeLanguageModel
 from .program_fakes import Clock, FakeProgram, write_launcher
@@ -180,6 +182,35 @@ def _no_network(request, monkeypatch):
         real_connect(sock, address)
 
     monkeypatch.setattr(socket.socket, "connect", _guarded)
+
+
+@pytest.fixture
+def connections(monkeypatch, _no_network) -> list[tuple[str, int]]:
+    """Allow connections to 127.0.0.1, where a test has its own servers, and list them."""
+    opened: list[tuple[str, int]] = []
+
+    def _connect(sock: socket.socket, address: Any) -> None:
+        if sock.family != socket.AF_UNIX:
+            assert address[0] == "127.0.0.1", f"tried to reach {address!r}"
+            opened.append(address[:2])
+        super(socket.socket, sock).connect(address)
+
+    monkeypatch.setattr(socket.socket, "connect", _connect)
+    return opened
+
+
+@pytest.fixture
+def start(connections) -> Iterator[Callable[[Mapping[str, Any]], FakeServer]]:
+    """Return a function that starts a server on this machine with the answers it has."""
+    servers: list[FakeServer] = []
+
+    def _start(answers: Mapping[str, Any]) -> FakeServer:
+        servers.append(FakeServer(answers))
+        return servers[-1]
+
+    yield _start
+    for server in servers:
+        server.close()
 
 
 # ── Programs that work on a plan of the user ─────────────────────────────────

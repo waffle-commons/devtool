@@ -65,6 +65,11 @@ def make_selection(
     return Selection(source, by_purpose, plain, provider or "", profile or "")
 
 
+def is_asked_by_bash() -> bool:
+    """Tell whether bash wants to know how a word goes on that somebody is typing."""
+    return os.environ.get("_DEVTOOL_COMPLETE") == "complete_bash"
+
+
 def read_environment() -> Selection:
     """Read ``DEVTOOL_MODEL``, ``DEVTOOL_PROVIDER`` and ``DEVTOOL_PROFILE``.
 

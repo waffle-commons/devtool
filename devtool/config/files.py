@@ -158,12 +158,19 @@ def read_project_file(path: Path) -> ConfigFile:
     return _read(path, of_project=True)
 
 
+def check_user_text(path: Path, text: str) -> ConfigFile:
+    """Read *text* as if the user's own file at *path* contained it.
+
+    Raises:
+        ConfigError: If it is not valid.
+    """
+    return _check(path, text.encode(), of_project=False)
+
+
 def _read(path: Path, *, of_project: bool) -> ConfigFile:
     label = short_path(path)
     try:
         raw = path.read_bytes()
-        text = raw.decode("utf-8-sig")  # some editors of Windows add a mark in front
-        data = tomllib.loads(text)
     except FileNotFoundError as error:
         raise ConfigError(
             f"{label} is a link to a file that does not exist.",
@@ -171,6 +178,14 @@ def _read(path: Path, *, of_project: bool) -> ConfigFile:
         ) from error
     except OSError as error:
         raise ConfigError(f"{label} cannot be read: {error.strerror}.") from error
+    return _check(path, raw, of_project=of_project)
+
+
+def _check(path: Path, raw: bytes, *, of_project: bool) -> ConfigFile:
+    label = short_path(path)
+    try:
+        text = raw.decode("utf-8-sig")  # some editors of Windows add a mark in front
+        data = tomllib.loads(text)
     except UnicodeDecodeError as error:
         raise ConfigError(f"{label} is not a text file in UTF-8.") from error
     except (ValueError, RecursionError) as error:
