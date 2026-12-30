@@ -484,11 +484,13 @@ def test_a_gateway_may_forward_so_it_counts_as_cloud() -> None:
     assert "If privaite only uses models on your own machines, set" in caught.value.hint
 
 
-@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "gpu"])
+@pytest.mark.parametrize("provider", ["ollama", "ollama-openai", "gpu", "box"])
 def test_a_model_that_ollama_runs_in_its_cloud(provider: str) -> None:
     """The server is here, but it passes the work on."""
     name = f"{provider}/kimi:cloud"
-    config = replace(CONFIG, default_provider="gpu", privacy=PrivacyConfig())
+    box = ProviderConfig("box", "ollama", "http://box:11434", declared_locality="lan")
+    providers = {**CONFIG.providers, "box": box}
+    config = Config(providers, default_provider="gpu")
     route = resolve_route("fast", config, [Selection("flags", model=name)])
     assert (route.locality, route.host) == ("cloud", "ollama.com")
     with pytest.raises(CloudConsentRequired) as caught:

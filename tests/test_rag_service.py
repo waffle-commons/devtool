@@ -270,6 +270,7 @@ def test_only_what_the_files_still_say_is_sent(sent, root):
     assert _files(sent, root) == ["a.py", "b.py"]
     _write(root / "a.py", "# new\n\ndef a(): return 1\n", mtime=2000)
     assert _files(sent, root) == ["a.py", "b.py"]  # it still says that
+    assert _files(sent, root, top_k=1) == ["a.py"]
     assert sent.outdated == set()
 
     _write(root / "a.py", "def a(): return 3", mtime=1000)

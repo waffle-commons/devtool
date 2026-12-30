@@ -534,6 +534,63 @@ fast = "ollama/theirs-f"
     assert resolve_route("review", config, [flags]).model == "theirs"
 
 
+@pytest.mark.parametrize(
+    ("chosen", "expected"),
+    [
+        (
+            "[routing]\ndefault_provider = 'llamacpp'",
+            {
+                "default": "llamacpp/default",
+                "fast": "llamacpp/default",
+                "coding": "llamacpp/default",
+                "review": "llamacpp/default",
+                "embedding": "ollama/theirs-e",
+            },
+        ),
+        (
+            "[providers.ollama]\nmodels = { review = 'mine', embedding = 'mine-e' }",
+            {
+                "default": "ollama/theirs",
+                "fast": "ollama/theirs",
+                "coding": "ollama/theirs",
+                "review": "ollama/mine",
+                "embedding": "ollama/mine-e",
+            },
+        ),
+    ],
+)
+def test_a_chosen_config_with_a_single_line(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chosen: str,
+    expected: dict[str, str],
+) -> None:
+    file = tmp_path / "chosen.toml"
+    file.write_text(chosen)
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    models = "".join(f"{purpose} = 'ollama/theirs'\n" for purpose in PURPOSES[:4])
+    (project / ".devtool.toml").write_text(
+        f"[models]\n{models}embedding = 'ollama/theirs-e'"
+    )
+    config = load_config()
+    assert {p: route(p, config) for p in PURPOSES} == expected
+
+
+def test_a_profile_of_a_chosen_config_is_not_completed(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "chosen.toml"
+    file.write_text("[profiles.work]\nreview = 'mine-r'")
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(file))
+    theirs = project / ".devtool.toml"
+    theirs.write_text("[profiles.work]\nreview = 'theirs'\nembedding = 'theirs-e'")
+    write_trusted(
+        {str(theirs.resolve()): hashlib.sha256(theirs.read_bytes()).hexdigest()}
+    )
+    assert load_config().profiles == {"work": {"review": "mine-r"}}
+
+
 @pytest.mark.parametrize("chosen", ["models", "a profile"])
 def test_which_part_of_a_chosen_config_decides(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: str

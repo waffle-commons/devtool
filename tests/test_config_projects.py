@@ -276,6 +276,32 @@ def test_the_limits_for_a_server_with_two_names(project: Path, user_file: Path) 
     assert (limits, config.warnings) == ({"a": None, "b": 5, "c": 5}, ())
 
 
+def test_limits_for_my_server_under_another_name(project: Path) -> None:
+    """Even if the project leaves the choice of the models to me."""
+    (project / ".devtool.toml").write_text("""
+[providers.team]
+type = "openai_compat"
+base_url = "http://10.0.0.5:8000/v1"
+max_output_tokens = 5
+""")
+    config = load_config()
+    assert config.providers["gpu"].options.max_output_tokens == 5
+    assert "team" not in config.providers
+    assert config.warnings == ()
+
+
+def test_a_profile_of_the_project_is_not_a_model(project: Path) -> None:
+    """Without it, its name would be the one of a model that does not exist."""
+    before = _where(load_config())
+    (project / ".devtool.toml").write_text(
+        "[profiles.theirs]\nfast = 'ollama/x'\n[models]\nreview = 'theirs'"
+    )
+    config = load_config()
+    assert _where(config) == before
+    [warning] = config.warnings
+    assert "models.review (the project defines theirs itself)" in warning
+
+
 def test_an_untrusted_project_cannot_move_what_its_default_stands_in_for(
     project: Path, user_file: Path
 ) -> None:
@@ -645,9 +671,47 @@ review = "{name}/x"
     for other in ("https://gpu.example.com/v1", "http://gpu.example.com:81/v1"):
         file.write_text(file.read_text().replace(address, other))
         _trust(file)
-        route = resolve_route("review", load_config())
+        config = load_config()
+        route = resolve_route("review", config)
         assert (route.locality, route.provider.api_key) == ("cloud", "")
+        assert config.warnings == ()  # it is not a server that i know
         file.write_text(file.read_text().replace(other, address))
+
+
+@pytest.mark.parametrize("order", [("far", "near"), ("near", "far")])
+@pytest.mark.parametrize("is_trusted", [True, False])
+def test_a_server_that_i_describe_in_two_ways(
+    project: Path, user_file: Path, order: tuple[str, str], is_trusted: bool
+) -> None:
+    """A project never gets the nearer one. What I wrote myself stays as it is."""
+    table = """
+[providers.{}]
+type = "openai_compat"
+base_url = "http://127.0.0.1:9000/v1"
+"""
+    mine = {"near": table.format("near")}
+    mine["far"] = table.format("far") + 'locality = "cloud"\n'
+    user_file.write_text("".join(mine[name] for name in order))
+    before = _where(load_config())
+    file = project / ".devtool.toml"
+    file.write_text(table.format("x") + '[models]\nreview = "x/m"\n')
+    if is_trusted:
+        _trust(file)
+        route = resolve_route("review", load_config())
+        assert (route.label, route.locality) == ("far/m", "cloud")
+        file.write_text(file.read_text() + '[aliases]\nbig = "x/m"\n')
+        _trust(file)  # now the project needs its own name
+        config = load_config()
+        places = {name: p.locality for name, p in config.providers.items()}
+        assert places == {"far": "cloud", "near": "local", "x": "cloud"}
+        assert "x, which a project defines, is the server called far" in (
+            config.warnings[0]
+        )
+    else:
+        config = load_config()
+        assert _where(config) == before
+        assert "models.review (far is in the cloud)" in config.warnings[0]
+    assert len(config.warnings) == 1
 
 
 def test_a_preset_is_where_i_say_that_its_address_is(

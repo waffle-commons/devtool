@@ -111,16 +111,17 @@ def _has_address(declared: Mapping[str, Any]) -> bool:
 
 
 def _find_own_names(server: ProviderConfig, key: str, user: Config) -> list[str]:
-    """List the names that *server* has for the user.
+    """List the names that *server* has for the user, the farthest place first.
 
     The *key* that the project names for it must be the same too, if there is one.
     """
     mine = {BUILTIN_PROVIDER: PRESETS[BUILTIN_PROVIDER], **user.providers}
-    return [
+    names = [
         name
         for name, known in mine.items()
         if server.is_same_server(known) and key in ("", known.api_key)
     ]
+    return sorted(names, key=lambda name: distance(mine[name].locality), reverse=True)
 
 
 def _keep_harmless(declared: Mapping[str, Any]) -> dict[str, Any]:

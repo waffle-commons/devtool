@@ -296,11 +296,15 @@ def test_a_model_on_another_machine_is_marked(ask_model: Any, user_file: Path) -
     assert "leaves your machine" not in result.output
 
 
-def test_a_model_in_the_cloud_is_marked(ask_model: Any, user_file: Path) -> None:
+@pytest.mark.parametrize("name", ["shop/x", "ollama/kimi:cloud"])
+def test_a_model_in_the_cloud_is_marked(
+    ask_model: Any, user_file: Path, name: str
+) -> None:
+    """Also one that the Ollama of this machine passes on."""
     user_file.write_text(ELSEWHERE)
-    result = ask_model("-m", "shop/x")
+    result = ask_model("-m", name)
     assert result.exit_code == 0
-    assert "default → shop/x ☁ (-m)" in result.output
+    assert f"default → {name} ☁ (-m)" in result.output
     assert "leaves your machine" in result.stderr
 
 
