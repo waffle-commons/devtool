@@ -46,9 +46,11 @@ def add_entry(record: EgressRecord, about: Mapping[str, str]) -> None:
         if path.exists() and path.stat().st_size + len(line) > MAX_SIZE:
             path.replace(path.with_name(f"{path.name}.1"))
         # One write to the end of the file: several commands can run at the same time.
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-        with open(os.open(path, flags, 0o600), "ab", buffering=0) as file:
-            file.write(line)
+        log = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(log, line)
+        finally:
+            os.close(log)
     except OSError as error:
         raise DevtoolError(
             f"Nothing was sent, because {short_path(path)} cannot be written: "
