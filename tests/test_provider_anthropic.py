@@ -162,6 +162,7 @@ def test_how_much_a_model_reasons(
         ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "haiku 4.5"),
         ("claude-haiku-4-5@20251001", "haiku 4.5"),
         ("anthropic/claude-haiku-5-5", "haiku 5.5"),
+        ("claude-sonnet-5-20260630", "sonnet 5"),
         ("claude-opus-4-20250514", "unknown"),
         ("claude-3-5-haiku-20241022", "unknown"),
         ("claude-haiku-5-50", "unknown"),
@@ -171,6 +172,7 @@ def test_the_other_names_of_a_model(name: str, short: str) -> None:
     expected = {
         "haiku 4.5": {"temperature": 0.2},
         "haiku 5.5": {"thinking": VISIBLE},
+        "sonnet 5": {"thinking": VISIBLE},
         "unknown": {},
     }
     assert _sent(name, temperature=0.2) == expected[short]
