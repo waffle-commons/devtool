@@ -5,7 +5,7 @@ it, it can only choose among the providers of the user. Trusted or not, it can f
 sending code to the cloud, and never allow it.
 """
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -35,6 +35,15 @@ _PLACES = {
     "local": "on this machine",
     "lan": "on your network",
     "cloud": "in the cloud",
+}
+
+
+# Which of two values protects more. In alphabetical order, "block" is before "redact".
+_STRICTEST: Mapping[str, Callable[[Any, Any], Any]] = {
+    "scan_secrets": min,
+    "confirm_above_tokens": min,
+    "anonymize": max,
+    "audit_log": max,
 }
 
 
@@ -301,6 +310,7 @@ def _find_changes(
         **dict.fromkeys(("type", "preset", "base_url"), True),
         **dict.fromkeys(_HARMLESS_FOR_PROVIDERS, True),
         "api_key": declared.get("api_key") == known.api_key,
+        "allow_insecure_http": theirs.allow_insecure_http == known.allow_insecure_http,
         "locality": theirs.locality == known.locality,
         "models": declared.get("models", {}).items() <= known.models.items(),
     }
@@ -405,4 +415,15 @@ def tighten(
             warnings.append(
                 f"{project.label} cannot allow cloud providers: only your own config can."
             )
+        for name, find_strictest in _STRICTEST.items():
+            asked = rules.get(name, getattr(privacy, name))
+            strictest = find_strictest(asked, getattr(privacy, name))
+            # Many projects have a copy of the example, which only repeats the defaults.
+            if asked != strictest and asked != getattr(PrivacyConfig, name):
+                warnings.append(
+                    f"{project.label} cannot loosen {name}: only your own config can."
+                )
+            if strictest != getattr(privacy, name):
+                by = {**privacy.stricter_by, name: project.label}
+                privacy = replace(privacy, stricter_by=by, **{name: strictest})
     return privacy, warnings

@@ -294,7 +294,7 @@ def test_a_model_on_another_machine_is_marked(ask_model: Any, user_file: Path) -
     user_file.write_text(ELSEWHERE)
     result = ask_model("-m", "box/x")
     assert "default → box/x (network) (-m)" in result.output
-    assert "leaves your machine" not in result.output
+    assert "☁" not in result.output
 
 
 @pytest.mark.parametrize("name", ["shop/x", "ollama/kimi:cloud"])
@@ -306,7 +306,7 @@ def test_a_model_in_the_cloud_is_marked(
     result = ask_model("-m", name)
     assert result.exit_code == 0
     assert f"default → {name} ☁ (-m)" in result.output
-    assert "leaves your machine" in result.stderr
+    assert f"☁ default → {name} · 24 B · secrets ✓" in result.output
 
 
 def test_a_name_is_never_read_as_markup(ask_model: Any) -> None:

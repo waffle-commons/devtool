@@ -11,7 +11,12 @@ from rich.markup import escape
 
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
-from ._llm_helpers import show_routes, warn_about_limit
+from ._llm_helpers import (
+    preflight,
+    show_routes,
+    wait_for_answer,
+    warn_about_limit,
+)
 from ._options import uses_models
 
 console = Console()
@@ -64,15 +69,17 @@ Schema:
 
 Generate the {rows} rows now:"""
 
-    with console.status(
-        "[dim]Waiting for the model to generate synthetic data...[/dim]",
-        spinner="dots",
-    ):
-        answer = gen_service.generate_text(
+    preflight(console, "default", {schema_file: schema_content})
+    answer = wait_for_answer(
+        console,
+        "default",
+        "generate synthetic data",
+        lambda: gen_service.generate_text(
             prompt=prompt,
             system=MOCK_DATA_SYSTEM_PROMPT,
             purpose="default",
-        )
+        ),
+    )
     generated = answer.text
 
     if output and not answer.is_cut:

@@ -4,8 +4,22 @@ RFC 013: Code Anonymization & Sanitization Engine
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Dict
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# The endings that no attribute, method or file has. "app.name" or "main.py" is code.
+_ENDINGS = (
+    "com|net|org|edu|gov|int|fr|de|eu|uk|ch|be|es|nl|ca|jp|cn|au|br|"
+    "cloud|tech|online|site|website|store|agency|company|bank|"
+    "local|internal|intranet|corp|lan"
+)
+_DOMAIN = re.compile(
+    rf"\bhttps?://(?:{_LABEL}\.)+[a-z]{{2,}}\b"
+    rf"|(?<![\w.$@>-])(?:{_LABEL}\.)+(?:{_ENDINGS})\b(?![\w(\[=-]|\.\w|\s*[(=])"
+    rf"|(?<=[\"'])(?:{_LABEL}\.){{2,}}(?:io|ai|dev|app|co|me|info)(?=[\"':/])",
+)
 
 
 class AnonymizationDictionary:
@@ -41,15 +55,19 @@ class AnonymizationDictionary:
 class Anonymizer:
     """Anonymizes code by replacing PII, secrets, and proprietary terms."""
 
-    def __init__(self, config_path: Path | None = None) -> None:
+    def __init__(
+        self, config_path: Path | None = None, ignored: Iterable[str] | None = None
+    ) -> None:
         """Initialize the anonymizer.
 
         Args:
             config_path: Optional path to .devtool-dictionary.toml file.
+            ignored: What to leave as it is. By default, what the file
+                ``.devtool-ignore-secrets`` of the current folder lists.
         """
         self.dictionary = AnonymizationDictionary()
         self.blocklist = self._load_blocklist(config_path)
-        self.ignore_list = self._load_ignore_list()
+        self.ignore_list = self._load_ignore_list() if ignored is None else [*ignored]
 
     def _load_blocklist(self, config_path: Path | None) -> list[str]:
         """Load the blocklist from config file.
@@ -112,10 +130,7 @@ class Anonymizer:
         result = self._replace_matches(result, email_pattern, "EMAIL", self.dictionary)
 
         # 3. Redact domain names (heuristically)
-        domain_pattern = r"\b(?:https?://)?(?:www\.)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b"
-        result = self._replace_matches(
-            result, domain_pattern, "DOMAIN", self.dictionary
-        )
+        result = self._replace_matches(result, _DOMAIN, "DOMAIN", self.dictionary)
 
         # 4. Redact high-entropy strings (likely secrets/keys)
         result = self._redact_high_entropy(result)
@@ -136,7 +151,7 @@ class Anonymizer:
     def _replace_matches(
         self,
         content: str,
-        pattern: str,
+        pattern: str | re.Pattern[str],
         category: str,
         dictionary: AnonymizationDictionary,
     ) -> str:

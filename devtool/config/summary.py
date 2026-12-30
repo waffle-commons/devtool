@@ -65,6 +65,8 @@ def _list_builtin(config: Config) -> Iterator[tuple[KeyPath, Any]]:
     yield ("privacy", "mode"), PrivacyConfig.mode
     if config.privacy.mode != "cloud-allowed":  # which is a consent by itself
         yield ("privacy", "allow_cloud"), PrivacyConfig.allow_cloud
+    for name in ("scan_secrets", "anonymize", "audit_log", "confirm_above_tokens"):
+        yield ("privacy", name), getattr(PrivacyConfig, name)
     yield ("general", "request_timeout"), Config.request_timeout
     yield ("general", "show_thoughts"), Config.show_thoughts
     yield ("rag", "index_backend"), Config.index_backend
@@ -85,6 +87,8 @@ def _list_provider(
         yield (*path, "base_url"), hide_password(provider.base_url)
     if is_key_reference(provider.api_key):
         yield (*path, "api_key"), provider.api_key
+    if provider.allow_insecure_http:
+        yield (*path, "allow_insecure_http"), True
     if provider.keep_alive is not None:
         yield (*path, "keep_alive"), provider.keep_alive
     for purpose, model in provider.models.items():
@@ -109,3 +113,5 @@ def _list_stricter_rules(config: Config) -> Iterator[tuple[KeyPath, tuple[Any, s
         yield ("privacy", "mode"), (privacy.mode, origin)
     if privacy.cloud_forbidden_by:
         yield ("privacy", "allow_cloud"), (False, privacy.cloud_forbidden_by)
+    for name, origin in privacy.stricter_by.items():
+        yield ("privacy", name), (getattr(privacy, name), origin)

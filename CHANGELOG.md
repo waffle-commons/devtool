@@ -14,8 +14,14 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **`DEVTOOL_CONFIG`** names another file to use instead of `~/.devtool.toml`. What it decides comes before the config of a project.
 - Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
 - One index per embedding model (and per `index_backend`). `devtool index --list` shows them.
+- **A check of everything that goes to another machine.** devtool shows how much it sends and where. A text with a secret stays here (`scan_secrets = "redact"` sends it without the secret instead), a large one needs your agreement (`confirm_above_tokens`), and `~/.devtool/egress.log` lists every request, without its content.
+- `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
+- After each answer: how many tokens it took, if the provider says so, and how long.
 
 ### Changed
+- **Code goes to the cloud only over `https://`,** unless you set `allow_insecure_http = true` for a provider. A file in the old format that uses plain `http://` keeps working.
+- The scan for secrets in `commit` and `sec-audit` also knows the keys of the usual AI providers, all tokens of GitHub, and whole private keys. It lists each secret once.
+- `anonymize` no longer takes dotted names in code, such as `os.path`, for domains.
 - **Your own config and the one of the project are now combined.** Before, the second replaced the first. So if a project only has a few lines under `[models]`, the other models are now yours, and not the built-in ones.
 - **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`. What a folder forbids counts for all its files, wherever a command is started.
 - **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. The models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`, need it too. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.

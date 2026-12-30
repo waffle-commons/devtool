@@ -149,11 +149,27 @@ models = { default = "openai/gpt-oss-120b" }
 review = "gpu"                         # reviews run there, the rest stays on Ollama
 ```
 
-**Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file. This includes the models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`. An index is never made in the cloud.
+**Code never goes to a cloud provider by accident.** devtool refuses until you set `allow_cloud = true` under `[privacy]` in your own file, or add `--allow-cloud` for one run. This includes the models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`. An index is never made in the cloud.
 
 A server that has a name, such as `gpu-box`, counts as cloud too, because a name does not say where it leads. If it is yours, add `locality = "lan"` to its table.
 
-To refuse every other machine, even those of your network, set `mode = "local-only"` under `[privacy]`, or `DEVTOOL_LOCAL_ONLY=1` for one shell.
+To refuse every other machine, even those of your network, set `mode = "local-only"` under `[privacy]`, or `DEVTOOL_LOCAL_ONLY=1` for one shell, or add `--local-only` for one run.
+
+### What leaves your machine
+
+Before a text goes to a model on another machine, devtool shows how much it sends, and where:
+
+```
+☁ review → huggingface/openai/gpt-oss-120b · 18.2 KB · secrets ✓
+```
+
+- **Secrets stay here.** If the text contains something like a key or a password, nothing is sent, and devtool names the line. With `scan_secrets = "redact"`, it sends the text without the secret instead. Patterns for harmless values go to `~/.devtool-ignore-secrets`, one per line. The `.devtool-ignore-secrets` of a project only counts for `commit` and `sec-audit` themselves.
+- **Large texts need your agreement**, from about 50,000 tokens (`confirm_above_tokens`). devtool asks, or you add `--yes`.
+- **Everything is logged** in `~/.devtool/egress.log`: when, for what, which model and host, how many bytes, and a checksum. Never the text itself. If the log cannot be written, nothing is sent.
+- **Names can be replaced.** `--anonymize`, or `anonymize = true`, puts placeholders in the place of e-mail addresses, domains, and the terms in `~/.devtool-dictionary.toml` (`redact_terms = ["…"]`). It does not work together with `--fix`.
+- **The way there is encrypted.** devtool refuses to send code to the cloud over `http://`.
+
+These settings belong under `[privacy]`. A project can make them stricter for its own files, but not looser.
 
 ### Switching models
 

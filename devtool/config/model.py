@@ -1,6 +1,6 @@
 """What a configuration says, once read and checked (RFC 028 §5)."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Mapping
 
 from ..interfaces import GenerationOptions
@@ -19,6 +19,7 @@ BUILTIN_OPTIONS: Mapping[str, GenerationOptions] = {
 }
 
 PrivacyMode = Literal["local-only", "local-first", "cloud-allowed"]
+ScanMode = Literal["block", "redact"]
 Source = Literal["flags", "env", "repo", "global"]
 
 
@@ -47,23 +48,62 @@ def to_ref(value: Any) -> ModelRef:
 
 @dataclass(frozen=True)
 class PrivacyConfig:
-    """What may leave this machine.
+    """What may leave this machine, and in which form.
 
-    ``local_only_by`` names the file or variable that allows only models on this machine,
-    and ``cloud_forbidden_by`` the project file that forbids the cloud. Both win over the
-    user's consent.
+    ``local_only_by`` names the file, variable or option that allows only models on this
+    machine, and ``cloud_forbidden_by`` the project file that forbids the cloud. Both win
+    over the user's consent.
+
+    The other rules are about texts for a model on another machine. One that contains a
+    secret is not sent, or sent without the secret, as ``scan_secrets`` says. With
+    ``anonymize``, names and addresses are replaced too. A text of more than
+    ``confirm_above_tokens`` needs a confirmation. ``stricter_by`` has the project file for
+    each of these rules that is stricter because of it.
     """
 
     mode: PrivacyMode = "local-first"
     allow_cloud: bool = False
     local_only_by: str = ""
     cloud_forbidden_by: str = ""
+    scan_secrets: ScanMode = "block"
+    anonymize: bool = False
+    audit_log: bool = True
+    confirm_above_tokens: int = 50_000
+    stricter_by: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def cloud_allowed(self) -> bool:
         """Whether code may go to cloud providers."""
         consent = self.allow_cloud or self.mode == "cloud-allowed"
         return consent and not (self.local_only_by or self.cloud_forbidden_by)
+
+
+@dataclass(frozen=True)
+class PrivacyFlags:
+    """What the command line says about privacy, for this run only.
+
+    ``confirmed`` means that the user agrees to send large texts.
+    """
+
+    local_only: bool = False
+    allow_cloud: bool = False
+    anonymize: bool = False
+    confirmed: bool = False
+
+    def add(self, other: "PrivacyFlags") -> "PrivacyFlags":
+        """Combine the options in front of a command with those behind it."""
+        mine, theirs = vars(self), vars(other)
+        return PrivacyFlags(**{name: mine[name] or theirs[name] for name in mine})
+
+    def apply(self, privacy: PrivacyConfig) -> PrivacyConfig:
+        """Return the rules for this run. What forbids the cloud stays in force."""
+        if self.local_only and not privacy.local_only_by:
+            privacy = replace(privacy, mode="local-only", local_only_by="--local-only")
+        return replace(
+            privacy,
+            allow_cloud=privacy.allow_cloud or self.allow_cloud,
+            anonymize=privacy.anonymize or self.anonymize,
+        )
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,7 @@ from rich.console import Console
 
 from ..container import get_generation_service, protect
 from ..utils import git_utils
-from ._llm_helpers import model_label, render_answer, show_routes
+from ._llm_helpers import model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -34,7 +34,7 @@ def pre_review_cmd(
     ),
 ) -> None:
     """Analyze the current branch against a target branch for code smells and SOLID violations."""
-    show_routes(console, "review", *(["embedding"] if use_rag else []))
+    show_routes(console, "review", *(["embedding"] if use_rag else []), exact=fix)
     gen_service = get_generation_service()
 
     if target_branch:
@@ -90,6 +90,8 @@ def pre_review_cmd(
         query = f"Classes, interfaces, and modules related to: {diff[:500]}"
         rag_context = fetch_rag_context(query, console, label="architectural context")
 
+    texts = {"the diff": diff, "the context from the index": rag_context}
+    preflight(console, "review", texts, exact=fix)
     console.print("\n[bold magenta]Code Review Results:[/bold magenta]\n")
 
     events = gen_service.pre_review_stream(

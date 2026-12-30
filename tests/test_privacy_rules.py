@@ -1,0 +1,532 @@
+"""Tests for the privacy rules, from the options of a command to what is sent and logged.
+
+The parts have tests of their own. Here, whole commands run against a scripted server.
+"""
+
+import itertools
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from devtool import container
+from devtool.config.model import PrivacyFlags
+from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
+from devtool.main import app
+from devtool.utils.egress_log import log_path
+
+from .http_fakes import ScriptedAdapter, reply
+from .terminal import flat
+
+runner = CliRunner()
+
+SERVERS = {
+    "local": "http://localhost:9000/v1",
+    "lan": "http://10.0.0.5:9000/v1",
+    "cloud": "https://api.shop.example/v1",
+}
+USAGE = {"prompt_tokens": 1234, "completion_tokens": 56}
+ANSWER = {
+    "choices": [{"message": {"content": "- done"}, "finish_reason": "stop"}],
+    "usage": USAGE,
+}
+STREAM = {
+    "choices": [{"delta": {"content": "- done"}, "finish_reason": "stop"}],
+    "usage": USAGE,
+}
+VECTOR = {"embedding": [0.1, 0.2], "data": [{"index": 0, "embedding": [0.1, 0.2]}]}
+KEY = "AKIAIOSFODNN7EXAMPLE"
+
+
+def _config(place: str = "cloud", privacy: str = "allow_cloud = true") -> str:
+    return f"""
+[routing]
+default_provider = "shop"
+[privacy]
+{privacy}
+[models]
+embedding = "ollama/nomic-embed-text"
+[providers.shop]
+type = "openai_compat"
+base_url = "{SERVERS[place]}"
+models = {{ default = "m" }}
+"""
+
+
+def _run(*arguments: str, answer: str = "n\n") -> Result:
+    return runner.invoke(app, list(arguments), input=answer)
+
+
+def _entries() -> list[dict[str, Any]]:
+    if not log_path().exists():
+        return []
+    return [json.loads(line) for line in log_path().read_text().splitlines()]
+
+
+@pytest.fixture
+def wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "300")
+
+
+# ── Where work may go ────────────────────────────────────────────────────────
+
+MODES = {
+    "": False,
+    'mode = "local-only"': False,
+    'mode = "local-first"\nallow_cloud = false': False,
+    "allow_cloud = true": True,
+    'mode = "cloud-allowed"': True,
+}
+
+
+@pytest.mark.parametrize(
+    ("place", "rules", "flag"),
+    list(itertools.product(SERVERS, MODES, ["", "local_only", "allow_cloud"])),
+)
+def test_who_may_get_the_code(
+    user_file: Path, place: str, rules: str, flag: str
+) -> None:
+    user_file.write_text(_config(place, rules))
+    is_local_only = "local-only" in rules or flag == "local_only"
+    has_consent = MODES[rules] or flag == "allow_cloud"
+    allowed = {
+        "local": True,
+        "lan": not is_local_only,
+        "cloud": has_consent and not is_local_only,
+    }[place]
+    flags = PrivacyFlags(**{flag: True}) if flag else PrivacyFlags()
+    container.apply_overrides(privacy=flags)
+    if allowed:
+        assert container.get_route("review").locality == place
+        return
+    with pytest.raises(PolicyError) as caught:
+        container.get_route("review")
+    assert isinstance(caught.value, CloudConsentRequired) is not is_local_only
+    if flag == "local_only" and "local-only" not in rules:
+        assert "--local-only allows only models on this machine" in str(caught.value)
+
+
+@pytest.mark.parametrize("rule", ["allow_cloud = false", 'mode = "local-only"'])
+def test_the_option_does_not_lift_the_rule_of_a_project(
+    user_file: Path, project: Path, rule: str
+) -> None:
+    user_file.write_text(_config(privacy=""))
+    (project / ".devtool.toml").write_text(f"schema_version = 2\n[privacy]\n{rule}")
+    container.apply_overrides(privacy=PrivacyFlags(allow_cloud=True))
+    with pytest.raises(PolicyError, match=".devtool.toml") as caught:
+        container.get_route("review")
+    assert not isinstance(caught.value, CloudConsentRequired)
+
+
+def test_an_index_never_goes_to_the_cloud(user_file: Path) -> None:
+    user_file.write_text(_config().replace("ollama/nomic-embed-text", "shop/e"))
+    container.apply_overrides(privacy=PrivacyFlags(allow_cloud=True))
+    with pytest.raises(PolicyError, match="An index sends whole repositories"):
+        container.get_embedding_model()
+
+
+def test_options_that_contradict_each_other() -> None:
+    container.apply_overrides(privacy=PrivacyFlags(local_only=True))
+    with pytest.raises(ConfigError, match="contradict"):
+        container.apply_overrides(privacy=PrivacyFlags(allow_cloud=True))
+
+
+# ── What every command does ──────────────────────────────────────────────────
+
+
+def _git(*arguments: str) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", *identity, *arguments], check=True, capture_output=True)
+
+
+def _write(text: str) -> None:
+    """Change the file in two steps, of which only the first one is committed."""
+    Path("a.py").write_text(text)
+    _git("add", "a.py")
+    _git("commit", "-m", "change")
+    Path("a.py").write_text(text + text)
+
+
+@pytest.fixture
+def repo(project: Path, user_file: Path, wide: None) -> Path:
+    """A repository on a branch, with changes that are committed and others."""
+    _git("init", "-b", "main")
+    (project / "a.py").write_text("x = 1\n")
+    _git("add", "a.py")
+    _git("commit", "-m", "start")
+    _git("checkout", "-b", "topic")
+    _write("canary_two = 2\n")
+    user_file.write_text(_config())
+    return project
+
+
+COMMANDS = {
+    "commit": (("commit",), ["fast"]),
+    "review": (("review", "--compare", "main"), ["review"]),
+    "review with the index": (
+        ("review", "--compare", "main", "--use-rag"),
+        ["review"],
+    ),
+    "sec-audit": (("sec-audit", "a.py"), ["review"]),
+    "sec-audit with the index": (
+        ("sec-audit", "a.py", "--use-rag"),
+        ["fast", "review"],
+    ),
+    "docgen": (("docgen", "a.py", "--type", "reference"), ["coding"]),
+    "docgen, all four": (("docgen", "a.py"), ["coding"] * 4),
+    "testgen": (("testgen", "a.py"), ["coding"]),
+    "repo-analysis": (("repo-analysis", "."), ["fast", "default"]),
+    "ask": (("ask", "canary_question"), ["default"]),
+    "mock-data": (("mock-data", "a.py"), ["default"]),
+}
+
+
+@pytest.fixture
+def indexed(repo: Path, server: ScriptedAdapter) -> ScriptedAdapter:
+    _script(server)
+    assert _run("index").exit_code == 0
+    server.script, server.sent = [], []
+    assert _entries() == []  # the index was made on this machine
+    return server
+
+
+class _Endless(list[Any]):
+    """Answers whatever comes: a question with text, an embedding with a vector."""
+
+    def __init__(self, server: ScriptedAdapter) -> None:
+        super().__init__()
+        self._server = server
+
+    def pop(self, index: Any = -1) -> Any:
+        if self._server.payload().get("stream"):
+            events = f"data: {json.dumps(STREAM)}\n\ndata: [DONE]\n\n"
+            return reply(body=events.encode())
+        return reply(body={**ANSWER, **VECTOR})
+
+
+def _script(server: ScriptedAdapter) -> None:
+    server.script = _Endless(server)
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_every_command_shows_and_logs_what_it_sends(
+    indexed: ScriptedAdapter, name: str
+) -> None:
+    arguments, purposes = COMMANDS[name]
+    _script(indexed)
+    result = _run(*arguments)
+    assert "Traceback" not in result.output
+    assert result.exit_code == (1 if arguments[0] == "sec-audit" else 0), result.output
+    sent = [r for r, _ in indexed.sent if r.url.startswith("https://")]
+    assert len(sent) == len(purposes)
+    for purpose in set(purposes):
+        assert f"☁ {purpose} → shop/m · " in result.output
+    assert "B · secrets ✓" in result.output
+    assert "shop/m · 1.2k in / 56 out · " in result.output
+
+    entries = _entries()
+    assert [entry["purpose"] for entry in entries] == purposes
+    for entry, request in zip(entries, sent, strict=True):
+        assert set(entry) == {
+            *("time", "purpose", "provider", "model", "host", "bytes", "sha256")
+        }
+        assert (entry["provider"], entry["model"]) == ("shop", "m")
+        assert entry["host"] == "api.shop.example"
+        assert entry["bytes"] == len(request.body)
+    assert "canary" in b"".join(request.body for request in sent).decode()
+    assert "canary" not in log_path().read_text()
+
+
+@pytest.mark.parametrize("place", ["local", "lan"])
+def test_what_stays_near_is_not_in_the_cloud(
+    repo: Path, server: ScriptedAdapter, user_file: Path, place: str
+) -> None:
+    user_file.write_text(_config(place, privacy=""))
+    _script(server)
+    result = _run("mock-data", "a.py")
+    assert result.exit_code == 0
+    assert "☁" not in result.output
+    is_near = place == "local"
+    assert ("default → shop/m (network) · " in result.output) is not is_near
+    assert ("secrets ✓" in result.output) is not is_near
+    assert len(_entries()) == (0 if is_near else 1)
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_no_command_sends_a_secret(
+    indexed: ScriptedAdapter, repo: Path, name: str
+) -> None:
+    arguments, _ = COMMANDS[name]
+    if name == "ask":
+        arguments = ("ask", f"what is {KEY}?")
+    else:
+        _write(f'canary_two = "{KEY}"\n')
+    _script(indexed)
+    result = _run(*arguments)
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert "aws_key" in result.output
+    assert not [r for r, _ in indexed.sent if r.url.startswith("https://")]
+    assert _entries() == []
+
+
+def test_a_secret_in_one_file_does_not_stop_the_others(
+    indexed: ScriptedAdapter, repo: Path
+) -> None:
+    (repo / "b.py").write_text("canary = 1\n")
+    _git("add", "b.py")
+    (repo / "a.py").write_text(f'key = "{KEY}"\n')
+    _script(indexed)
+    result = _run("testgen")
+    assert result.exit_code == 1
+    assert "Discovered 2 modified target(s)" in result.output
+    assert "aws_key in line 1 of a.py" in flat(result.output)
+    [(request, _)] = indexed.sent
+    assert b"canary" in request.body
+
+
+def test_an_existing_document_is_checked_too(
+    repo: Path, server: ScriptedAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = repo / "docs/howto/a.md"
+    document.parent.mkdir(parents=True)
+    document.write_text(f"Use {KEY}.")
+    result = _run("docgen", "a.py")
+    assert result.exit_code == 1
+    assert "aws_key in line 1 of docs/howto/a.md" in flat(result.output)
+    assert server.sent == []
+    document.chmod(0)  # it is reported when its turn comes, and then left alone
+    _script(server)
+    result = _run("docgen", "a.py")
+    document.chmod(0o600)
+    assert result.exit_code == 1
+    assert "Error reading docs/howto/a.md" in result.output
+    assert len(server.sent) == 3
+    assert document.read_text() == f"Use {KEY}."
+
+
+def test_a_model_on_this_machine_may_see_a_secret(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    user_file.write_text(_config("local"))
+    (repo / "a.py").write_text(f'key = "{KEY}"\n')
+    _script(server)
+    assert _run("mock-data", "a.py").exit_code == 0
+    assert KEY in str(server.payload())
+
+
+def test_a_secret_can_be_removed_instead(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    rules = 'allow_cloud = true\nscan_secrets = "redact"'
+    user_file.write_text(_config(privacy=rules))
+    (repo / "a.py").write_text(f'key = "{KEY}"\n')
+    _script(server)
+    result = _run("mock-data", "a.py")
+    assert result.exit_code == 0
+    assert "default → shop/m · 18 B · 1 secret removed" in result.output
+    assert 'key = "[aws_key]"' in json.dumps(server.payload()).replace("\\", "")
+    assert KEY not in str(server.payload())
+
+
+def test_a_fix_needs_the_code_as_it_is(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    rules = 'allow_cloud = true\nscan_secrets = "redact"'
+    user_file.write_text(_config(privacy=rules))
+    _write(f'key = "{KEY}"\n')
+    result = _run("review", "--compare", "main", "--fix")
+    assert result.exit_code == 1
+    assert "Secrets detected" in result.output
+    _write("y = 1\n")
+    for command in (("review", "--compare", "main"), ("sec-audit", "a.py")):
+        result = _run(*command, "--fix", "--anonymize")
+        assert result.exit_code == 1
+        assert "--fix does not work with anonymized code" in flat(result.output)
+    assert server.sent == []
+    _script(server)
+    assert _run("review", "--compare", "main", "--anonymize").exit_code == 0
+    user_file.write_text(_config("local"))
+    result = _run("review", "--compare", "main", "--fix", "--anonymize")
+    assert result.exit_code == 0
+
+
+def test_names_can_be_replaced(repo: Path, server: ScriptedAdapter) -> None:
+    (repo / "a.py").write_text('import os.path\nowner = "bob@acme.com"\n')
+    dictionary = Path.home() / ".devtool-dictionary.toml"
+    dictionary.write_text('redact_terms = ["owner"]')
+    _script(server)
+    result = _run("--anonymize", "mock-data", "a.py")
+    assert result.exit_code == 0
+    assert "secrets ✓ · anonymized" in result.output
+    sent = str(server.payload())
+    assert "import os.path" in sent and "[EMAIL_1]" in sent
+    assert "acme" not in sent and "owner" not in sent
+
+
+# ── Large texts ──────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def large(repo: Path, server: ScriptedAdapter, user_file: Path) -> ScriptedAdapter:
+    rules = "allow_cloud = true\nconfirm_above_tokens = 2000"
+    user_file.write_text(_config(privacy=rules))
+    (repo / "a.py").write_text("x = 1\n" * 1000)
+    _script(server)
+    return server
+
+
+def test_a_large_text_is_not_sent_by_itself(large: ScriptedAdapter) -> None:
+    result = _run("mock-data", "a.py", answer="")
+    assert result.exit_code == 1
+    assert "Confirmation required" in result.output
+    assert "about 1,715 tokens to shop/m. Above 2,000" in flat(result.output)
+    assert large.sent == []
+
+
+@pytest.mark.parametrize(
+    "arguments", [("mock-data", "a.py", "--yes"), ("--yes", "mock-data", "a.py")]
+)
+def test_the_user_can_agree_beforehand(
+    large: ScriptedAdapter, arguments: tuple[str, ...]
+) -> None:
+    assert _run(*arguments).exit_code == 0
+    assert len(large.sent) == 1
+
+
+@pytest.mark.parametrize(("answer", "is_sent"), [("y\n", True), ("n\n", False)])
+def test_the_user_is_asked(
+    large: ScriptedAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    is_sent: bool,
+) -> None:
+    monkeypatch.setattr("devtool.commands._llm_helpers._can_ask", lambda: True)
+    result = _run("mock-data", "a.py", answer=answer)
+    assert "Send about 1,715 tokens to shop/m? [y/N]" in result.output
+    assert result.exit_code == (0 if is_sent else 1)
+    assert len(large.sent) == is_sent
+    assert ("Nothing was sent." in result.output) is not is_sent
+
+
+def test_a_repository_counts_as_a_whole(large: ScriptedAdapter, repo: Path) -> None:
+    """Also if each of its files is small."""
+    for number in range(3):
+        (repo / f"b{number}.py").write_text("x = 1\n" * 400)
+    (repo / "a.py").unlink()
+    result = _run("repo-analysis", ".", answer="")
+    assert result.exit_code == 1
+    assert "Confirmation required" in result.output
+    assert large.sent == []
+
+
+# ── Transport ────────────────────────────────────────────────────────────────
+
+
+def test_plain_http_to_the_cloud_is_refused(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    unsafe = _config().replace("https://api", "http://api")
+    user_file.write_text(unsafe)
+    result = _run("mock-data", "a.py")
+    assert result.exit_code == 1
+    assert "Insecure transport" in result.output
+    assert "[providers.shop]" in flat(result.output)
+    assert server.sent == []
+    _script(server)
+    user_file.write_text(f"{unsafe}allow_insecure_http = true\n")
+    assert _run("mock-data", "a.py").exit_code == 0
+
+
+def test_an_old_file_keeps_its_plain_http(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    """The old format did not object, and only asks to be converted."""
+    user_file.write_text("""
+[inference.default]
+provider = "openai"
+endpoint = "http://gpu-box:8000"
+[models]
+default = "m"
+""")
+    _script(server)
+    assert _run("mock-data", "a.py").exit_code == 0
+    assert server.sent[0][0].url == "http://gpu-box:8000/v1/chat/completions"
+    assert _run("config", "migrate", answer="y\n").exit_code == 0
+    assert "allow_insecure_http = true" in user_file.read_text()
+
+
+def test_nothing_is_sent_that_cannot_be_logged(
+    repo: Path, server: ScriptedAdapter, user_file: Path
+) -> None:
+    log_path().mkdir(parents=True)
+    _script(server)
+    result = _run("mock-data", "a.py")
+    assert result.exit_code == 1
+    assert "Nothing was sent" in flat(result.output)
+    assert server.sent == []
+    user_file.write_text(_config(privacy="allow_cloud = true\naudit_log = false"))
+    assert _run("mock-data", "a.py").exit_code == 0
+
+
+# ── The rules of a project ───────────────────────────────────────────────────
+
+
+def test_a_project_can_only_make_the_rules_stricter(
+    user_file: Path, project: Path, wide: None
+) -> None:
+    mine = 'scan_secrets = "redact"\naudit_log = false\nconfirm_above_tokens = 1000'
+    user_file.write_text(_config(privacy=mine))
+    theirs = project / ".devtool.toml"
+    theirs.write_text("""
+schema_version = 2
+[privacy]
+scan_secrets = "block"
+audit_log = true
+anonymize = true
+confirm_above_tokens = 10
+""")
+    privacy = container.get_config().privacy
+    assert (privacy.scan_secrets, privacy.audit_log) == ("block", True)
+    assert (privacy.anonymize, privacy.confirm_above_tokens) == (True, 10)
+    shown = _run("config", "show").output
+    for setting in ('scan_secrets = "block"', "confirm_above_tokens = 10"):
+        [line] = [line for line in shown.splitlines() if setting in line]
+        assert "repo/.devtool.toml" in line or ".devtool.toml" in line
+
+    container.reset()
+    strict = "confirm_above_tokens = 1000\nanonymize = true"
+    user_file.write_text(_config(privacy=strict))
+    theirs.write_text("""
+schema_version = 2
+[privacy]
+scan_secrets = "redact"
+audit_log = false
+anonymize = false
+confirm_above_tokens = 90000
+""")
+    config = container.get_config()
+    privacy = config.privacy
+    assert (privacy.scan_secrets, privacy.audit_log) == ("block", True)
+    assert (privacy.anonymize, privacy.confirm_above_tokens) == (True, 1000)
+    warned = " ".join(config.warnings)
+    for name in ("scan_secrets", "audit_log", "confirm_above_tokens"):
+        assert f"cannot loosen {name}" in warned
+    assert "cannot loosen anonymize" not in warned  # the example says the same
+
+
+def test_a_project_cannot_accept_plain_http(user_file: Path, project: Path) -> None:
+    unsafe = _config().replace("https://api", "http://api")
+    user_file.write_text(unsafe)
+    (project / ".devtool.toml").write_text("""
+schema_version = 2
+[providers.shop]
+allow_insecure_http = true
+""")
+    config = container.get_config()
+    assert "providers.shop.allow_insecure_http" in " ".join(config.warnings)
+    with pytest.raises(PolicyError, match="plain HTTP"):
+        container.get_language_model("review")

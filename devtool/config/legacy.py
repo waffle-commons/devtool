@@ -418,6 +418,8 @@ class _Routes:
         else:
             definition["max_output_tokens"] = -1  # only Ollama had a limit
         self.reaches_cloud = self.reaches_cloud or is_cloud
+        if is_cloud and address.startswith("http:") and not self._of_project:
+            definition["allow_insecure_http"] = True  # the old format did not object
 
         name = self._name(kind, url)
         if (kind, url) == ("ollama", self._ollama_url) and not self._of_project:
