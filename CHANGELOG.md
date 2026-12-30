@@ -18,7 +18,8 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
 - After each answer: how many tokens it took, if the provider says so, and how long.
 - **The Claude API** (`anthropic`), with the key in `ANTHROPIC_API_KEY`: `devtool review -m anthropic`. `type = "anthropic"` is for the gateways that speak this API.
-- **`reasoning`** (`off`, `low`, `medium`, `high`, `max`) under `[options]`: how much a model of the Claude API reasons before it answers. Other providers do not use this setting yet.
+- **`reasoning`** (`off`, `low`, `medium`, `high`, `max`) under `[options]`: how much a model of the Claude API or of Claude Code reasons before it answers. Other providers do not use this setting yet.
+- **Claude Code and Antigravity on the plan of your account** (experimental, macOS and Linux). devtool starts the program that you have installed and signed in to, without its tools, and never sees how you sign in. You accept the terms with `accept_terms = true`, which only your own config can say.
 
 ### Changed
 - **Code goes to the cloud only over `https://`,** unless you set `allow_insecure_http = true` for a provider. A file in the old format that uses plain `http://` keeps working.

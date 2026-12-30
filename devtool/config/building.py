@@ -8,6 +8,7 @@ from difflib import get_close_matches
 from typing import Any
 
 from ..interfaces import GenerationOptions
+from .bridges import BRIDGES
 from .files import ConfigFile, list_notes, raise_problems
 from .model import (
     BUILTIN_PROVIDER,
@@ -17,8 +18,8 @@ from .model import (
     RouteConfig,
     to_ref,
 )
-from .providers import PRESETS, ProviderConfig, api_root, expand
-from .schema import KeyPath, Problem, is_address
+from .providers import PRESETS, SERVED_MODEL, ProviderConfig, api_root, expand
+from .schema import PERSONAL, KeyPath, Problem, is_address
 from .secrets import is_key_reference
 
 OPTION_NAMES = ("max_output_tokens", "context_window", "temperature", "reasoning")
@@ -76,8 +77,10 @@ class Merged:
         if len(path) == 2 and path[0] == "providers":
             if _is_moved(path[1], base, {**base, **extra}):
                 # These belong to the address they were declared with. They must not
-                # apply to another one because a second file changes it.
-                for setting in ("api_key", "locality", "allow_insecure_http"):
+                # apply to another one because a second file changes it. The same goes for
+                # a program, and for the terms of its vendor.
+                own = ("api_key", "locality", "allow_insecure_http", *PERSONAL)
+                for setting in own:
                     self.forget((*path, setting))
         for key, value in extra.items():
             here = (*path, key)
@@ -198,6 +201,17 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         base = ProviderConfig(name, type, keep_alive=keep_alive)
         if type == "anthropic":
             base = replace(base, options=PRESETS["anthropic"].options)
+    if type in BRIDGES:
+        for setting in ("base_url", "api_key"):
+            if setting in declared:
+                raise Misfit(
+                    f"{BRIDGES[type].title} is a program that signs in by itself. It "
+                    "takes neither an address nor a key.",
+                    setting,
+                )
+        base = replace(
+            base, binary=BRIDGES[type].binary, models={"default": SERVED_MODEL}
+        )
 
     url = expand(declared.get("base_url", ""))
     if url and not is_address(url):
@@ -223,6 +237,8 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         keep_alive=declared.get("keep_alive", base.keep_alive),
         request_timeout=declared.get("request_timeout"),
         allow_insecure_http=declared.get("allow_insecure_http", False),
+        binary=declared.get("binary", base.binary),
+        accept_terms=declared.get("accept_terms", False),
     )
 
 

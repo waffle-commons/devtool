@@ -192,6 +192,7 @@ def _served(
     provider: ProviderConfig, model: str, purpose: str, config: Config
 ) -> Target:
     """Replace the model ``default``, which leaves the choice to the provider."""
+    _refuse_embeddings(provider, purpose)
     if model != SERVED_MODEL:
         return provider, model
     if not provider.model_for(purpose) and provider.type != "ollama":
@@ -201,6 +202,7 @@ def _served(
 
 def _pick(provider: ProviderConfig, purpose: str, config: Config) -> Target:
     """Return *provider* with its own model for *purpose*."""
+    _refuse_embeddings(provider, purpose)
     pick = provider.model_for(purpose)
     if pick:
         return provider, pick
@@ -216,3 +218,14 @@ def _pick(provider: ProviderConfig, purpose: str, config: Config) -> Target:
     raise ConfigError(
         f"{provider.name} has no model for the purpose '{purpose}'.", hint=hint
     )
+
+
+def _refuse_embeddings(provider: ProviderConfig, purpose: str) -> None:
+    """Refuse to index with a provider that only writes text."""
+    if purpose == "embedding" and provider.bridge:
+        raise ConfigError(
+            f"{provider.name} cannot be used for embeddings: {provider.bridge.title} "
+            "only writes text.",
+            hint=f"Choose another model for them, such as "
+            f"embedding={BUILTIN_PROVIDER}/<model>.",
+        )

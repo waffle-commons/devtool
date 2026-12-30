@@ -56,7 +56,7 @@ def test_the_example_as_it_is(user_file: Path) -> None:
 
 
 def test_all_examples_together(user_file: Path) -> None:
-    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 12
+    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 14
     config = _load(user_file, WITH_EXAMPLES)
     assert config.warnings == ()
     assert _routes(config) == {
@@ -73,6 +73,8 @@ def test_all_examples_together(user_file: Path) -> None:
         "vllm": "local",
         "huggingface": "cloud",
         "groq-work": "cloud",
+        "claude": "cloud",
+        "agy": "cloud",
     }
 
 
@@ -131,14 +133,10 @@ def _settings(node: Node) -> Iterator[str]:
 
 
 def test_the_example_describes_every_setting() -> None:
-    later = {  # they have no effect in this version
-        "binary",
-        "accept_terms",
-    }
     written = set(
         re.findall(r"(?:^#?|[\[.\"{] ?)(\w+)(?: *=|[\].\"])", EXAMPLE, re.MULTILINE)
     )
-    assert set(_settings(SCHEMA)) - written == later
+    assert set(_settings(SCHEMA)) - written == set()
 
 
 def test_the_example_lists_the_cloud_providers() -> None:

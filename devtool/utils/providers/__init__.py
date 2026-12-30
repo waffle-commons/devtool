@@ -8,7 +8,7 @@ The functions below build the adapter that a provider needs. This is where its A
 looked up: a missing key only fails the commands that use this provider.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ...config.providers import SERVED_MODEL, ProviderConfig
@@ -16,12 +16,20 @@ from ...config.secrets import resolve_key
 from ...errors import ConfigError, ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
 from ..http_transport import EgressRecord, HttpTransport
+from ..subprocess_runner import SubprocessRunner
+from ._bridge import BridgeLanguageModel
 from ._shared import given
 from .anthropic import API_VERSION, AnthropicLanguageModel
+from .antigravity import AntigravityLanguageModel
+from .claude_code import ClaudeCodeLanguageModel
 from .ollama import OllamaEmbeddingModel, OllamaLanguageModel
 from .openai_compat import OpenAICompatEmbeddingModel, OpenAICompatLanguageModel
 
 _LIST_MODELS_TIMEOUT = 10  # seconds: a server that is up answers this at once
+_BRIDGES: Mapping[str, type[BridgeLanguageModel]] = {
+    "antigravity": AntigravityLanguageModel,
+    "claude_code": ClaudeCodeLanguageModel,
+}
 
 OnEgress = Callable[[EgressRecord], None]
 
@@ -45,6 +53,11 @@ def build_language_model(
     Raises:
         DevtoolError: If the provider cannot be used.
     """
+    if provider.bridge:
+        limit = provider.request_timeout or timeout
+        bridge = _build_bridge(provider, model, options, limit, on_egress)
+        bridge.check_version()
+        return bridge
     model = _served_model(provider, model, on_egress)
     http = _connect(provider, model, provider.request_timeout or timeout, on_egress)
     if provider.type == "ollama":
@@ -86,6 +99,10 @@ def list_models(
     Raises:
         DevtoolError: If the provider cannot be used.
     """
+    if provider.bridge:
+        options = GenerationOptions()
+        bridge = _build_bridge(provider, "", options, _LIST_MODELS_TIMEOUT, on_egress)
+        return bridge.list_models()
     http = _connect(provider, "", _LIST_MODELS_TIMEOUT, on_egress)
     if provider.type == "ollama":
         return OllamaLanguageModel(http, "").list_models()
@@ -110,6 +127,29 @@ def _served_model(
         provider_name=provider.name,
         hint=f"Name it: {provider.name}/<model>.",
     )
+
+
+def _build_bridge(
+    provider: ProviderConfig,
+    model: str,
+    options: GenerationOptions,
+    timeout: float,
+    on_egress: OnEgress | None,
+) -> BridgeLanguageModel:
+    """Build the adapter for a program that works on the plan of the user."""
+    provider.check()
+    adapter = _BRIDGES[provider.type]
+    runner = SubprocessRunner(
+        provider.binary,
+        provider_name=provider.name,
+        model=model,
+        host=provider.host,
+        variables=adapter.variables,
+        install_hint=adapter.install_hint,
+        silence_limit=timeout,
+        on_egress=on_egress,
+    )
+    return adapter(runner, model, options=options)
 
 
 def _connect(

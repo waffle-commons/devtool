@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import socket
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,9 +17,11 @@ import requests
 
 from devtool.config import Config
 from devtool.interfaces import IEmbeddingModel, ModelInfo
+from devtool.utils.subprocess_runner import SubprocessRunner
 
 from .http_fakes import ScriptedAdapter
 from .llm_fakes import FakeLanguageModel
+from .program_fakes import Clock, FakeProgram, write_launcher
 
 
 def pytest_sessionstart() -> None:
@@ -176,3 +180,47 @@ def _no_network(request, monkeypatch):
         real_connect(sock, address)
 
     monkeypatch.setattr(socket.socket, "connect", _guarded)
+
+
+# ── Programs that work on a plan of the user ─────────────────────────────────
+
+
+@pytest.fixture(scope="session")
+def _launcher(tmp_path_factory) -> Path:
+    return write_launcher(tmp_path_factory.mktemp("programs") / "launcher")
+
+
+@pytest.fixture
+def make_program(tmp_path, _launcher) -> Callable[[str], FakeProgram]:
+    """Create a program with the given name. It only does what the test says."""
+    return lambda name: FakeProgram(tmp_path / "tools" / name, _launcher)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    """The clock of the limits for a program."""
+    clock = Clock()
+    monkeypatch.setattr("devtool.utils.subprocess_runner.time", clock)
+    return clock
+
+
+@pytest.fixture(autouse=True)
+def _no_real_program(monkeypatch, tmp_path_factory):
+    """Refuse the programs that are installed here: they would use a real account."""
+    find_program = SubprocessRunner.find_program
+    made_here = tmp_path_factory.getbasetemp().resolve()
+
+    def _guarded(runner: SubprocessRunner) -> str:
+        program = find_program(runner)
+        if not Path(program).resolve().is_relative_to(made_here):
+            raise AssertionError(f"{program} was not made by a test")
+        return program
+
+    monkeypatch.setattr(SubprocessRunner, "find_program", _guarded)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_bridge_usage(monkeypatch):
+    """Start every test as a new run: no call counted, and nobody who listens."""
+    monkeypatch.setattr("devtool.utils.bridge_usage._calls", Counter())
+    monkeypatch.setattr("devtool.utils.bridge_usage._listeners", [])
