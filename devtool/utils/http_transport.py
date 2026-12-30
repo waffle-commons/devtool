@@ -72,6 +72,24 @@ _CONTEXT_MARKERS = (
 _INPUT_TOO_LONG = "exceeds the context length"
 _CONTEXT_HINT = "Send less code, or use a model with a larger context window."
 _SERVER_HINT = "The server failed. Check its logs, or try again later."
+# Some vendors use the status of a bad request, or of a rate limit, for these.
+_QUOTA_MARKERS = (
+    "insufficient_quota",
+    "spend_limit_reached",
+    "credit balance is too low",
+    "api usage limits",
+)
+# A stream begins with HTTP 200. What fails after that has the name of the error only.
+_STATUS_OF_ERROR = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "request_too_large": 413,
+    "rate_limit_error": 429,
+    "overloaded_error": 529,
+}
 
 
 def classify_host(host: str) -> Locality:
@@ -158,6 +176,45 @@ def _mentions_context(body: str) -> bool:
     """Tell whether an error body blames the length of the input."""
     lowered = body.lower()
     return any(marker in lowered for marker in _CONTEXT_MARKERS)
+
+
+def _explain(status: int, body: str) -> tuple[type[ProviderError], str]:
+    """Tell what an HTTP error means, and what the user can do about it."""
+    lowered = body.lower()
+    if status == 402 or (
+        status in (400, 403, 429) and any(m in lowered for m in _QUOTA_MARKERS)
+    ):
+        return QuotaExceededError, "Check the plan and billing of this account."
+    if status in (401, 403):
+        return AuthenticationError, "Check the API key, and that it may use this model."
+    if status == 429:
+        return RateLimitedError, "Wait before trying again."
+    if status == 408:
+        return ProviderTimeout, "The server gave up waiting. Try again."
+    if (
+        status == 413
+        or _INPUT_TOO_LONG in lowered
+        or (status < 500 and _mentions_context(body))
+    ):
+        return ContextLengthExceededError, _CONTEXT_HINT
+    if status == 404 and "model" in lowered:
+        return ModelNotFoundError, "Check the model name in .devtool.toml."
+    if status in (400, 422):
+        return RequestRefusedError, (
+            "Check the model in .devtool.toml, or leave out the content that the server "
+            "refuses."
+        )
+    if status == 529:
+        return ProviderResponseError, "The server is too busy. Try again later."
+    if status >= 500:
+        return ProviderResponseError, _SERVER_HINT
+    return InvalidRequestError, "Check the endpoint and the model in .devtool.toml."
+
+
+def _status_of(error: Any) -> int:
+    """Return the HTTP status that stands for an error reported inside an answer."""
+    name = error.get("type") if isinstance(error, dict) else ""
+    return _STATUS_OF_ERROR.get(str(name), 500)
 
 
 def _error_detail(body: str) -> str:
@@ -341,7 +398,8 @@ class HttpTransport:
         message = f"{self.host} failed to answer" + (f": {detail}" if detail else ".")
         if _mentions_context(body):
             raise self._error(ContextLengthExceededError, message, _CONTEXT_HINT)
-        raise self._error(ProviderResponseError, message, _SERVER_HINT)
+        kind, hint = _explain(_status_of(answer["error"]), body)
+        raise self._error(kind, message, hint)
 
     def malformed_answer(self) -> ProviderError:
         """Return the error for an answer that is not in the provider's format."""
@@ -349,6 +407,27 @@ class HttpTransport:
             ProviderResponseError,
             f"{self.host} answered in an unexpected format.",
             "Check that the endpoint is an LLM API, and of the configured type.",
+        )
+
+    def cut_answer(self) -> ProviderError:
+        """Return the error for an answer that stops before its end."""
+        return self._error(
+            ProviderResponseError,
+            f"The connection to {self.host} was lost in the middle of the answer.",
+            "Try again. If it keeps happening, check the logs of the server.",
+        )
+
+    def refused_answer(self, reason: str) -> ProviderError:
+        """Return the error for a request that the model declines to answer.
+
+        Args:
+            reason: What the server says about it, or an empty string.
+        """
+        said = self._clean(reason)
+        return self._error(
+            RequestRefusedError,
+            "The model declined to answer" + (f": {said}" if said else "."),
+            "Use another model for this, or leave out the content that it declines.",
         )
 
     def close(self) -> None:
@@ -446,12 +525,7 @@ class HttpTransport:
             )
             return _AttemptFailed(error, retryable=False)
         if started:  # the server works, and so does TLS: only this answer is lost
-            error = self._error(
-                ProviderResponseError,
-                f"The connection to {self.host} was lost in the middle of the answer.",
-                "Try again. If it keeps happening, check the logs of the server.",
-            )
-            return _AttemptFailed(error, retryable=False)
+            return _AttemptFailed(self.cut_answer(), retryable=False)
         if isinstance(exc, requests.exceptions.SSLError):
             error = self._error(
                 ProviderUnavailable,
@@ -478,61 +552,28 @@ class HttpTransport:
     def _status_failure(self, response: requests.Response) -> _AttemptFailed:
         """Map an HTTP error status."""
         status = response.status_code
+        if status < 400:
+            error = self._error(
+                InvalidRequestError,
+                f"{self.host} answered with a redirect (HTTP {status}).",
+                "Redirects are not followed. Set the final URL as the endpoint.",
+                status_code=status,
+            )
+            return _AttemptFailed(error, retryable=False)
         body = self._read_error_body(response)
         detail = self._quote(body)
         message = f"{self.host} answered HTTP {status}" + (
             f": {detail}" if detail else "."
         )
-        lowered = body.lower()
-
-        kind: type[ProviderError] = InvalidRequestError
-        hint = "Check the endpoint and the model in .devtool.toml."
-        if status < 400:
-            message = f"{self.host} answered with a redirect (HTTP {status})."
-            hint = "Redirects are not followed. Set the final URL as the endpoint."
-        elif status in (401, 403):
-            kind = AuthenticationError
-            hint = "Check the API key, and that it may use this model."
-        elif status == 402 or (status == 429 and "insufficient_quota" in lowered):
-            kind = QuotaExceededError
-            hint = "Check the plan and billing of this account."
-        elif status == 429:
-            retry_after = _parse_retry_after(response.headers.get("Retry-After"))
-            limited = RateLimitedError(
-                message,
-                provider_name=self.provider_name,
-                model=self._model,
-                hint="Wait before trying again.",
-                status_code=status,
-                retry_after=retry_after,
-            )
-            return _AttemptFailed(limited, retryable=True)
-        elif status == 408:
-            kind = ProviderTimeout
-            hint = "The server gave up waiting. Try again."
-        elif (
-            status == 413
-            or _INPUT_TOO_LONG in lowered
-            or (status < 500 and _mentions_context(body))
-        ):
-            kind = ContextLengthExceededError
-            hint = _CONTEXT_HINT
-        elif status == 404 and "model" in lowered:
-            kind = ModelNotFoundError
-            hint = "Check the model name in .devtool.toml."
-        elif status in (400, 422):
-            kind = RequestRefusedError
-            hint = (
-                "Check the model in .devtool.toml, or leave out the content that "
-                "the server refuses."
-            )
-        elif status >= 500:
-            kind = ProviderResponseError
-            hint = _SERVER_HINT
+        kind, hint = _explain(status, body)
+        error = self._error(kind, message, hint, status_code=status)
+        if isinstance(error, RateLimitedError):
+            error.retry_after = _parse_retry_after(response.headers.get("Retry-After"))
         return _AttemptFailed(
-            self._error(kind, message, hint, status_code=status),
+            error,
             retryable=status in _RETRYABLE_STATUS
-            and kind not in (QuotaExceededError, ContextLengthExceededError),
+            and kind not in (QuotaExceededError, ContextLengthExceededError)
+            and response.headers.get("X-Should-Retry") != "false",
         )
 
     def _read_error_body(self, response: requests.Response) -> str:
@@ -546,11 +587,14 @@ class HttpTransport:
         return body.decode("utf-8", errors="replace")
 
     def _quote(self, body: str) -> str:
-        """Extract what an error body says, safe to print.
+        """Extract what an error body says, safe to print."""
+        return self._clean(_error_detail(body))
+
+    def _clean(self, text: str) -> str:
+        """Make a text of the server safe to print.
 
         Some APIs echo the key back, and control codes could clear the user's screen.
         """
-        text = _error_detail(body)
         for secret in self._secrets:
             text = text.replace(secret, _REDACTED)
         text = "".join(c if c.isprintable() or c == "\n" else " " for c in text)

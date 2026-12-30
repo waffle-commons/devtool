@@ -1,9 +1,11 @@
 """Tests for devtool.utils.providers — building the adapter that a provider needs.
 
-The adapters have their own tests: test_provider_ollama.py, test_provider_openai_compat.py.
+The adapters have their own tests: test_provider_ollama.py, test_provider_openai_compat.py,
+test_provider_anthropic.py.
 """
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,6 +31,10 @@ OLLAMA = ProviderConfig(
     "ollama", "ollama", "https://ollama.test:11434", keep_alive="7m"
 )
 WORK = ProviderConfig("work", "openai_compat", "https://work.test:8000/v1")
+CLAUDE = ProviderConfig("gate", "anthropic", "https://gate.test:4000")
+CLAUDE_ANSWER = (
+    Path(__file__).parent / "fixtures/providers/anthropic/text.sse"
+).read_bytes()
 LIMITS = GenerationOptions(context_window=4096, max_output_tokens=100)
 
 
@@ -106,6 +112,35 @@ def test_the_key_and_the_timeout_of_a_provider(
         assert options["timeout"] == (10, 900)
 
 
+@pytest.mark.parametrize("key", ["not-a-real-key", ""])
+def test_a_model_of_the_claude_api(server: ScriptedAdapter, key: str) -> None:
+    """Its key has a header of its own. A gateway may need none."""
+    server.script = [reply(body=CLAUDE_ANSWER), reply(body={"data": [{"id": "m"}]})]
+    provider = _change(CLAUDE, api_key=key, request_timeout=900)
+    model = build_language_model(provider, "claude-haiku-5-5", LIMITS, timeout=42)
+    assert model.generate("question", "system") == "Hello there"
+    assert server.payload()["max_tokens"] == 100
+    assert list_models(provider) == [{"id": "m"}]
+    urls = [request.url for request, _ in server.sent]
+    assert urls[0] == "https://gate.test:4000/v1/messages"
+    assert urls[1].startswith("https://gate.test:4000/v1/models?")
+    assert [options["timeout"] for _, options in server.sent] == [(10, 900), (10, 10)]
+    for request, _ in server.sent:
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert request.headers.get("x-api-key", "") == key
+        assert "Authorization" not in request.headers
+
+
+def test_the_claude_api_has_no_embeddings(server: ScriptedAdapter) -> None:
+    """It is the reason that counts, even if the key is missing as well."""
+    for provider in (CLAUDE, PRESETS["anthropic"]):
+        with pytest.raises(ConfigError, match="cannot compute embeddings") as caught:
+            build_embedding_model(provider, "m", timeout=42)
+        assert caught.value.provider_name == provider.name
+        assert "another model" in caught.value.hint
+    assert server.sent == []
+
+
 @pytest.mark.parametrize("build", [build_language_model, build_embedding_model])
 def test_a_model_knows_where_it_runs(build: Callable[..., Any]) -> None:
     """The host name alone does not tell for a gateway, or for a tunnel."""
@@ -165,7 +200,7 @@ def test_list_models_gives_up_quickly(
 @pytest.mark.parametrize(
     ("provider", "message"),
     [
-        (PRESETS["anthropic"], "no support for the type anthropic"),
+        (_change(WORK, type="inprocess"), "no support for the type inprocess"),
         (PRESETS["foundry-local"], "it needs a base_url"),
         (_change(WORK, base_url="ENV:WORK_URL"), "the variable WORK_URL"),
     ],

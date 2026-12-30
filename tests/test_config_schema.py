@@ -9,7 +9,6 @@ from urllib3.util import parse_url
 
 from devtool.config.schema import (
     SCHEMA,
-    find_inactive,
     find_line,
     find_problems,
     format_path,
@@ -164,7 +163,6 @@ reasoning = "medium"
 context_window = 32768
 """
     assert _problems(text) == []
-    assert find_inactive(tomllib.loads(text)) == ["options.review.reasoning"]
 
 
 @pytest.mark.parametrize(

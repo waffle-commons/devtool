@@ -319,7 +319,7 @@ def test_a_model_with_spaces_around_it(name: str) -> None:
 @pytest.mark.parametrize(
     ("provider", "problem"),
     [
-        (PRESETS["anthropic"], "no support for the type anthropic"),
+        (ProviderConfig("x", "inprocess"), "no support for the type inprocess"),
         (PRESETS["foundry-local"], "needs a base_url"),
         (ProviderConfig("x", "ollama", "ENV:GPU_URL"), "GPU_URL, which is not set"),
         (PRESETS["ollama"], ""),
@@ -339,7 +339,14 @@ def test_presets_are_consistent() -> None:
             assert api_root(preset.base_url) == preset.base_url
         is_vendor = preset.locality == "cloud" and not preset.gateway
         assert bool(preset.api_key) == (is_vendor and bool(preset.base_url))
-        assert preset.type in (*AVAILABLE_TYPES, "anthropic")
+        assert preset.type in AVAILABLE_TYPES
+
+
+def test_the_models_of_the_claude_api() -> None:
+    claude = PRESETS["anthropic"]
+    assert claude.model_for("review") == claude.model_for("default")
+    assert claude.model_for("fast") != claude.model_for("default")
+    assert claude.model_for("embedding") == ""  # it has none
 
 
 def test_a_key_never_shows_in_a_dump() -> None:

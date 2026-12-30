@@ -31,6 +31,19 @@ def pytest_sessionstart() -> None:
         os.environ.pop(name, None)
 
 
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Leave out the tests that ask a real service, unless ``-m`` names them.
+
+    A default for ``-m`` in pyproject.toml is not enough: any other ``-m`` replaces it.
+    """
+    live = [item for item in items if item.get_closest_marker("live")]
+    if live and "live" not in config.getoption("markexpr"):
+        config.hook.pytest_deselected(items=live)
+        items[:] = [item for item in items if item not in live]
+
+
 # ── Config fixture ───────────────────────────────────────────────────────────
 
 
@@ -146,8 +159,13 @@ def _fresh_container():
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
-    """Refuse every TCP connection, localhost included: tests must mock each LLM endpoint."""
+def _no_network(request, monkeypatch):
+    """Refuse every TCP connection, localhost included: tests must mock each LLM endpoint.
+
+    Only the tests marked ``live`` may connect. They do not run by default.
+    """
+    if request.node.get_closest_marker("live"):
+        return
     real_connect = socket.socket.connect
 
     def _guarded(sock: socket.socket, address: object) -> None:

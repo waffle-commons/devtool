@@ -71,7 +71,7 @@ embedding = "nomic-embed-text:latest"
 #
 #   on this machine    ollama, llamacpp, lmstudio, vllm, mlx, jan, localai, koboldcpp
 #   in the cloud       openai, gemini, huggingface, mistral, groq, openrouter, deepseek,
-#                      xai, together, fireworks, cerebras
+#                      xai, together, fireworks, cerebras, anthropic
 #
 # To use one of them twice, with two keys, give the second one a name of your own:
 #[providers.groq-work]
@@ -148,6 +148,10 @@ index_backend = "faiss" # "linear" needs no library, and is slower
 
 # How much a task may read and write, in tokens. These are the values without a file.
 # A longer context takes more memory. "temperature" (from 0 to 2) can be set here as well.
+#
+# For the models of Anthropic, max_output_tokens includes their reasoning, so it is 32000
+# unless you set it. "reasoning" says how much they reason: off, low, medium, high or max.
+# Other providers do not use that setting yet.
 #[options.default]
 #max_output_tokens = 4096
 #context_window = 8192

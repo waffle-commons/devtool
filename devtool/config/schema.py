@@ -206,13 +206,6 @@ SCHEMA = Table(
     }
 )
 
-# Accepted, but nothing reads them yet: whoever sets one must be told.
-_INACTIVE = (
-    ("options", "*", "reasoning"),
-    ("model_options", "*", "reasoning"),
-    ("providers", "*", "reasoning"),
-)
-
 
 def find_problems(data: Any, node: Node, path: KeyPath = ()) -> Iterator[Problem]:
     """Compare *data* with what *node* allows."""
@@ -234,28 +227,6 @@ def find_problems(data: Any, node: Node, path: KeyPath = ()) -> Iterator[Problem
             yield Problem(
                 (*path, key), f"There is no such setting.{hint}", unknown=True
             )
-
-
-def find_inactive(data: Mapping[str, Any]) -> list[str]:
-    """List the settings of *data* that this version accepts without using them."""
-    return [
-        format_path(path)
-        for path, _ in walk(data)
-        if any(
-            len(path) == len(pattern)
-            and all(p in ("*", k) for p, k in zip(pattern, path))
-            for pattern in _INACTIVE
-        )
-    ]
-
-
-def walk(data: Mapping[str, Any], path: KeyPath = ()) -> Iterator[tuple[KeyPath, Any]]:
-    """Go through every single value of nested tables."""
-    for key, value in data.items():
-        if isinstance(value, dict):
-            yield from walk(value, (*path, key))
-        else:
-            yield (*path, key), value
 
 
 # ── Where a setting is ───────────────────────────────────────────────────────

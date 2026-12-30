@@ -17,10 +17,9 @@ from ..utils.http_transport import classify_host
 
 # The types that have an adapter. The others are part of the format already, so that a
 # config written for a later version still loads.
-AVAILABLE_TYPES = ("ollama", "openai_compat")
+AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic")
 PROVIDER_TYPES = (
     *AVAILABLE_TYPES,
-    "anthropic",
     "claude_code",
     "antigravity",
     "inprocess",
@@ -186,11 +185,9 @@ def _runtime(
     )
 
 
-def _vendor(
-    name: str, base_url: str, variable: str, *, type: str = "openai_compat"
-) -> ProviderConfig:
+def _vendor(name: str, base_url: str, variable: str) -> ProviderConfig:
     """Describe a cloud API, and the variable that usually holds its key."""
-    return ProviderConfig(name, type, base_url, api_key=f"ENV:{variable}")
+    return ProviderConfig(name, "openai_compat", base_url, api_key=f"ENV:{variable}")
 
 
 # Subscription bridges are missing on purpose: they are never implicit (RFC 028, R4).
@@ -228,11 +225,15 @@ PRESETS: Mapping[str, ProviderConfig] = {
         _runtime("litellm-proxy", "http://localhost:4000/v1", gateway=True),
         _runtime("open-webui", "http://localhost:3000/api", gateway=True),
         _runtime("privaite", "http://localhost:8000/v1", gateway=True),
-        _vendor(
+        ProviderConfig(
+            "anthropic",
             "anthropic",
             "https://api.anthropic.com",
-            "ANTHROPIC_API_KEY",
-            type="anthropic",
+            api_key="ENV:ANTHROPIC_API_KEY",
+            models={"default": "claude-sonnet-5-6", "fast": "claude-haiku-5-5"},
+            # These models reason first, and the limit includes that. The usual limits
+            # are for the answer alone: they would often leave no room for it.
+            options=GenerationOptions(max_output_tokens=-1),
         ),
         ProviderConfig(
             "openai",

@@ -17,6 +17,8 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **A check of everything that goes to another machine.** devtool shows how much it sends and where. A text with a secret stays here (`scan_secrets = "redact"` sends it without the secret instead), a large one needs your agreement (`confirm_above_tokens`), and `~/.devtool/egress.log` lists every request, without its content.
 - `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
 - After each answer: how many tokens it took, if the provider says so, and how long.
+- **The Claude API** (`anthropic`), with the key in `ANTHROPIC_API_KEY`: `devtool review -m anthropic`. `type = "anthropic"` is for the gateways that speak this API.
+- **`reasoning`** (`off`, `low`, `medium`, `high`, `max`) under `[options]`: how much a model of the Claude API reasons before it answers. Other providers do not use this setting yet.
 
 ### Changed
 - **Code goes to the cloud only over `https://`,** unless you set `allow_insecure_http = true` for a provider. A file in the old format that uses plain `http://` keeps working.
@@ -30,6 +32,7 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
 - When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore, and `mock-data` fails when its data are incomplete.
 - `debug-ollama` checks all your Ollama servers, even if one of them is down, and says on which one a model is missing.
+- When your account has no credits left, or is at its spending limit, devtool says so. It no longer asks again, or tells you to wait.
 - Python 3.12 or later is required.
 
 ### Deprecated

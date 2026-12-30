@@ -111,6 +111,25 @@ def test_presets_complete_what_is_declared(
     assert provider.base_url == expected[1]
 
 
+@pytest.mark.parametrize(
+    ("declared", "limit"),
+    [
+        ("preset = 'anthropic'", -1),
+        ("type = 'anthropic'\nbase_url = 'http://h'", -1),
+        ("type = 'anthropic'\nbase_url = 'http://h'\nmax_output_tokens = 900", 900),
+        ("type = 'openai_compat'\nbase_url = 'http://h'", 512),
+    ],
+)
+def test_the_usual_limits_are_not_for_the_models_of_anthropic(
+    user_file: Path, declared: str, limit: int
+) -> None:
+    """Theirs includes the reasoning: 512 tokens would often leave none for the answer."""
+    user_file.write_text(f"[providers.mine]\n{declared}")
+    flags = Selection("flags", model="mine/m")
+    options = resolve_route("fast", load_config(), [flags]).options
+    assert options.max_output_tokens == limit
+
+
 def test_an_address_can_be_in_a_variable(
     user_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -193,12 +212,6 @@ def test_files_that_cannot_be_read_stop_the_command(user_file: Path) -> None:
 def test_the_mark_that_windows_adds(user_file: Path) -> None:
     user_file.write_bytes(b"\xef\xbb\xbf[models]\nfast = 'small'")
     assert route("fast") == "ollama/small"
-
-
-def test_settings_without_effect_are_reported(user_file: Path) -> None:
-    user_file.write_text("[options.fast]\nreasoning='low'")
-    [warning] = load_config().warnings
-    assert "does not use options.fast.reasoning yet" in warning
 
 
 @pytest.mark.parametrize(

@@ -132,7 +132,6 @@ def _settings(node: Node) -> Iterator[str]:
 
 def test_the_example_describes_every_setting() -> None:
     later = {  # they have no effect in this version
-        "reasoning",
         "binary",
         "accept_terms",
     }
