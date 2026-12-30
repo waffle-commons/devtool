@@ -39,6 +39,7 @@ testpaths = ["tests"]
 addopts = "--tb=short -q"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "live: asks a real service, with your own key (only runs with '-m live')",
 ]
 
 [tool.coverage.run]
