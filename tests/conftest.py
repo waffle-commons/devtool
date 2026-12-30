@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -144,6 +145,21 @@ def mock_git(mocker):
 def _isolated_home(tmp_path_factory, monkeypatch):
     """Keep the developer's real HOME, and so ~/.devtool.toml, out of every test."""
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture
+def user_file() -> Path:
+    """The user's own config file, which does not exist yet."""
+    return Path.home() / ".devtool.toml"
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    """The current folder: the root of a git repository without a config file."""
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.chdir(root)
+    return root
 
 
 def _clear_container_caches() -> None:

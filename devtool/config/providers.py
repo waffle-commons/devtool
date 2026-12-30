@@ -1,0 +1,177 @@
+"""Providers: where models run, and the ones devtool knows by name (RFC 028 §5, §6.2.1).
+
+A preset works without being declared. Its data comes from the documentation of each
+runtime or vendor; the contract tests of phase P6 will check it against the real ones.
+"""
+
+from dataclasses import dataclass, field
+from typing import Mapping
+from urllib.parse import urlsplit
+
+from ..interfaces import GenerationOptions, Locality
+from ..utils.http_transport import classify_host
+
+# The types that have an adapter. The others are part of the format already, so that a
+# config written for a later version still loads.
+AVAILABLE_TYPES = ("ollama", "openai_compat")
+PROVIDER_TYPES = (
+    *AVAILABLE_TYPES,
+    "anthropic",
+    "claude_code",
+    "antigravity",
+    "inprocess",
+)
+
+# As a model name: whatever the server serves. Most local servers run a single model.
+SERVED_MODEL = "default"
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    """Where models run, and how to reach them.
+
+    ``models`` is the provider's pick per purpose. ``api_key`` stays as written in the
+    config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used.
+    """
+
+    name: str
+    type: str
+    base_url: str = ""
+    api_key: str = field(default="", repr=False)
+    declared_locality: Locality | None = None
+    gateway: bool = False
+    models: Mapping[str, str] = field(default_factory=dict)
+    options: GenerationOptions = GenerationOptions()
+    keep_alive: str | int | None = None
+    request_timeout: float | None = None
+    max_tokens_field: str = "max_tokens"
+
+    @property
+    def host(self) -> str:
+        """The host of the endpoint, or an empty string."""
+        return urlsplit(self.base_url).hostname or ""
+
+    @property
+    def locality(self) -> Locality:
+        """Where the code goes. A gateway counts as cloud, because it may forward it."""
+        if self.declared_locality:
+            return self.declared_locality
+        return "cloud" if self.gateway else classify_host(self.host)
+
+    @property
+    def problem(self) -> str:
+        """Why this provider cannot be used, or an empty string."""
+        if self.type not in AVAILABLE_TYPES:
+            return f"this version of devtool has no support for the type {self.type}."
+        if self.base_url.startswith("ENV:"):
+            variable = self.base_url.removeprefix("ENV:")
+            return f"its base_url is in the variable {variable}, which is not set."
+        if not self.base_url:
+            return "it has no fixed address, so it needs a base_url."
+        return ""
+
+    def model_for(self, purpose: str) -> str:
+        """Return this provider's pick for *purpose*, or an empty string.
+
+        ``default`` stands in for the generation purposes that are not listed, but never
+        for ``embedding``: a chat model cannot do that.
+        """
+        pick = self.models.get(purpose, "")
+        if not pick and purpose != "embedding":
+            pick = self.models.get("default", "")
+        return pick
+
+
+def api_root(url: str) -> str:
+    """Return the root of the OpenAI-compatible API at *url*, version included.
+
+    ``http://localhost:8000`` becomes ``http://localhost:8000/v1``. An address that has a
+    path of its own is left alone: whoever wrote it knows where the API is.
+    """
+    url = url.rstrip("/")
+    return url if urlsplit(url).path else f"{url}/v1"
+
+
+def _runtime(
+    name: str, base_url: str, *, one_model: bool = False, gateway: bool = False
+) -> ProviderConfig:
+    """Describe a server that people run themselves."""
+    models = {"default": SERVED_MODEL} if one_model else {}
+    return ProviderConfig(
+        name, "openai_compat", base_url, gateway=gateway, models=models
+    )
+
+
+def _vendor(
+    name: str, base_url: str, variable: str, *, type: str = "openai_compat"
+) -> ProviderConfig:
+    """Describe a cloud API, and the variable that usually holds its key."""
+    return ProviderConfig(name, type, base_url, api_key=f"ENV:{variable}")
+
+
+# Subscription bridges are missing on purpose: they are never implicit (RFC 028, R4).
+PRESETS: Mapping[str, ProviderConfig] = {
+    preset.name: preset
+    for preset in (
+        ProviderConfig(
+            "ollama",
+            "ollama",
+            "http://localhost:11434",
+            keep_alive="10m",
+            models={"default": "gemma4", "embedding": "nomic-embed-text"},
+        ),
+        _runtime("ollama-openai", "http://localhost:11434/v1"),
+        _runtime("llamacpp", "http://localhost:8080/v1", one_model=True),
+        _runtime("llamafile", "http://localhost:8080/v1", one_model=True),
+        _runtime("transformers-serve", "http://localhost:8000/v1"),
+        _runtime("tei", "http://localhost:8080/v1"),
+        _runtime("tgi", "http://localhost:8080/v1", one_model=True),
+        _runtime("lmstudio", "http://localhost:1234/v1"),
+        _runtime("mlx", "http://localhost:8080/v1", one_model=True),
+        _runtime("vllm", "http://localhost:8000/v1", one_model=True),
+        _runtime("sglang", "http://localhost:30000/v1", one_model=True),
+        _runtime("localai", "http://localhost:8080/v1"),
+        _runtime("xinference", "http://localhost:9997/v1"),
+        _runtime("jan", "http://localhost:1337/v1"),
+        _runtime("gpt4all", "http://localhost:4891/v1"),
+        _runtime("koboldcpp", "http://localhost:5001/v1", one_model=True),
+        _runtime("textgen-webui", "http://localhost:5000/v1"),
+        _runtime("tabbyapi", "http://localhost:5000/v1"),
+        _runtime("docker-model-runner", "http://localhost:12434/engines/v1"),
+        _runtime("ramalama", "http://localhost:8080/v1", one_model=True),
+        _runtime("nim", "http://localhost:8000/v1", one_model=True),
+        _runtime("foundry-local", ""),  # its port changes at every start
+        _runtime("litellm-proxy", "http://localhost:4000/v1", gateway=True),
+        _runtime("open-webui", "http://localhost:3000/api", gateway=True),
+        _runtime("privaite", "http://localhost:8000/v1", gateway=True),
+        _vendor(
+            "anthropic",
+            "https://api.anthropic.com",
+            "ANTHROPIC_API_KEY",
+            type="anthropic",
+        ),
+        ProviderConfig(
+            "openai",
+            "openai_compat",
+            "https://api.openai.com/v1",
+            api_key="ENV:OPENAI_API_KEY",
+            max_tokens_field="max_completion_tokens",
+        ),
+        _vendor(
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+        ),
+        _vendor("huggingface", "https://router.huggingface.co/v1", "HF_TOKEN"),
+        _vendor("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+        _vendor("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+        _vendor("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+        _vendor("deepseek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+        _vendor("xai", "https://api.x.ai/v1", "XAI_API_KEY"),
+        _vendor("together", "https://api.together.xyz/v1", "TOGETHER_API_KEY"),
+        _vendor(
+            "fireworks", "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"
+        ),
+        _vendor("cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
+    )
+}

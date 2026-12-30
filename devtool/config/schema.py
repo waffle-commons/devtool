@@ -1,0 +1,293 @@
+"""The settings a config file may contain, and where a wrong one is (RFC 028 §5)."""
+
+import json
+import math
+import re
+import tomllib
+from dataclasses import dataclass
+from difflib import get_close_matches
+from typing import Any, Callable, Iterator, Mapping
+from urllib.parse import urlsplit
+
+from ..utils.toml_writer import format_key
+from .model import GENERATION_PURPOSES, PURPOSES
+from .providers import PROVIDER_TYPES
+
+SCHEMA_VERSION = 2
+
+KeyPath = tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Something wrong in a file, at the setting that *path* names."""
+
+    path: KeyPath
+    message: str
+    unknown: bool = False
+
+
+# ── What a value may be ──────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Value:
+    """A single value. ``expected`` ends the sentence "It must be …"."""
+
+    expected: str
+    accepts: Callable[[Any], bool]
+
+
+@dataclass(frozen=True)
+class Table:
+    """A table with known keys."""
+
+    keys: Mapping[str, "Node"]
+
+
+@dataclass(frozen=True)
+class Named:
+    """A table whose keys are names chosen by the user."""
+
+    item: "Node"
+
+
+Node = Value | Table | Named
+
+
+_VARIABLE = re.compile(r"ENV:[A-Za-z_][A-Za-z0-9_]*")
+
+
+def is_text(value: Any) -> bool:
+    """Tell whether *value* is a text that can be shown and compared as it is.
+
+    Control characters are refused: a repository could use them to disguise a message.
+    """
+    return (
+        isinstance(value, str) and value.isprintable() and value.strip() == value != ""
+    )
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _is_reference(value: Any) -> bool:
+    if isinstance(value, dict):
+        return set(value) == {"provider", "model"} and all(map(is_text, value.values()))
+    return is_text(value)
+
+
+def is_address(value: Any) -> bool:
+    """Tell whether *value* is an HTTP address, or a reference to one."""
+    if not is_text(value):
+        return False
+    if value.startswith("ENV:"):
+        return bool(_VARIABLE.fullmatch(value))
+    try:
+        parts = urlsplit(value)
+        parts.port  # noqa: B018  # raises ValueError if it is not a port
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
+def _is_key(value: Any) -> bool:
+    if not is_text(value):
+        return False
+    if value.startswith("ENV:"):
+        return bool(_VARIABLE.fullmatch(value))
+    if value.startswith("KEYCHAIN:"):
+        return bool(re.fullmatch(r"KEYCHAIN:[^/]+/.+", value))
+    return not value.startswith("CMD:")
+
+
+def one_of(*choices: str) -> Value:
+    """Accept only these texts."""
+    listed = " or ".join(json.dumps(choice) for choice in choices)
+    return Value(listed, lambda value: value in choices)
+
+
+TEXT = Value("a text in quotes, without spaces around it", is_text)
+FLAG = Value("true or false", lambda value: isinstance(value, bool))
+COUNT = Value("a whole number above 0", lambda value: type(value) is int and value > 0)
+LIMIT = Value(
+    "a whole number above 0, or -1 for no limit",
+    lambda value: type(value) is int and (value > 0 or value in (-1, -2)),
+)
+SECONDS = Value(
+    "a number of seconds above 0", lambda value: _is_number(value) and value > 0
+)
+DURATION = Value(
+    'a duration such as "10m", or a number of seconds',
+    lambda value: is_text(value) or type(value) is int,
+)
+ADDRESS = Value(
+    'an address such as "http://localhost:11434", or a reference such as "ENV:MY_URL"',
+    is_address,
+)
+KEY = Value(
+    'a reference such as "ENV:MY_API_KEY" or "KEYCHAIN:service/account", or the key '
+    "itself. A command is never run",
+    _is_key,
+)
+REFERENCE = Value(
+    'a model such as "ollama/gemma3", or { provider = "ollama", model = "gemma3" }',
+    _is_reference,
+)
+
+_OPTIONS: Mapping[str, Node] = {
+    "max_output_tokens": LIMIT,
+    "context_window": COUNT,
+    "temperature": Value(
+        "a number from 0 to 2", lambda value: _is_number(value) and 0 <= value <= 2
+    ),
+    "reasoning": one_of("off", "low", "medium", "high", "max"),
+}
+_ROUTES = Table(dict.fromkeys(PURPOSES, REFERENCE))
+
+SCHEMA = Table(
+    {
+        "schema_version": Value(
+            str(SCHEMA_VERSION), lambda value: value == SCHEMA_VERSION
+        ),
+        "routing": Table({"default_provider": TEXT, "profile": TEXT}),
+        "privacy": Table(
+            {
+                "mode": one_of("local-only", "local-first", "cloud-allowed"),
+                "allow_cloud": FLAG,
+                "scan_secrets": one_of("block", "redact"),
+                "audit_log": FLAG,
+                "confirm_above_tokens": COUNT,
+            }
+        ),
+        "general": Table({"request_timeout": SECONDS, "show_thoughts": FLAG}),
+        "rag": Table({"index_backend": one_of("faiss", "linear")}),
+        "providers": Named(
+            Table(
+                {
+                    "type": one_of(*PROVIDER_TYPES),
+                    "preset": TEXT,
+                    "base_url": ADDRESS,
+                    "api_key": KEY,
+                    "locality": one_of("local", "lan", "cloud"),
+                    "models": Table(dict.fromkeys(PURPOSES, TEXT)),
+                    "keep_alive": DURATION,
+                    "request_timeout": SECONDS,
+                    "binary": TEXT,
+                    "accept_terms": FLAG,
+                    **_OPTIONS,
+                }
+            )
+        ),
+        "models": _ROUTES,
+        "profiles": Named(_ROUTES),
+        "aliases": Named(REFERENCE),
+        "options": Table(dict.fromkeys(GENERATION_PURPOSES, Table(_OPTIONS))),
+        "model_options": Named(Table(_OPTIONS)),
+    }
+)
+
+# Accepted, but nothing reads them yet: whoever sets one must be told.
+_INACTIVE = (
+    ("privacy", "scan_secrets"),
+    ("privacy", "audit_log"),
+    ("privacy", "confirm_above_tokens"),
+    ("options", "*", "reasoning"),
+    ("model_options", "*", "reasoning"),
+    ("providers", "*", "reasoning"),
+)
+
+
+def find_problems(data: Any, node: Node, path: KeyPath = ()) -> Iterator[Problem]:
+    """Compare *data* with what *node* allows."""
+    if isinstance(node, Value):
+        if not node.accepts(data):
+            yield Problem(path, f"It must be {node.expected}.")
+        return
+    if not isinstance(data, dict):
+        yield Problem(path, "It must be a table.")
+        return
+    for key, value in data.items():
+        if isinstance(node, Named):
+            yield from find_problems(value, node.item, (*path, key))
+        elif key in node.keys:
+            yield from find_problems(value, node.keys[key], (*path, key))
+        else:
+            close = get_close_matches(key, node.keys, n=1)
+            hint = f" Did you mean {close[0]}?" if close else ""
+            yield Problem(
+                (*path, key), f"There is no such setting.{hint}", unknown=True
+            )
+
+
+def find_inactive(data: Mapping[str, Any]) -> list[str]:
+    """List the settings of *data* that this version accepts without using them."""
+    return [
+        format_path(path)
+        for path, _ in walk(data)
+        if any(
+            len(path) == len(pattern)
+            and all(p in ("*", k) for p, k in zip(pattern, path))
+            for pattern in _INACTIVE
+        )
+    ]
+
+
+def walk(data: Mapping[str, Any], path: KeyPath = ()) -> Iterator[tuple[KeyPath, Any]]:
+    """Go through every single value of nested tables."""
+    for key, value in data.items():
+        if isinstance(value, dict):
+            yield from walk(value, (*path, key))
+        else:
+            yield (*path, key), value
+
+
+# ── Where a setting is ───────────────────────────────────────────────────────
+
+_KEY = r"""(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')"""
+_KEYS = rf"{_KEY}(?:[ \t]*\.[ \t]*{_KEY})*"
+_HEADER = re.compile(rf"[ \t]*\[\[?[ \t]*({_KEYS})[ \t]*\]")
+_ENTRY = re.compile(rf"[ \t]*({_KEYS})[ \t]*=[ \t]*(\"\"\"|''')?")
+
+
+def format_path(path: KeyPath) -> str:
+    """Write a path as TOML does: ``providers.hf.api_key``."""
+    return ".".join(map(format_key, path))
+
+
+def find_line(text: str, path: KeyPath) -> int | None:
+    """Return the line that sets *path*, or else the closest table around it.
+
+    ``tomllib`` does not keep positions. This reads the usual layouts, which is enough to
+    point at a mistake: a file that spreads one value over several lines still works.
+    """
+    best, line_of_best = 0, None
+    table: KeyPath = ()
+    inside = ""  # the quotes that will end a multi-line text
+    for number, line in enumerate(text.splitlines(), 1):
+        if inside:
+            inside = "" if inside in line else inside
+            continue
+        header, entry = _HEADER.match(line), _ENTRY.match(line)
+        if header:
+            table = here = _split(header[1])
+        elif entry:
+            here = (*table, *_split(entry[1]))
+            quotes = entry[2] or ""
+            inside = "" if quotes in line[entry.end() :] else quotes
+        else:
+            continue
+        if len(here) > best and path[: len(here)] == here:
+            best, line_of_best = len(here), number
+    return line_of_best
+
+
+def _split(dotted: str) -> KeyPath:
+    """Read a dotted key. TOML itself knows best how to unquote its parts."""
+    keys: list[str] = []
+    node: Any = tomllib.loads(f"{dotted} = 0")
+    while isinstance(node, dict):
+        [(key, node)] = node.items()
+        keys.append(key)
+    return tuple(keys)

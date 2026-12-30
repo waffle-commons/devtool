@@ -1,0 +1,106 @@
+"""What a configuration says, once read and checked (RFC 028 §5)."""
+
+from dataclasses import dataclass, field
+from typing import Any, Literal, Mapping
+
+from ..interfaces import GenerationOptions
+from .providers import PRESETS, ProviderConfig
+
+PURPOSES = ("default", "fast", "coding", "review", "embedding")
+GENERATION_PURPOSES = PURPOSES[:-1]
+
+BUILTIN_PROVIDER = "ollama"
+# For local models on ordinary hardware: enough context for the task, no endless answer.
+BUILTIN_OPTIONS: Mapping[str, GenerationOptions] = {
+    "default": GenerationOptions(max_output_tokens=4096, context_window=8192),
+    "fast": GenerationOptions(max_output_tokens=512, context_window=4096),
+    "coding": GenerationOptions(max_output_tokens=4096, context_window=8192),
+    "review": GenerationOptions(max_output_tokens=4096, context_window=12288),
+}
+
+PrivacyMode = Literal["local-only", "local-first", "cloud-allowed"]
+
+
+@dataclass(frozen=True)
+class RouteConfig:
+    """A model of a given provider, written ``{ provider = "x", model = "y" }``."""
+
+    provider: str
+    model: str
+
+
+# A name to look up (alias, provider, "provider/model", model), or the explicit form.
+ModelRef = str | RouteConfig
+
+
+def to_ref(value: Any) -> ModelRef:
+    """Read a reference as the config files write it."""
+    if isinstance(value, dict):
+        return RouteConfig(value["provider"], value["model"])
+    return str(value)
+
+
+@dataclass(frozen=True)
+class PrivacyConfig:
+    """What may leave this machine.
+
+    ``local_only_by`` names the file or variable that allows local models only. It wins
+    over everything else.
+    """
+
+    mode: PrivacyMode = "local-first"
+    allow_cloud: bool = False
+    local_only_by: str = ""
+
+    @property
+    def cloud_allowed(self) -> bool:
+        """Whether the user agreed to send code to cloud providers."""
+        consent = self.allow_cloud or self.mode == "cloud-allowed"
+        return consent and not self.local_only_by
+
+
+@dataclass(frozen=True)
+class Selection:
+    """What one source, such as the command line, asks to use instead of the config.
+
+    For a given purpose, ``models`` wins over ``model``, then ``provider``, then
+    ``profile``.
+    """
+
+    source: Literal["flags", "env", "repo", "global"]
+    models: Mapping[str, str] = field(default_factory=dict)
+    model: str = ""
+    provider: str = ""
+    profile: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.models or self.model or self.provider or self.profile)
+
+
+@dataclass(frozen=True)
+class Config:
+    """The merged configuration. Without any file, everything runs on a local Ollama.
+
+    ``warnings`` are for the user. ``origins`` maps the path of each setting to the file
+    it comes from, and ``project_files`` are those that belong to a project.
+    """
+
+    providers: Mapping[str, ProviderConfig] = field(default_factory=dict)
+    default_provider: str = BUILTIN_PROVIDER
+    profile: str = ""
+    models: Mapping[str, ModelRef] = field(default_factory=dict)
+    profiles: Mapping[str, Mapping[str, ModelRef]] = field(default_factory=dict)
+    aliases: Mapping[str, ModelRef] = field(default_factory=dict)
+    options: Mapping[str, GenerationOptions] = field(default_factory=dict)
+    model_options: Mapping[str, GenerationOptions] = field(default_factory=dict)
+    privacy: PrivacyConfig = PrivacyConfig()
+    show_thoughts: bool = True
+    request_timeout: float = 300
+    index_backend: str = "faiss"
+    warnings: tuple[str, ...] = ()
+    origins: Mapping[tuple[str, ...], str] = field(default_factory=dict)
+    project_files: tuple[str, ...] = ()
+
+    def provider(self, name: str) -> ProviderConfig | None:
+        """Return the provider called *name*: a declared one, or else a preset."""
+        return self.providers.get(name) or PRESETS.get(name)

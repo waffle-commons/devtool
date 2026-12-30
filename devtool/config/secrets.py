@@ -1,0 +1,69 @@
+"""API keys, looked up only when a provider is used (RFC 028 §5).
+
+A missing key must not break the commands that do not need it.
+"""
+
+import os
+
+from ..errors import ConfigError
+from .providers import ProviderConfig
+
+_ENV = "ENV:"
+_KEYCHAIN = "KEYCHAIN:"
+
+
+def is_key_reference(key: str) -> bool:
+    """Tell whether *key* only says where the key is."""
+    return key.startswith((_ENV, _KEYCHAIN))
+
+
+def resolve_key(provider: ProviderConfig) -> str:
+    """Return the API key of *provider*, or an empty string if it has none.
+
+    Raises:
+        ConfigError: If the key is not where the config says.
+    """
+    key = provider.api_key
+    if key.startswith(_ENV):
+        variable = key.removeprefix(_ENV)
+        value = os.environ.get(variable, "").strip()
+        if value:
+            return value
+        raise _missing(
+            provider, f"the variable {variable} is not set", f"export {variable}=…"
+        )
+    if key.startswith(_KEYCHAIN):
+        service, _, account = key.removeprefix(_KEYCHAIN).partition("/")
+        return _read_keychain(provider, service, account)
+    return key
+
+
+def _read_keychain(provider: ProviderConfig, service: str, account: str) -> str:
+    try:
+        import keyring
+    except ImportError:
+        raise _missing(
+            provider,
+            "reading the keychain needs an optional package",
+            "pip install 'devtool[keyring]'",
+        ) from None
+    try:
+        value = keyring.get_password(service, account)
+    except Exception as error:  # each backend of keyring has its own errors
+        reason = f"the keychain cannot be read ({type(error).__name__})"
+        raise _missing(provider, reason, f"keyring get {service} {account}") from None
+    if value:
+        return str(value)
+    raise _missing(
+        provider,
+        f"the keychain has no entry for {service}/{account}",
+        f"keyring set {service} {account}",
+    )
+
+
+def _missing(provider: ProviderConfig, reason: str, command: str) -> ConfigError:
+    return ConfigError(
+        f"{provider.name} needs an API key, and {reason}.",
+        provider_name=provider.name,
+        hint=f"Try: {command}",
+    )

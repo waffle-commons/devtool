@@ -53,6 +53,20 @@ _SOURCE_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 
+def find_repo_root(path: Path) -> Path | None:
+    """Return the root of the git repository around *path*, or None."""
+    folders = [path, *path.parents]
+    return next((folder for folder in folders if (folder / ".git").exists()), None)
+
+
+def short_path(path: Path) -> str:
+    """Write *path* for a message: from the current folder, or from ``~``."""
+    for base, prefix in ((Path.cwd(), Path()), (Path.home(), Path("~"))):
+        if path.is_relative_to(base):
+            return str(prefix / path.relative_to(base))
+    return str(path)
+
+
 def is_ignored_path(path: Path, root: Path) -> bool:
     """Return True if *path* lives inside an ignored directory relative to *root*.
 

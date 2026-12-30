@@ -1,0 +1,451 @@
+"""Tests for the config format from before RFC 028: it must keep working."""
+
+import tomllib
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from devtool.config.legacy import is_legacy
+from devtool.config.loader import load_config
+from devtool.config.model import PURPOSES, Config, PrivacyConfig
+from devtool.config.references import config_route
+from devtool.errors import ConfigError
+from devtool.interfaces import GenerationOptions
+
+OLD = "is in the old format. It still works; `devtool config migrate` converts it."
+
+
+def _routes(config: Config) -> dict[str, str]:
+    found = {}
+    for purpose in PURPOSES:
+        provider, model, _ = config_route(purpose, config)
+        found[purpose] = f"{provider.type} {provider.base_url} {model}"
+    return found
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[ollama]", True),
+        ("[inference]", True),
+        ("schema_version = 1\n[models]\nfast = 'x'", True),
+        ("schema_version = 2\n[models]\nfast = 'mistral'", False),
+        ("[models]\nfast = {endpoint = 'http://h', model = 'x'}", True),
+        ("[models]\nfast = {model = 'x'}", True),
+        ("[models]\nfast = 'mistral'", True),
+        # These mean the same in both formats, or make sense only in the new one.
+        ("[models]\nfast = 'x'", False),
+        ("[models]\nfast = 'ollama'", False),
+        ("[models]\nfast = 'claude/x'", False),
+        ("[models]\nfast = {provider = 'ollama', model = 'x'}", False),
+        ("[models]\nfast = 'mistral'\n[options.fast]", False),
+        ("[privacy]\nmode = 'local-only'", False),
+        ("models = 1", False),
+        ("", False),
+    ],
+)
+def test_is_legacy(text: str, expected: bool) -> None:
+    assert is_legacy(tomllib.loads(text)) is expected
+
+
+# ── The examples that devtool shipped (.devtool.toml.example) ────────────────
+
+EXAMPLE_1 = """
+[inference.default]
+provider = "ollama"
+endpoint = "http://localhost:11434"
+[ollama]
+request_timeout = 300
+show_thoughts = true
+keep_alive = "10m"
+index_backend = "faiss"
+[models]
+default   = "gemma3n:e4b"
+coding    = "qwen3-coder:latest"
+fast      = "qwen3.5:0.8b"
+review    = "qwen3-coder:latest"
+embedding = "nomic-embed-text:latest"
+"""
+EXAMPLE_2 = """
+[inference.default]
+provider = "ollama"
+endpoint = "http://192.168.1.100:11434"
+keep_alive = "10m"
+[models]
+default   = "gemma3n:e4b"
+fast      = "qwen3.5:0.8b"
+embedding = "nomic-embed-text:latest"
+"""
+EXAMPLE_3 = """
+[inference.default]
+provider = "openai"
+endpoint = "http://localhost:8000"
+api_key = "ENV:OPENAI_API_KEY"
+[models]
+default   = "meta-llama/Llama-2-7b-chat"
+coding    = "meta-llama/CodeLlama-34b-Instruct"
+fast      = "mistral-7b-instruct"
+embedding = "sentence-transformers/all-minilm-l6-v2"
+"""
+EXAMPLE_4 = """
+[inference.default]
+provider = "openai"
+endpoint = "https://api.openai.com/v1"
+api_key = "ENV:OPENAI_API_KEY"
+[inference.embedding]
+provider = "ollama"
+endpoint = "http://localhost:11434"
+keep_alive = "10m"
+[models]
+default   = "gpt-4-turbo"
+fast      = "gpt-3.5-turbo"
+embedding = "nomic-embed-text:latest"
+"""
+RFC_017 = """
+[inference.default]
+provider = "ollama"
+endpoint = "http://localhost:11434"
+[models]
+default = "gemma3n:e4b"
+review = { provider = "ollama", endpoint = "http://ai-server.internal.corp:11434", model = "qwen3-coder:72b" }
+"""
+
+
+def _all(prefix: str, default: str, **others: str) -> dict[str, str]:
+    routes = dict.fromkeys(PURPOSES, f"{prefix} {default}")
+    routes["embedding"] = "ollama http://localhost:11434 nomic-embed-text"
+    return {**routes, **others}
+
+
+@pytest.mark.parametrize(
+    ("text", "routes", "privacy"),
+    [
+        pytest.param(
+            EXAMPLE_1,
+            {
+                "default": "ollama http://localhost:11434 gemma3n:e4b",
+                "fast": "ollama http://localhost:11434 qwen3.5:0.8b",
+                "coding": "ollama http://localhost:11434 qwen3-coder:latest",
+                "review": "ollama http://localhost:11434 qwen3-coder:latest",
+                "embedding": "ollama http://localhost:11434 nomic-embed-text:latest",
+            },
+            PrivacyConfig(),
+            id="local ollama",
+        ),
+        pytest.param(
+            EXAMPLE_2,
+            _all(
+                "ollama http://192.168.1.100:11434",
+                "gemma3n:e4b",
+                fast="ollama http://192.168.1.100:11434 qwen3.5:0.8b",
+                embedding="ollama http://192.168.1.100:11434 nomic-embed-text:latest",
+            ),
+            PrivacyConfig(),
+            id="remote ollama",
+        ),
+        pytest.param(
+            EXAMPLE_3,
+            _all(
+                "openai_compat http://localhost:8000/v1",
+                "meta-llama/Llama-2-7b-chat",
+                coding="openai_compat http://localhost:8000/v1 "
+                "meta-llama/CodeLlama-34b-Instruct",
+                fast="openai_compat http://localhost:8000/v1 mistral-7b-instruct",
+                embedding="openai_compat http://localhost:8000/v1 "
+                "sentence-transformers/all-minilm-l6-v2",
+            ),
+            PrivacyConfig(),
+            id="openai-compatible server",
+        ),
+        pytest.param(
+            EXAMPLE_4,
+            _all(
+                "openai_compat https://api.openai.com/v1",
+                "gpt-4-turbo",
+                fast="openai_compat https://api.openai.com/v1 gpt-3.5-turbo",
+                embedding="ollama http://localhost:11434 nomic-embed-text:latest",
+            ),
+            # Its author named the cloud endpoint: that was the consent.
+            PrivacyConfig(allow_cloud=True),
+            id="mixed providers",
+        ),
+        pytest.param(
+            RFC_017,
+            _all(
+                "ollama http://localhost:11434",
+                "gemma3n:e4b",
+                review="ollama http://ai-server.internal.corp:11434 qwen3-coder:72b",
+            ),
+            PrivacyConfig(),
+            id="review on a remote ollama",
+        ),
+    ],
+)
+def test_the_documented_setups_work_as_written(
+    user_file: Path, text: str, routes: dict[str, str], privacy: PrivacyConfig
+) -> None:
+    user_file.write_text(text)
+    config = load_config()
+    assert _routes(config) == routes
+    assert config.privacy == privacy
+    assert config.warnings == (f"~/.devtool.toml {OLD}",)
+
+
+def test_a_server_that_people_run_themselves_is_not_the_cloud(user_file: Path) -> None:
+    """Its name alone cannot tell, and an Ollama server is seldom someone else's."""
+    user_file.write_text(RFC_017)
+    provider, _, _ = config_route("review", load_config())
+    assert (provider.locality, provider.keep_alive) == ("lan", None)
+    user_file.write_text("[ollama]\nendpoint = 'https://ollama.com'")
+    config = load_config()
+    assert config_route("review", config)[0].locality == "cloud"
+    assert config.privacy.allow_cloud
+
+
+# ── Every old setting ────────────────────────────────────────────────────────
+
+
+def test_the_settings_of_ollama(user_file: Path) -> None:
+    user_file.write_text("""
+[ollama]
+endpoint = "http://gpu.lan:11434/"
+request_timeout = "900"
+show_thoughts = false
+index_backend = "linear"
+keep_alive = -1
+num_ctx = 1
+num_ctx_fast = 2
+num_ctx_coding = 3
+num_ctx_review = 4
+num_predict_default = 5
+num_predict_fast = -1
+num_predict_coding = 7
+num_predict_review = "8"
+""")
+    config = load_config()
+    assert config.options == {
+        "default": GenerationOptions(context_window=1, max_output_tokens=5),
+        "fast": GenerationOptions(context_window=2, max_output_tokens=-1),
+        "coding": GenerationOptions(context_window=3, max_output_tokens=7),
+        "review": GenerationOptions(context_window=4, max_output_tokens=8),
+    }
+    assert (config.request_timeout, config.show_thoughts) == (900, False)
+    assert config.index_backend == "linear"
+    assert config.providers["ollama"].keep_alive == -1
+    assert set(_routes(config).values()) == {
+        "ollama http://gpu.lan:11434 gemma4",
+        "ollama http://gpu.lan:11434 nomic-embed-text",
+    }
+
+
+def test_misplaced_settings_count_now(user_file: Path) -> None:
+    """The old example put them there, and the old loader never read them."""
+    user_file.write_text("""
+[inference]
+request_timeout = 900
+show_thoughts = false
+index_backend = "linear"
+[inference.default]
+keep_alive = "1h"
+""")
+    config = load_config()
+    assert (config.request_timeout, config.show_thoughts) == (900, False)
+    assert config.index_backend == "linear"
+    assert config.providers["ollama"].keep_alive == "1h"
+
+
+def test_the_section_that_was_read_wins_over_misplaced_settings(
+    user_file: Path,
+) -> None:
+    user_file.write_text("""
+[inference]
+request_timeout = 900
+[inference.default]
+endpoint = "http://a.lan:1"
+keep_alive = "1h"
+[ollama]
+request_timeout = 5
+endpoint = "http://b.lan:2"
+keep_alive = "2h"
+""")
+    config = load_config()
+    assert config.request_timeout == 5
+    ollama = config.providers["ollama"]
+    assert (ollama.base_url, ollama.keep_alive) == ("http://b.lan:2", "2h")
+
+
+def test_routes_to_several_servers(user_file: Path) -> None:
+    user_file.write_text("""
+[inference.default]
+endpoint = "http://localhost:11434"
+[models]
+default = "small"
+fast = { model = "tiny" }
+coding = { provider = "openai", endpoint = "http://localhost:8000/v1/", api_key = "ENV:A", model = "a" }
+review = { provider = "openai", endpoint = "http://localhost:8000", api_key = "ENV:B", model = "b" }
+embedding = { endpoint = "http://10.0.0.9:11434", model = "embed" }
+""")
+    config = load_config()
+    keys = {name: provider.api_key for name, provider in config.providers.items()}
+    assert keys == {
+        "ollama": "",
+        "localhost-8000": "ENV:A",
+        "localhost-8000-2": "ENV:B",
+        "ollama-10-0-0-9": "",
+    }
+    assert _routes(config) == {
+        "default": "ollama http://localhost:11434 small",
+        "fast": "ollama http://localhost:11434 tiny",
+        "coding": "openai_compat http://localhost:8000/v1 a",
+        "review": "openai_compat http://localhost:8000/v1 b",
+        "embedding": "ollama http://10.0.0.9:11434 embed",
+    }
+
+
+def test_a_default_model_elsewhere_serves_every_task(user_file: Path) -> None:
+    user_file.write_text("""
+[models]
+default = { provider = "openai", endpoint = "http://localhost:8000", model = "big" }
+fast = { model = "tiny" }
+""")
+    routes = _routes(load_config())
+    assert routes["review"] == routes["coding"] == routes["default"]
+    assert routes["default"] == "openai_compat http://localhost:8000/v1 big"
+    assert routes["fast"] == "ollama http://localhost:11434 tiny"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "root"),
+    [
+        ("http://localhost:8000", "http://localhost:8000/v1"),
+        ("http://localhost:8000/v1/", "http://localhost:8000/v1"),
+        ("https://api.groq.com/openai", "https://api.groq.com/openai/v1"),
+        ("https://h/v1beta/openai", "https://h/v1beta/openai"),
+    ],
+)
+def test_v1_is_added_once(user_file: Path, endpoint: str, root: str) -> None:
+    """The old client always added it, so the documented ``…/v1`` could not work."""
+    user_file.write_text(
+        f"[inference.default]\nprovider = 'openai'\nendpoint = '{endpoint}'"
+    )
+    [provider] = load_config().providers.values()
+    assert provider.base_url == root
+
+
+def test_an_endpoint_in_a_variable(
+    user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_file.write_text("[inference.default]\nendpoint = 'ENV:OLLAMA_URL'")
+    monkeypatch.setenv("OLLAMA_URL", "http://gpu.lan:11434")
+    assert _routes(load_config())["fast"] == "ollama http://gpu.lan:11434 gemma4"
+
+
+def test_old_consent_does_not_beat_local_only(user_file: Path) -> None:
+    user_file.write_text(EXAMPLE_4 + "[privacy]\nmode = 'local-only'")
+    config = load_config()
+    assert not config.privacy.cloud_allowed
+    assert config.privacy.local_only_by == "~/.devtool.toml"
+
+
+# ── Mistakes in an old file ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("[ollama]\nrequest_timeout = 'soon'", "line 2, ollama.request_timeout: It"),
+        ("[ollama]\nnum_ctx_fast = 0", "ollama.num_ctx_fast: It must be a whole"),
+        ("[ollama]\nnum_predict_fast = true", "or -1 for no limit"),
+        ("[ollama]\nendpoint = 'gpu:11434'", "ollama.endpoint: It must be an address"),
+        ("[ollama]\nendpoint = 'http://h/v1'", "does not end in /v1"),
+        ("[inference.default]\nprovider = 'azure'", '"ollama" or "openai"'),
+        ("[inference.default]\nprovider = 'openai'", "openai needs an endpoint"),
+        ("[models]\nfast = {provider = 'openai', endpoint = 'http://h'}", "a model"),
+        ("[models]\nfast = {endpoint = 1}", "models.fast.endpoint: It must be"),
+        ("[ollama]\n[models]\nfast = 1", "models.fast: It must be a text"),
+        ("ollama = 1", "ollama: It must be a table"),
+        ("[ollama]\n[providers.x]\ntype = 'ollama'", "[ollama] is in the old format"),
+    ],
+)
+def test_mistakes_stop_the_command(user_file: Path, text: str, message: str) -> None:
+    user_file.write_text(text)
+    with pytest.raises(ConfigError) as caught:
+        load_config()
+    assert message in caught.value.message
+
+
+def test_what_the_old_loader_ignored_is_only_reported(user_file: Path) -> None:
+    """Such a file works today, so it must not stop working. RFC 017 has one."""
+    user_file.write_text("""
+[ollama]
+modle = "x"
+[models]
+architecture = { provider = "openai", endpoint = "http://h", model = "x" }
+[models.fast]
+model = "tiny"
+temperature = 1
+""")
+    config = load_config()
+    assert _routes(config)["fast"] == "ollama http://localhost:11434 tiny"
+    assert config.warnings == (
+        "~/.devtool.toml, line 3: ollama.modle is ignored. There is no such setting.",
+        "~/.devtool.toml, line 5: models.architecture is ignored. "
+        "There is no such setting.",
+        "~/.devtool.toml, line 8: models.fast.temperature is ignored. "
+        "There is no such setting.",
+        f"~/.devtool.toml {OLD}",
+    )
+
+
+# ── The old file of a project ────────────────────────────────────────────────
+
+
+def test_an_old_project_file_still_chooses_all_models(
+    project: Path, user_file: Path
+) -> None:
+    """It replaced the user's file. The models it does not list had its default one."""
+    user_file.write_text("[models]\nreview = 'mine'\nembedding = 'mine'")
+    (project / ".devtool.toml").write_text(
+        "[inference.default]\nendpoint = 'http://localhost:11434'\n"
+        "[models]\ndefault = 'theirs'\nfast = 'tiny'"
+    )
+    config = load_config()
+    assert _routes(config) == {
+        "default": "ollama http://localhost:11434 theirs",
+        "fast": "ollama http://localhost:11434 tiny",
+        "coding": "ollama http://localhost:11434 theirs",
+        "review": "ollama http://localhost:11434 theirs",
+        "embedding": "ollama http://localhost:11434 mine",
+    }
+    assert config.warnings == (f".devtool.toml {OLD}",)
+
+
+def test_an_old_project_file_that_names_my_own_servers(
+    project: Path, user_file: Path
+) -> None:
+    """Both files are often copies of the same example. Nothing needs trust then."""
+    user_file.write_text(EXAMPLE_3)
+    (project / ".devtool.toml").write_text(EXAMPLE_3.replace("7b-chat", "70b-chat"))
+    config = load_config()
+    assert _routes(config)["default"].endswith(
+        "http://localhost:8000/v1 " + "meta-llama/Llama-2-70b-chat"
+    )
+    assert [w for w in config.warnings if OLD not in w] == []
+
+
+def test_an_old_project_file_cannot_move_the_work(
+    project: Path, user_file: Path
+) -> None:
+    user_file.write_text(EXAMPLE_1)
+    before = load_config()
+    (project / ".devtool.toml").write_text(EXAMPLE_4)
+    after = load_config()
+    assert _routes(after) == _routes(before)
+    assert replace(after, warnings=(), project_files=(), models={}, origins={}) == (
+        replace(before, warnings=(), models={}, origins={})
+    )
+    [refusal] = [w for w in after.warnings if "not trusted" in w]
+    assert "providers.openai" in refusal
+    assert "models.default (the project defines openai itself)" not in refusal
+    assert "models.default (openai is not one of your providers)" in refusal
