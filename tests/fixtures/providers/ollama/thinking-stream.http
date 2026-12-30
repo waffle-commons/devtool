@@ -1,0 +1,21 @@
+HTTP/1.1 200 OK
+Content-Type: application/x-ndjson
+Transfer-Encoding: chunked
+
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:43:59.841043Z","message":{"role":"assistant","content":"","thinking":"Thinking"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:43:59.959244Z","message":{"role":"assistant","content":"","thinking":" Process"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:00.078544Z","message":{"role":"assistant","content":"","thinking":":"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:00.321986Z","message":{"role":"assistant","content":"","thinking":"\n\n1"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:00.452537Z","message":{"role":"assistant","content":"","thinking":"."},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:00.729717Z","message":{"role":"assistant","content":"","thinking":"  **"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.002071Z","message":{"role":"assistant","content":"","thinking":" of"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.115901Z","message":{"role":"assistant","content":"","thinking":" France"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.224318Z","message":{"role":"assistant","content":"","thinking":"."},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.682812Z","message":{"role":"assistant","content":"Paris"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.792509Z","message":{"role":"assistant","content":" is"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:19.904683Z","message":{"role":"assistant","content":" the"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:20.013556Z","message":{"role":"assistant","content":" capital"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:20.136798Z","message":{"role":"assistant","content":" of"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:20.390627Z","message":{"role":"assistant","content":" France"},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:20.509727Z","message":{"role":"assistant","content":"."},"done":false}
+{"model":"qwen3.5:0.8b","created_at":"2026-12-30T09:44:20.619838Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":22830628059,"load_duration":591557881,"prompt_eval_count":28,"prompt_eval_duration":1456534125,"eval_count":163,"eval_duration":20579115393}

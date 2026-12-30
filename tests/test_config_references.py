@@ -295,7 +295,7 @@ def test_a_server_without_an_address_is_nowhere() -> None:
 def test_a_preset_is_as_far_as_what_is_declared_there() -> None:
     """Except for what has a declaration of its own."""
     tunnel = ProviderConfig(
-        "tunnel", "openai_compat", "http://127.0.0.1:8080/x", declared_locality="cloud"
+        "tunnel", "openai_compat", "http://127.0.0.1:9931/x", declared_locality="cloud"
     )
     config = Config(providers={"tunnel": tunnel})
     for name, locality in (("llamacpp", "cloud"), ("vllm", "local")):

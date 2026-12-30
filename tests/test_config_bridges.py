@@ -167,7 +167,14 @@ def test_the_program_does_not_depend_on_the_folder(
 
 
 @pytest.mark.parametrize(
-    "setting", ['base_url = "https://example.com"', 'api_key = "ENV:SOME_KEY"']
+    "setting",
+    [
+        'base_url = "https://example.com"',
+        'api_key = "ENV:SOME_KEY"',
+        'auth_header = "api-key"',
+        'auth_scheme = "Token"',
+        'extra_headers = { X-Team = "ENV:SOME_KEY" }',
+    ],
 )
 def test_a_bridge_has_neither_an_address_nor_a_key(
     user_file: Path, setting: str

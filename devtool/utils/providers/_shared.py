@@ -1,12 +1,35 @@
 """What every HTTP adapter does the same way."""
 
+from functools import cached_property
 from typing import Any, Callable, Iterable, Iterator
 
-from ...interfaces import StreamEvent
+from ...interfaces import Capabilities, StreamEvent
 from ...stream import split_thinking
 from ..http_transport import HttpTransport
 
 Convert = Callable[[dict[str, Any]], list[StreamEvent] | None]
+
+
+class AskedCapabilities(Capabilities):
+    """What a model can do, when only its server knows how much it can read.
+
+    The server is asked once, when something reads ``max_context``.
+
+    Args:
+        ask: Returns the context window in tokens, or None if the server does not tell.
+        known: The other capabilities.
+    """
+
+    def __init__(self, ask: Callable[[], int | None], **known: bool) -> None:
+        super().__init__(**known)
+        del vars(self)["max_context"]  # the property takes the place of the field
+        vars(self)["_ask"] = ask
+
+    @cached_property
+    def max_context(self) -> int | None:
+        """The context window in tokens, or None if nobody knows it."""
+        ask: Callable[[], int | None] = vars(self)["_ask"]
+        return ask()
 
 
 def given(**fields: Any) -> dict[str, Any]:

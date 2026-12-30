@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from ..utils.toml_writer import format_key
 from .model import GENERATION_PURPOSES, PURPOSES
-from .providers import PROVIDER_TYPES
+from .providers import OPTIONAL_FIELDS, PROVIDER_TYPES
 
 SCHEMA_VERSION = 2
 
@@ -57,6 +57,7 @@ Node = Value | Table | Named
 
 _VARIABLE = re.compile(r"ENV:[A-Za-z_][A-Za-z0-9_]*")
 _HOST = re.compile(r"[\w.-]+|[\da-f:.]+(%[\w.-]+)?", re.ASCII | re.IGNORECASE)
+_HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
 # In seconds: 24 days. The system counts the milliseconds, with 31 bits.
 _LONGEST_WAIT = 2**31 // 1000
 
@@ -119,6 +120,15 @@ def _is_key(value: Any) -> bool:
     return not value.startswith("CMD:")
 
 
+def is_header_name(value: Any) -> bool:
+    """Tell whether HTTP allows a header with this name."""
+    return isinstance(value, str) and bool(_HEADER_NAME.fullmatch(value))
+
+
+def _is_list_of_fields(value: Any) -> bool:
+    return isinstance(value, list) and all(name in OPTIONAL_FIELDS for name in value)
+
+
 def _is_program(value: Any) -> bool:
     """Tell whether *value* is a name to look up, or the exact place of a program.
 
@@ -155,6 +165,15 @@ KEY = Value(
     'a reference such as "ENV:MY_API_KEY" or "KEYCHAIN:service/account", or the key '
     "itself. A command is never run",
     _is_key,
+)
+HEADER_NAME = Value('the name of a header, such as "api-key"', is_header_name)
+SCHEME = Value(
+    'a word such as "Bearer", or "" for none',
+    lambda value: value == "" or is_text(value),
+)
+FIELDS = Value(
+    f"a list with some of these: {json.dumps(OPTIONAL_FIELDS)[1:-1]}",
+    _is_list_of_fields,
 )
 PROGRAM = Value(
     'the name of a program such as "claude", or its absolute path', _is_program
@@ -204,6 +223,10 @@ SCHEMA = Table(
                     "models": Table(dict.fromkeys(PURPOSES, TEXT)),
                     "keep_alive": DURATION,
                     "request_timeout": SECONDS,
+                    "auth_header": HEADER_NAME,
+                    "auth_scheme": SCHEME,
+                    "extra_headers": Named(KEY),
+                    "supports": FIELDS,
                     "binary": PROGRAM,
                     "accept_terms": FLAG,
                     **_OPTIONS,

@@ -5,12 +5,20 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/generate",
+      "url": "http://ollama.test:11434/api/chat",
       "authorization": null,
       "json": {
         "model": "m-review",
-        "prompt": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n",
-        "system": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
+          }
+        ],
         "stream": true,
         "options": {
           "num_ctx": 12000,

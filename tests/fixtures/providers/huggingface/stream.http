@@ -1,0 +1,20 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Transfer-Encoding: chunked
+
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":"The capital"},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":" of France"},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":" is Paris"},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":"."},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop","native_finish_reason":"stop","logprobs":null}]}
+
+data: {"id":"gen-made-up","object":"chat.completion.chunk","created":1798624000,"model":"openai/gpt-oss-120b","provider":"Made Up","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null,"native_finish_reason":null,"logprobs":null}],"usage":{"prompt_tokens":26,"completion_tokens":8,"total_tokens":34}}
+
+data: [DONE]
+

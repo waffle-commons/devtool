@@ -1,0 +1,4 @@
+HTTP/1.1 502 Bad Gateway
+Content-Type: application/json
+
+{"error":{"code":502,"message":"Provider returned error","metadata":{"error_type":"provider_unavailable"}}}

@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"Paris is the largest city in France and its capital.","reasoning_content":"The capital of France is Paris.\n"}}],"created":1798624080,"model":"qwen2.5-coder:3b","system_fingerprint":"b13171-88405c1af","object":"chat.completion","usage":{"completion_tokens":24,"prompt_tokens":29,"total_tokens":53,"prompt_tokens_details":{"cached_tokens":28}},"id":"chatcmpl-zuPI0ZiScJ0tYwBQZjeoh8huaOw3IGRf","timings":{"cache_n":28,"prompt_n":1,"prompt_ms":145.883,"prompt_per_token_ms":145.883,"prompt_per_second":6.854808305285742,"predicted_n":24,"predicted_ms":123677.136,"predicted_per_token_ms":5377.266782608695,"predicted_per_second":0.18596808386636637}}

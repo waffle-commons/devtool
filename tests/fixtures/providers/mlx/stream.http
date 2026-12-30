@@ -1,0 +1,20 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Transfer-Encoding: chunked
+
+: keepalive 0/26
+
+: keepalive 26/26
+
+data: {"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion.chunk","model":"default_model","created":1798624000,"choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":"The capital"}}]}
+
+data: {"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion.chunk","model":"default_model","created":1798624000,"choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":" of France"}}]}
+
+data: {"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion.chunk","model":"default_model","created":1798624000,"choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":" is Paris"}}]}
+
+data: {"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion.chunk","model":"default_model","created":1798624000,"choices":[{"index":0,"finish_reason":"stop","delta":{"role":"assistant","content":"."}}]}
+
+data: {"id":"chatcmpl-made-up","system_fingerprint":"made-up","object":"chat.completion","model":"default_model","created":1798624000,"choices":[],"usage":{"prompt_tokens":26,"completion_tokens":8,"total_tokens":34,"prompt_tokens_details":{"cached_tokens":0}}}
+
+data: [DONE]
+

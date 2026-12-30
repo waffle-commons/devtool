@@ -54,6 +54,8 @@ def hide_secrets(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _hide(setting: str, value: Any) -> Any:
+    if setting == "extra_headers":
+        return {name: _hide("api_key", header) for name, header in value.items()}
     if setting == "api_key" and not is_key_reference(value):
         return HIDDEN
     return hide_password(value) if setting == "base_url" else value
@@ -93,6 +95,10 @@ def _list_provider(
         yield (*path, "binary"), provider.binary
     if provider.keep_alive is not None:
         yield (*path, "keep_alive"), provider.keep_alive
+    for setting in ("auth_header", "auth_scheme", "supports"):
+        value = getattr(provider, setting)
+        if value != getattr(ProviderConfig, setting):
+            yield (*path, setting), value
     for purpose, model in provider.models.items():
         yield (*path, "models", purpose), model
     yield from _list_options(path, provider.options)

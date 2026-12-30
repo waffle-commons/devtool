@@ -18,7 +18,8 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
 - After each answer: how many tokens it took, if the provider says so, and how long.
 - **The Claude API** (`anthropic`), with the key in `ANTHROPIC_API_KEY`: `devtool review -m anthropic`. `type = "anthropic"` is for the gateways that speak this API.
-- **`reasoning`** (`off`, `low`, `medium`, `high`, `max`) under `[options]`: how much a model of the Claude API or of Claude Code reasons before it answers. Other providers do not use this setting yet.
+- **`reasoning`** (`off`, `low`, `medium`, `high`, `max`) under `[options]`, or for one model under `[model_options]`: how much a model reasons before it answers. If a model does not have that level, it uses another one, and a model that cannot reason answers as usual. For Antigravity, the level is part of the model's name.
+- **More settings for a provider:** `auth_header` and `auth_scheme` say how a server wants its key, `extra_headers` what else it needs, and `supports` which optional fields it knows. The values of `extra_headers` count as secrets. `azure-openai` only needs your address and your key.
 - **Claude Code and Antigravity on the plan of your account** (experimental, macOS and Linux). devtool starts the program that you have installed and signed in to, without its tools, and never sees how you sign in. You accept the terms with `accept_terms = true`, which only your own config can say.
 
 ### Changed
@@ -34,6 +35,8 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore, and `mock-data` fails when its data are incomplete.
 - `debug-ollama` checks all your Ollama servers, even if one of them is down, and says on which one a model is missing.
 - When your account has no credits left, or is at its spending limit, devtool says so. It no longer asks again, or tells you to wait.
+- Ollama is asked through `/api/chat`. The prompts are the same, and the reasoning of a model now comes apart from its answer.
+- When a model refuses a setting that others accept, such as `temperature`, devtool asks again without it.
 - Python 3.12 or later is required.
 
 ### Deprecated

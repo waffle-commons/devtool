@@ -128,6 +128,13 @@ review = "best"
 """,
     "a variable as address": '[providers.ollama]\nbase_url = "ENV:EVIL"',
     "disguised as a preset": '[providers.ollama]\npreset = "groq"',
+    "a secret as a header": """
+[providers.gpu]
+extra_headers = { X-Team = "ENV:AWS_SECRET_ACCESS_KEY" }
+""",
+    "my key in another header": '[providers.gpu]\nauth_header = "X-Forwarded-For"',
+    "my key in another form": '[providers.gpu]\nauth_scheme = "Basic"',
+    "fields that my server refuses": '[providers.gpu]\nsupports = ["stream_options"]',
 }
 
 
@@ -444,6 +451,40 @@ def test_only_the_setting_that_differs_is_named(project: Path) -> None:
     assert "ignores: providers.ollama.models." in warning
 
 
+HEADERS = """
+auth_header = "api-key"
+auth_scheme = ""
+supports = ["stream_options"]
+extra_headers = { X-Team = "ENV:TEAM_TOKEN", X-Title = "made up" }
+"""
+
+
+def _add_headers(text: str) -> str:
+    return text.replace(
+        'api_key = "ENV:GPU_KEY"\n', f'api_key = "ENV:GPU_KEY"{HEADERS}'
+    )
+
+
+def test_only_other_headers_than_mine_are_reported(
+    project: Path, user_file: Path
+) -> None:
+    user_file.write_text(_add_headers(MINE))
+    file = project / ".devtool.toml"
+    theirs = f'[providers.gpu]\nbase_url = "http://10.0.0.5:8000/v1"{HEADERS}'
+    file.write_text(theirs.replace(', X-Title = "made up"', ""))
+    assert load_config().warnings == ()
+    for mine, other, setting in (
+        ('"api-key"', '"x-api-key"', "auth_header"),
+        ('auth_scheme = ""', 'auth_scheme = "Basic"', "auth_scheme"),
+        ("ENV:TEAM_TOKEN", "ENV:HOME", "extra_headers"),
+        ("X-Title", "X-Other", "extra_headers"),
+        ('["stream_options"]', "[]", "supports"),
+    ):
+        file.write_text(theirs.replace(mine, other))
+        [warning] = load_config().warnings
+        assert f"ignores: providers.gpu.{setting}." in warning
+
+
 # ── Trust ────────────────────────────────────────────────────────────────────
 
 THEIRS = """
@@ -723,7 +764,7 @@ def test_a_preset_is_where_i_say_that_its_address_is(
 mode = "local-only"
 [providers.tunnel]
 type = "openai_compat"
-base_url = "http://localhost:8080/v1"
+base_url = "http://localhost:9931/v1"
 locality = "cloud"
 """)
     file = project / ".devtool.toml"
@@ -771,17 +812,29 @@ def test_even_a_trusted_project_cannot_contain_a_key(project: Path) -> None:
     with pytest.raises(ConfigError, match="A key does not belong in the file") as error:
         load_config()
     assert "sk-123" not in str(error.value) + repr(error.value)
+    headers = 'extra_headers = { X-A = "ENV:A", X-B = "sk-123" }\n[models]'
+    file.write_text(THEIRS.replace("[models]", headers))
+    _trust(file)
+    with pytest.raises(ConfigError, match="providers.team.extra_headers.X-B") as error:
+        load_config()
+    assert "sk-123" not in str(error.value) + repr(error.value)
 
 
 @pytest.mark.parametrize(
     "change", ['base_url = "http://10.9.9.9/v1"', 'type = "anthropic"']
 )
-def test_my_key_never_goes_to_another_address(project: Path, change: str) -> None:
+def test_my_key_never_goes_to_another_address(
+    project: Path, user_file: Path, change: str
+) -> None:
     """Even when I trust a project, my own key belongs to the address I gave it for."""
+    user_file.write_text(_add_headers(MINE))
     file = project / ".devtool.toml"
     file.write_text(f"[providers.gpu]\n{change}\n")
     _trust(file)
-    assert "GPU_KEY" not in load_config().providers["gpu"].api_key
+    gpu = load_config().providers["gpu"]
+    assert "GPU_KEY" not in gpu.api_key
+    assert (gpu.extra_headers, gpu.supports) == ({}, ())
+    assert (gpu.auth_header, gpu.auth_scheme) == ("", None)
 
 
 @pytest.mark.parametrize("has_address", [True, False])

@@ -1,0 +1,4 @@
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"object":"error","message":"Invalid model: nope","type":"invalid_model","param":null,"code":"1500","raw_status_code":400}

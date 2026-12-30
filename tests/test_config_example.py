@@ -56,7 +56,7 @@ def test_the_example_as_it_is(user_file: Path) -> None:
 
 
 def test_all_examples_together(user_file: Path) -> None:
-    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 14
+    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 15
     config = _load(user_file, WITH_EXAMPLES)
     assert config.warnings == ()
     assert _routes(config) == {
@@ -73,6 +73,7 @@ def test_all_examples_together(user_file: Path) -> None:
         "vllm": "local",
         "huggingface": "cloud",
         "groq-work": "cloud",
+        "azure-openai": "cloud",
         "claude": "cloud",
         "agy": "cloud",
     }

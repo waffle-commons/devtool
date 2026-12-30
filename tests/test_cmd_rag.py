@@ -468,7 +468,7 @@ class TestAskCommandErrorHandling:
             assert better.startswith(limit)
             server.script = [
                 reply(body=question),
-                reply(body=b'{"response":"found","done":true}\n'),
+                reply(body=b'{"message":{"content":"found"},"done":true}\n'),
             ]
             result = runner.invoke(app, [*command[:-1], better])
             assert "found" in result.output

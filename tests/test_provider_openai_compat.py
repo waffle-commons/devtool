@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 
+from devtool.config.providers import OPTIONAL_FIELDS
 from devtool.errors import (
     AuthenticationError,
     ModelNotFoundError,
     ProviderResponseError,
+    RequestRefusedError,
 )
 from devtool.interfaces import (
     ChatRequest,
@@ -23,9 +25,10 @@ from devtool.interfaces import (
 from devtool.utils.providers.openai_compat import (
     OpenAICompatEmbeddingModel,
     OpenAICompatLanguageModel,
+    find_context_window,
 )
 
-from .http_fakes import make, reply
+from .http_fakes import make, reply, send
 
 ASK = ChatRequest("be brief", (Message("user", "hello"),))
 URL = "http://localhost:8000/v1"
@@ -45,6 +48,20 @@ def model(*script: Any, url: str = URL, **kwargs: Any):
     return OpenAICompatLanguageModel(http, "gpt", **kwargs), adapter
 
 
+def answer(content: Any = "ok", **more: Any):
+    """A whole answer, as a reply of the server."""
+    return reply(body={"choices": [{"message": {"content": content, **more}}]})
+
+
+def refusal(message: str):
+    return reply(400, {"error": {"message": message, "type": "invalid_request_error"}})
+
+
+def ask(llm: OpenAICompatLanguageModel, **options: Any) -> Completion:
+    request = ChatRequest("s", ASK.messages, GenerationOptions(**options))
+    return llm.complete(request)
+
+
 def text(llm: OpenAICompatLanguageModel) -> str:
     return "".join(e.text for e in llm.stream_events(ASK) if e.kind == "text")
 
@@ -54,7 +71,7 @@ class TestRequest:
     def test_payload_without_options(self, stream):
         body = sse(delta("ok")) if stream else {"choices": []}
         llm, adapter = model(reply(body=body))
-        list(llm.stream_events(ASK)) if stream else llm.complete(ASK)
+        send(llm, ASK, stream)
         assert adapter.sent[0][0].url == f"{URL}/chat/completions"
         assert adapter.payload() == {
             "model": "gpt",
@@ -186,7 +203,7 @@ class TestAnswer:
     def test_an_unknown_format_is_a_typed_error(self, body, stream):
         llm, _ = model(reply(body=sse(body) if stream else body))
         with pytest.raises(ProviderResponseError, match="unexpected format"):
-            list(llm.stream_events(ASK)) if stream else llm.complete(ASK)
+            send(llm, ASK, stream)
 
     def test_a_failure_in_the_middle_of_a_stream(self):
         failure = {"error": {"message": "upstream is gone", "code": 502}}
@@ -201,6 +218,289 @@ class TestAnswer:
         llm, _ = model(reply(404, failure))
         with pytest.raises(ModelNotFoundError):
             llm.complete(ASK)
+
+
+class TestReasoning:
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            [{"reasoning_content": "plan"}, {"content": "ok"}],
+            [{"reasoning": "plan"}, {"content": "ok"}],
+            [{"reasoning": "plan", "reasoning_content": "plan"}, {"content": "ok"}],
+            [
+                {"content": [{"type": "thinking", "thinking": [{"text": "plan"}]}]},
+                {"content": [{"type": "text", "text": "ok"}, {"type": "reference"}]},
+            ],
+        ],
+    )
+    def test_it_comes_apart_from_the_answer(self, parts):
+        expected = [("thinking", "plan"), ("text", "ok"), ("done", "")]
+        body = sse(*({"choices": [{"delta": part}]} for part in parts))
+        llm, _ = model(reply(body=body))
+        assert [(e.kind, e.text) for e in llm.stream_events(ASK)] == expected
+        for part in parts:
+            if isinstance(part.get("content"), str):
+                llm, _ = model(answer(**{**parts[0], **part}))
+                assert llm.complete(ASK) == Completion("ok", "plan")
+
+    def test_a_list_can_hold_the_whole_answer(self):
+        thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "plan"}]}
+        llm, _ = model(answer([thinking, {"type": "text", "text": "ok"}]))
+        assert llm.complete(ASK) == Completion("ok", "plan")
+
+
+class TestOptionalFields:
+    """Some servers refuse a request that has a field they do not know."""
+
+    @pytest.mark.parametrize(
+        ("supports", "stream", "sent"),
+        [
+            ((), True, set()),
+            (("stream_options",), True, {"stream_options"}),
+            (("reasoning_effort",), True, {"reasoning_effort"}),
+            (OPTIONAL_FIELDS, True, set(OPTIONAL_FIELDS)),
+            (OPTIONAL_FIELDS, False, {"reasoning_effort"}),
+        ],
+    )
+    def test_they_only_go_to_servers_that_know_them(self, supports, stream, sent):
+        options = GenerationOptions(reasoning="low")
+        llm, adapter = model(
+            reply(body=sse(delta("ok"))) if stream else answer(),
+            options=options,
+            supports=supports,
+        )
+        send(llm, ASK, stream)
+        found = {k: v for k, v in adapter.payload().items() if k in OPTIONAL_FIELDS}
+        values = {"stream_options": {"include_usage": True}, "reasoning_effort": "low"}
+        assert found == {name: values[name] for name in sent}
+
+    def test_reasoning_is_not_mentioned_unless_it_is_set(self):
+        llm, adapter = model(answer(), supports=OPTIONAL_FIELDS)
+        llm.complete(ASK)
+        assert "reasoning_effort" not in adapter.payload()
+
+    @pytest.mark.parametrize(
+        ("level", "tried"),
+        [("off", ["none", "low"]), ("medium", ["medium"]), ("max", ["max", "high"])],
+    )
+    def test_the_next_best_level_of_reasoning(self, level, tried):
+        """The model decides which levels exist, or that there are none."""
+        complaints = [
+            refusal(f"reasoning_effort does not support '{x}'") for x in tried
+        ]
+        llm, adapter = model(*complaints, answer(), supports=OPTIONAL_FIELDS)
+        assert ask(llm, reasoning=level).text == "ok"
+        sent = [adapter.payload(i).get("reasoning_effort") for i in range(len(tried))]
+        assert sent == tried
+        assert "reasoning_effort" not in adapter.payload()
+
+
+class TestRefusedFields:
+    """What the API has, but not this model. The messages are those of OpenAI."""
+
+    LIMIT = (
+        "Unsupported parameter: 'max_tokens' is not supported with this model. "
+        "Use 'max_completion_tokens' instead."
+    )
+    TEMPERATURE = (
+        "Unsupported value: 'temperature' does not support 0.2 with this model. "
+        "Only the default (1) value is supported."
+    )
+
+    def test_the_other_name_of_the_limit(self):
+        llm, adapter = model(refusal(self.LIMIT), answer(), answer())
+        for _ in range(2):
+            assert ask(llm, max_output_tokens=9).text == "ok"
+        limits = [
+            {k: v for k, v in adapter.payload(i).items() if k.startswith("max_")}
+            for i in range(3)
+        ]
+        assert limits == [
+            {"max_tokens": 9},
+            {"max_completion_tokens": 9},
+            {"max_completion_tokens": 9},  # it remembers
+        ]
+
+    def test_the_older_name_of_the_limit(self):
+        complaint = refusal("Unknown field: max_completion_tokens")
+        llm, adapter = model(
+            complaint, answer(), max_tokens_field="max_completion_tokens"
+        )
+        ask(llm, max_output_tokens=9)
+        assert adapter.payload()["max_tokens"] == 9
+        assert "max_completion_tokens" not in adapter.payload()
+
+    def test_no_limit_if_both_names_are_refused(self):
+        names = ("max_tokens", "max_completion_tokens")
+        llm, adapter = model(*(refusal(f"{n} is unknown") for n in names), answer())
+        assert ask(llm, max_output_tokens=9).text == "ok"
+        assert not {*names} & {*adapter.payload()}
+
+    def test_several_fields_one_after_the_other(self):
+        llm, adapter = model(refusal(self.TEMPERATURE), refusal(self.LIMIT), answer())
+        assert ask(llm, temperature=0.2, max_output_tokens=9).text == "ok"
+        assert "temperature" in adapter.payload(0)
+        assert "temperature" not in adapter.payload()
+        assert adapter.payload()["max_completion_tokens"] == 9
+
+    def test_a_server_that_cannot_stream(self):
+        """GPT4All, for example."""
+        complaint = refusal("'stream' is not supported")
+        llm, adapter = model(complaint, answer("all"), supports=OPTIONAL_FIELDS)
+        assert text(llm) == "all"
+        assert not {"stream", "stream_options"} & {*adapter.payload()}
+
+    @pytest.mark.parametrize(
+        "message", ["content is refused", "the temperature_unit is wrong"]
+    )
+    def test_other_refusals_are_shown(self, message):
+        llm, adapter = model(refusal(message))
+        with pytest.raises(RequestRefusedError, match=message):
+            ask(llm, temperature=0.2)
+        assert len(adapter.sent) == 1
+
+    def test_a_refusal_after_a_part_of_the_answer(self):
+        """Asking again would show that part twice."""
+        error = {"message": self.TEMPERATURE, "type": "invalid_request_error"}
+        llm, adapter = model(reply(body=sse(delta("half"), {"error": error})))
+        request = ChatRequest("s", ASK.messages, GenerationOptions(temperature=0.2))
+        events = llm.stream_events(request)
+        first = next(events)
+        assert first.text == "half"
+        with pytest.raises(RequestRefusedError, match="temperature"):
+            next(events)
+        assert len(adapter.sent) == 1
+
+    def test_a_field_that_cannot_be_left_out(self):
+        complaint = refusal(self.TEMPERATURE)
+        llm, adapter = model(complaint, refusal(self.TEMPERATURE))
+        with pytest.raises(RequestRefusedError, match="temperature"):
+            ask(llm, extra={"temperature": 0.2})
+        assert len(adapter.sent) == 2
+
+
+class TestContextWindow:
+    """There is no standard way to tell it. These are real shapes of answers."""
+
+    LMSTUDIO = {
+        "models": [
+            {"key": "other", "loaded_instances": [], "max_context_length": 1},
+            {
+                "key": "gpt",
+                "loaded_instances": [
+                    {"id": "gpt:2", "config": {"context_length": 4096}}
+                ],
+                "max_context_length": 131072,
+            },
+        ]
+    }
+    NOTHING = {"data": [{"id": "gpt"}]}
+
+    @pytest.mark.parametrize(
+        ("entry", "size"),
+        [
+            ({"max_model_len": 4096}, 4096),  # vLLM, SGLang
+            ({"context_length": 8192}, 8192),  # OpenRouter, xAI
+            ({"context_window": 131072}, 131072),  # Groq, DeepSeek
+            ({"max_context_length": 32768}, 32768),  # Mistral
+            ({"meta": {"n_ctx": 1024, "n_ctx_train": 32768}}, 1024),  # llama.cpp
+        ],
+    )
+    def test_the_list_of_models_tells_it(self, entry, size):
+        listed = [{"id": "other"}, {"id": "gpt", **entry}]
+        llm, adapter = model(reply(body={"data": listed}))
+        assert adapter.sent == []
+        for _ in range(2):
+            assert llm.info.capabilities.max_context == size
+        assert [request.url for request, _ in adapter.sent] == [f"{URL}/models"]
+
+    def test_nobody_is_asked_if_it_is_known(self):
+        llm, adapter = model(max_context=128_000)
+        assert llm.info.capabilities.max_context == 128_000
+        assert adapter.sent == []
+
+    def test_another_name_of_a_model(self):
+        listed = [{"id": "a", "aliases": None}, {"id": "b", "aliases": ["gpt"]}]
+        listed[1]["context_length"] = 8192
+        llm, _ = model(reply(body={"data": listed}))
+        assert llm.info.capabilities.max_context == 8192
+
+    @pytest.mark.parametrize(
+        ("name", "size"),
+        [
+            ("org/m", 24000),  # any of them may get it
+            ("org/m:cheapest", 24000),
+            ("org/m:groq", 131072),
+            ("org/m:unclear", 24000),
+            ("org/other", None),
+            ("org/unknown", None),
+        ],
+    )
+    def test_each_company_has_its_own_limit(self, name, size):
+        """The router of Hugging Face lists the companies that run a model."""
+        companies = [
+            {"provider": "groq", "context_length": 131072},
+            {"provider": "cheap", "context_length": 24000},
+            {"provider": "unclear"},
+        ]
+        listed = [
+            {"id": "org/m", "providers": companies},
+            {"id": "org/other", "providers": [{"provider": "unclear"}]},
+        ]
+        http, _, _ = make(reply(body={"data": listed}), url="https://hub.example/v1")
+        assert find_context_window(http, name) == size
+
+    def test_a_server_with_one_model_answers_to_any_name(self):
+        listed = [{"id": "/models/x.gguf", "max_model_len": 4096}]
+        llm, _ = model(reply(body={"data": listed}))
+        assert llm.info.capabilities.max_context == 4096
+
+    def test_llamacpp_has_a_page_for_it(self):
+        props = {"default_generation_settings": {"n_ctx": 1024}}
+        llm, adapter = model(reply(body=self.NOTHING), reply(body=props))
+        assert llm.info.capabilities.max_context == 1024
+        assert adapter.sent[-1][0].url == "http://localhost:8000/props"
+
+    @pytest.mark.parametrize(
+        ("name", "size"), [("gpt", 4096), ("gpt:2", 4096), ("nope", None)]
+    )
+    def test_lmstudio_has_an_api_for_it(self, name, size):
+        http, adapter, _ = make(
+            reply(body={"data": []}), reply(404), reply(body=self.LMSTUDIO), url=URL
+        )
+        assert find_context_window(http, name) == size
+        assert adapter.sent[-1][0].url == "http://localhost:8000/api/v1/models"
+
+    def test_a_model_that_is_not_loaded_yet(self):
+        entry = {"key": "gpt", "loaded_instances": [], "max_context_length": 131072}
+        http, _, _ = make(
+            reply(404), reply(404), reply(body={"models": [entry]}), url=URL
+        )
+        assert find_context_window(http, "gpt") == 131072
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            [reply(404), reply(404), reply(404)],
+            [reply(body=b"<html>"), reply(body={}), reply(body={"models": [{}]})],
+            [
+                reply(body={"data": [{"id": "a"}, {"id": "b"}]}),
+                reply(body={"default_generation_settings": {"n_ctx": 0}}),
+                reply(body={"models": None}),
+            ],
+            [reply(body={"data": ["text"]}), reply(401), reply(400)],
+        ],
+    )
+    def test_nobody_knows(self, answers):
+        http, _, _ = make(*answers, url=URL)
+        assert find_context_window(http, "gpt") is None
+
+    def test_the_cloud_is_only_asked_for_its_list(self):
+        http, adapter, _ = make(
+            reply(body=self.NOTHING), url="https://api.example.com/v1"
+        )
+        assert find_context_window(http, "gpt") is None
+        assert len(adapter.sent) == 1
 
 
 class TestListModels:

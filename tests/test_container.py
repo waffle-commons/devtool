@@ -49,11 +49,11 @@ def test_each_purpose_has_its_model_and_options(
     num_predict: int,
 ) -> None:
     user_file.write_text(CONFIG)
-    server.script = [reply(body={"response": "Hello", "done": True})]
+    server.script = [reply(body={"message": {"content": "Hello"}, "done": True})]
     llm = container.get_language_model(purpose)
     assert llm.generate("question", "system") == "Hello"
     request, options = server.sent[0]
-    assert request.url == "http://localhost:1/api/generate"
+    assert request.url == "http://localhost:1/api/chat"
     assert options["timeout"] == (10, 42)
     payload = server.payload()
     assert payload["model"] == llm.info.model == model
@@ -80,13 +80,14 @@ default = "a"
 review = { provider = "ollama", endpoint = "http://10.0.0.5:2", model = "b" }
 embedding = { provider = "ollama", endpoint = "http://10.0.0.6:3", model = "c" }
 """)
-    server.script = [reply(body={"response": "ok", "embedding": [0.1]})] * 3
+    answer = {"message": {"content": "ok"}, "embedding": [0.1]}
+    server.script = [reply(body=answer)] * 3
     container.get_language_model("default").generate("question", "system")
     container.get_language_model("review").generate("question", "system")
     container.get_embedding_model().embed("text")
     assert [request.url for request, _ in server.sent] == [
-        "http://localhost:1/api/generate",
-        "http://10.0.0.5:2/api/generate",
+        "http://localhost:1/api/chat",
+        "http://10.0.0.5:2/api/chat",
         "http://10.0.0.6:3/api/embeddings",
     ]
     assert [server.payload(i)["model"] for i in range(3)] == ["a", "b", "c"]

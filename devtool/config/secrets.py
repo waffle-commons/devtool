@@ -13,6 +13,8 @@ from .providers import ProviderConfig
 HIDDEN = "(hidden)"
 _ENV = "ENV:"
 _KEYCHAIN = "KEYCHAIN:"
+# Where an API wants its key, if not in the usual header.
+_KEY_HEADERS = {"anthropic": "x-api-key"}
 
 
 def is_key_reference(key: str) -> bool:
@@ -28,13 +30,38 @@ def hide_password(url: str) -> str:
     return url.replace(netloc, f"{HIDDEN}@{netloc.rpartition('@')[2]}", 1)
 
 
+def resolve_headers(provider: ProviderConfig) -> dict[str, str]:
+    """Return what every request to *provider* must carry: its own headers, and its key.
+
+    Raises:
+        ConfigError: If a value is not where the config says.
+    """
+    headers = {
+        name: _look_up(provider, value, f"a value for {name}")
+        for name, value in provider.extra_headers.items()
+    }
+    key = resolve_key(provider)
+    if key:
+        usual = _KEY_HEADERS.get(provider.type, "Authorization")
+        header = provider.auth_header or usual
+        scheme = provider.auth_scheme
+        if scheme is None:
+            scheme = "Bearer" if header.lower() == "authorization" else ""
+        headers[header] = f"{scheme} {key}".strip()
+    return {name: value for name, value in headers.items() if value}
+
+
 def resolve_key(provider: ProviderConfig) -> str:
     """Return the API key of *provider*, or an empty string if it has none.
 
     Raises:
         ConfigError: If the key is not where the config says.
     """
-    key = provider.api_key
+    return _look_up(provider, provider.api_key, "an API key")
+
+
+def _look_up(provider: ProviderConfig, key: str, need: str) -> str:
+    """Return the secret that *key* names or is. *need* says what it is, for an error."""
     if key.startswith(_ENV):
         variable = key.removeprefix(_ENV)
         value = os.environ.get(variable)
@@ -43,20 +70,26 @@ def resolve_key(provider: ProviderConfig) -> str:
         if value is not None and provider.locality != "cloud":
             return ""  # emptied on purpose: a server of one's own may need no key
         raise _missing(
-            provider, f"the variable {variable} is not set", f"export {variable}=…"
+            provider,
+            need,
+            f"the variable {variable} is not set",
+            f"export {variable}=…",
         )
     if key.startswith(_KEYCHAIN):
         service, _, account = key.removeprefix(_KEYCHAIN).partition("/")
-        return _read_keychain(provider, service, account)
+        return _read_keychain(provider, need, service, account)
     return key
 
 
-def _read_keychain(provider: ProviderConfig, service: str, account: str) -> str:
+def _read_keychain(
+    provider: ProviderConfig, need: str, service: str, account: str
+) -> str:
     try:
         import keyring
     except ImportError:
         raise _missing(
             provider,
+            need,
             "reading the keychain needs an optional package",
             # Not "pip install devtool[keyring]": on PyPI, devtool is another project.
             "pipx inject --include-apps devtool keyring",
@@ -66,19 +99,22 @@ def _read_keychain(provider: ProviderConfig, service: str, account: str) -> str:
     except Exception as error:  # each backend of keyring has its own errors
         reason = f"the keychain cannot be read ({type(error).__name__})"
         command = shlex.join(["keyring", "get", service, account])
-        raise _missing(provider, reason, command) from None
+        raise _missing(provider, need, reason, command) from None
     if value:
         return str(value)
     raise _missing(
         provider,
+        need,
         f"the keychain has no entry for {service}/{account}",
         shlex.join(["keyring", "set", service, account]),
     )
 
 
-def _missing(provider: ProviderConfig, reason: str, command: str) -> ConfigError:
+def _missing(
+    provider: ProviderConfig, need: str, reason: str, command: str
+) -> ConfigError:
     return ConfigError(
-        f"{provider.name} needs an API key, and {reason}.",
+        f"{provider.name} needs {need}, and {reason}.",
         provider_name=provider.name,
         hint=f"Try: {command}",
     )

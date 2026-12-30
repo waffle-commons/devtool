@@ -12,13 +12,12 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from ...config.providers import SERVED_MODEL, ProviderConfig
-from ...config.secrets import resolve_key
+from ...config.secrets import resolve_headers
 from ...errors import ConfigError, ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
 from ..http_transport import EgressRecord, HttpTransport
 from ..subprocess_runner import SubprocessRunner
 from ._bridge import BridgeLanguageModel
-from ._shared import given
 from .anthropic import API_VERSION, AnthropicLanguageModel
 from .antigravity import AntigravityLanguageModel
 from .claude_code import ClaudeCodeLanguageModel
@@ -67,7 +66,12 @@ def build_language_model(
     if provider.type == "anthropic":
         return AnthropicLanguageModel(http, model, options=options)
     return OpenAICompatLanguageModel(
-        http, model, options=options, max_tokens_field=provider.max_tokens_field
+        http,
+        model,
+        options=options,
+        max_tokens_field=provider.max_tokens_field,
+        supports=provider.supports,
+        max_context=provider.max_context,
     )
 
 
@@ -156,21 +160,16 @@ def _connect(
     provider: ProviderConfig, model: str, timeout: float, on_egress: OnEgress | None
 ) -> HttpTransport:
     provider.check()
-    key = resolve_key(provider)
+    headers = resolve_headers(provider)
+    if provider.type == "anthropic":
+        headers = {"anthropic-version": API_VERSION} | headers
     return HttpTransport(
         provider.base_url,
         provider_name=provider.name,
         model=model,
-        headers=_headers(provider.type, key),
+        headers=headers,
         read_timeout=timeout,
         locality=provider.locality,
         allow_insecure_http=provider.allow_insecure_http,
         on_egress=on_egress,
     )
-
-
-def _headers(type: str, key: str) -> dict[str, str]:
-    """Return the headers that an API of this *type* needs, with the key if any."""
-    if type == "anthropic":
-        return given(**{"anthropic-version": API_VERSION, "x-api-key": key or None})
-    return {"Authorization": f"Bearer {key}"} if key else {}

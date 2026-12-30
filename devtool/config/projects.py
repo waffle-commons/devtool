@@ -5,7 +5,7 @@ it, it can only choose among the providers of the user. Trusted or not, it can f
 sending code to the cloud, and never allow it.
 """
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -313,6 +313,10 @@ def _find_changes(
         "allow_insecure_http": theirs.allow_insecure_http == known.allow_insecure_http,
         "locality": theirs.locality == known.locality,
         "models": declared.get("models", {}).items() <= known.models.items(),
+        "auth_header": theirs.auth_header == known.auth_header,
+        "auth_scheme": theirs.auth_scheme == known.auth_scheme,
+        "extra_headers": theirs.extra_headers.items() <= known.extra_headers.items(),
+        "supports": theirs.supports == known.supports,
     }
     return [[setting] for setting in declared if not is_same.get(setting)]
 
@@ -377,11 +381,24 @@ def list_sensitive(file: ConfigFile) -> dict[str, Any]:
 def find_written_keys(file: ConfigFile) -> list[Problem]:
     """Find the keys that a project file contains, instead of naming where they are."""
     message = "A key does not belong in the file of a project. Use ENV:NAME instead."
-    return [
-        Problem(("providers", name, "api_key"), message)
+    written = {
+        ("providers", name, *path): value
         for name, declared in file.data.get("providers", {}).items()
-        if not is_key_reference(declared.get("api_key", "ENV:"))
+        for path, value in _list_keys(declared)
+    }
+    return [
+        Problem(path, message)
+        for path, value in written.items()
+        if not is_key_reference(value)
     ]
+
+
+def _list_keys(declared: Mapping[str, Any]) -> Iterator[tuple[tuple[str, ...], str]]:
+    """Yield the settings of a provider that are secrets, or say where one is."""
+    if "api_key" in declared:
+        yield ("api_key",), declared["api_key"]
+    for header, value in declared.get("extra_headers", {}).items():
+        yield ("extra_headers", header), value
 
 
 def describe_refused(file: ConfigFile, refused: Mapping[str, str]) -> list[str]:

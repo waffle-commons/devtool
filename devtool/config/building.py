@@ -19,10 +19,12 @@ from .model import (
     to_ref,
 )
 from .providers import PRESETS, SERVED_MODEL, ProviderConfig, api_root, expand
-from .schema import PERSONAL, KeyPath, Problem, is_address
+from .schema import PERSONAL, KeyPath, Problem, is_address, is_header_name
 from .secrets import is_key_reference
 
 OPTION_NAMES = ("max_output_tokens", "context_window", "temperature", "reasoning")
+_CREDENTIALS = ("api_key", "auth_header", "auth_scheme", "extra_headers")
+_FOR_ONE_ADDRESS = (*_CREDENTIALS, "supports", "locality", "allow_insecure_http")
 _OFF = ("", "0", "false", "no", "off")
 
 
@@ -79,8 +81,7 @@ class Merged:
                 # These belong to the address they were declared with. They must not
                 # apply to another one because a second file changes it. The same goes for
                 # a program, and for the terms of its vendor.
-                own = ("api_key", "locality", "allow_insecure_http", *PERSONAL)
-                for setting in own:
+                for setting in (*_FOR_ONE_ADDRESS, *PERSONAL):
                     self.forget((*path, setting))
         for key, value in extra.items():
             here = (*path, key)
@@ -202,7 +203,7 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         if type == "anthropic":
             base = replace(base, options=PRESETS["anthropic"].options)
     if type in BRIDGES:
-        for setting in ("base_url", "api_key"):
+        for setting in ("base_url", *_CREDENTIALS):
             if setting in declared:
                 raise Misfit(
                     f"{BRIDGES[type].title} is a program that signs in by itself. It "
@@ -225,7 +226,10 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         )
     if type == "openai_compat" and url and not url.startswith("ENV:"):
         url = api_root(url)
-    return replace(
+    for header in declared.get("extra_headers", {}):
+        if not is_header_name(header):
+            raise Misfit("HTTP does not allow this name.", "extra_headers", header)
+    provider = replace(
         base,
         name=name,
         base_url=url or base.base_url,
@@ -236,10 +240,17 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         options=_to_options(declared).with_defaults(base.options),
         keep_alive=declared.get("keep_alive", base.keep_alive),
         request_timeout=declared.get("request_timeout"),
+        auth_header=declared.get("auth_header", base.auth_header),
+        auth_scheme=declared.get("auth_scheme", base.auth_scheme),
+        extra_headers=declared.get("extra_headers", {}),
+        supports=tuple(declared.get("supports", base.supports)),
         allow_insecure_http=declared.get("allow_insecure_http", False),
         binary=declared.get("binary", base.binary),
         accept_terms=declared.get("accept_terms", False),
     )
+    if base.base_url and not provider.is_same_server(base):
+        return replace(provider, max_context=None)  # other models may be there
+    return provider
 
 
 def _to_options(settings: Mapping[str, Any]) -> GenerationOptions:

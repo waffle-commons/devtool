@@ -1,8 +1,8 @@
 """Providers: where models run, and the ones devtool knows by name (RFC 028 §5, §6.2.1).
 
-A preset works without being declared. Its data comes from the documentation of each
-runtime or vendor (those in the cloud: read again on 2026-12-30). The contract tests of
-phase P6 will check it against the real ones.
+A preset works without being declared. Its data comes from the documentation or the source
+code of each runtime and vendor, read again on 2026-12-30. What was checked with a real
+server is in ``tests/fixtures/providers/README.md``.
 """
 
 import os
@@ -27,6 +27,10 @@ PROVIDER_TYPES = (
 # As a model name: whatever the server serves. Most local servers run a single model.
 SERVED_MODEL = "default"
 OLLAMA_CLOUD = "ollama.com"
+HF_ROUTER = "router.huggingface.co"
+
+# Fields of a chat request that some servers with an OpenAI-compatible API refuse.
+OPTIONAL_FIELDS = ("stream_options", "reasoning_effort")
 
 
 @dataclass(frozen=True)
@@ -34,8 +38,13 @@ class ProviderConfig:
     """Where models run, and how to reach them.
 
     ``models`` is the provider's pick per purpose. ``api_key`` stays as written in the
-    config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used.
+    config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used. So do
+    the values of ``extra_headers``, which are sent with every request.
     ``allow_insecure_http`` accepts that others can read what is sent on its way.
+
+    ``auth_header`` and ``auth_scheme`` are for servers that want the key in another place
+    or form than usual. ``supports`` lists the ``OPTIONAL_FIELDS`` that the server knows.
+    ``max_context`` is what all its models can read, in tokens, if its API does not tell.
     ``binary`` and ``accept_terms`` are for a bridge, which starts a program instead.
     """
 
@@ -50,6 +59,11 @@ class ProviderConfig:
     keep_alive: str | int | None = None
     request_timeout: float | None = None
     max_tokens_field: str = "max_tokens"
+    auth_header: str = ""
+    auth_scheme: str | None = None
+    extra_headers: Mapping[str, str] = field(default_factory=dict, repr=False)
+    supports: tuple[str, ...] = ()
+    max_context: int | None = None
     allow_insecure_http: bool = False
     binary: str = ""
     accept_terms: bool = False
@@ -109,6 +123,15 @@ class ProviderConfig:
     def forwards(self, model: str) -> bool:
         """Tell whether this server is nearby, and passes the work for *model* on."""
         return self.locality != "cloud" and is_cloud_model(model)
+
+    def is_auto_routed(self, model: str) -> bool:
+        """Tell whether Hugging Face decides which company runs *model*.
+
+        It does unless the name ends in one, as in ``openai/gpt-oss-120b:groq``. The
+        endings ``:fastest`` and ``:cheapest`` only say how to decide.
+        """
+        company = model.partition(":")[2]
+        return self.host == HF_ROUTER and company in ("", "fastest", "cheapest")
 
     @property
     def may_be_nearer(self) -> bool:
@@ -200,18 +223,47 @@ def api_root(url: str) -> str:
 
 
 def _runtime(
-    name: str, base_url: str, *, one_model: bool = False, gateway: bool = False
+    name: str,
+    base_url: str,
+    *supports: str,
+    one_model: bool = False,
+    gateway: bool = False,
 ) -> ProviderConfig:
     """Describe a server that people run themselves."""
     models = {"default": SERVED_MODEL} if one_model else {}
     return ProviderConfig(
-        name, "openai_compat", base_url, gateway=gateway, models=models
+        name,
+        "openai_compat",
+        base_url,
+        gateway=gateway,
+        models=models,
+        supports=supports,
     )
 
 
-def _vendor(name: str, base_url: str, variable: str) -> ProviderConfig:
+def _vendor(
+    name: str,
+    base_url: str,
+    variable: str,
+    *supports: str,
+    max_tokens_field: str = "max_tokens",
+    max_context: int | None = None,
+) -> ProviderConfig:
     """Describe a cloud API, and the variable that usually holds its key."""
-    return ProviderConfig(name, "openai_compat", base_url, api_key=f"ENV:{variable}")
+    return ProviderConfig(
+        name,
+        "openai_compat",
+        base_url,
+        api_key=f"ENV:{variable}",
+        max_tokens_field=max_tokens_field,
+        supports=supports,
+        max_context=max_context,
+    )
+
+
+_USAGE, _EFFORT = OPTIONAL_FIELDS
+_NEW_LIMIT = "max_completion_tokens"  # OpenAI and those who follow it call it so now
+_OPENAI_CONTEXT = 128_000  # what all its models since gpt-4-turbo can read, or more
 
 
 # Subscription bridges are missing on purpose: they are never implicit (RFC 028, R4).
@@ -225,25 +277,39 @@ PRESETS: Mapping[str, ProviderConfig] = {
             keep_alive="10m",
             models={"default": "gemma4", "embedding": "nomic-embed-text"},
         ),
-        _runtime("ollama-openai", "http://localhost:11434/v1"),
-        _runtime("llamacpp", "http://localhost:8080/v1", one_model=True),
-        _runtime("llamafile", "http://localhost:8080/v1", one_model=True),
-        _runtime("transformers-serve", "http://localhost:8000/v1"),
+        _runtime("ollama-openai", "http://localhost:11434/v1", _USAGE, _EFFORT),
+        # Older versions of llama.cpp use the port 8080, and llamafile still does.
+        _runtime(
+            "llamacpp", "http://localhost:9931/v1", _USAGE, _EFFORT, one_model=True
+        ),
+        _runtime(
+            "llamafile", "http://localhost:8080/v1", _USAGE, _EFFORT, one_model=True
+        ),
+        _runtime("transformers-serve", "http://localhost:8000/v1", _USAGE),
+        # The next two are on port 3000 by themselves, and on 8080 in all their examples.
         _runtime("tei", "http://localhost:8080/v1"),
-        _runtime("tgi", "http://localhost:8080/v1", one_model=True),
-        _runtime("lmstudio", "http://localhost:1234/v1"),
-        _runtime("mlx", "http://localhost:8080/v1", one_model=True),
-        _runtime("vllm", "http://localhost:8000/v1", one_model=True),
-        _runtime("sglang", "http://localhost:30000/v1", one_model=True),
-        _runtime("localai", "http://localhost:8080/v1"),
-        _runtime("xinference", "http://localhost:9997/v1"),
+        _runtime("tgi", "http://localhost:8080/v1", _USAGE, one_model=True),
+        _runtime("lmstudio", "http://localhost:1234/v1", _USAGE, _EFFORT),
+        # It lists every model on the disk. This name means the one it was started with.
+        replace(
+            _runtime("mlx", "http://localhost:8080/v1", _USAGE),
+            models={"default": "default_model"},
+        ),
+        _runtime("vllm", "http://localhost:8000/v1", _USAGE, _EFFORT, one_model=True),
+        _runtime(
+            "sglang", "http://localhost:30000/v1", _USAGE, _EFFORT, one_model=True
+        ),
+        _runtime("localai", "http://localhost:8080/v1", _USAGE, _EFFORT),
+        _runtime("xinference", "http://localhost:9997/v1", _USAGE, _EFFORT),
         _runtime("jan", "http://localhost:1337/v1"),
         _runtime("gpt4all", "http://localhost:4891/v1"),
-        _runtime("koboldcpp", "http://localhost:5001/v1", one_model=True),
-        _runtime("textgen-webui", "http://localhost:5000/v1"),
-        _runtime("tabbyapi", "http://localhost:5000/v1"),
+        _runtime(
+            "koboldcpp", "http://localhost:5001/v1", _USAGE, _EFFORT, one_model=True
+        ),
+        _runtime("textgen-webui", "http://localhost:5000/v1", _USAGE, _EFFORT),
+        _runtime("tabbyapi", "http://localhost:5000/v1", _USAGE, _EFFORT),
         _runtime("docker-model-runner", "http://localhost:12434/engines/v1"),
-        _runtime("ramalama", "http://localhost:8080/v1", one_model=True),
+        _runtime("ramalama", "http://localhost:8080/v1", _USAGE, one_model=True),
         _runtime("nim", "http://localhost:8000/v1", one_model=True),
         _runtime("foundry-local", ""),  # its port changes at every start
         _runtime("litellm-proxy", "http://localhost:4000/v1", gateway=True),
@@ -259,29 +325,82 @@ PRESETS: Mapping[str, ProviderConfig] = {
             # are for the answer alone: they would often leave no room for it.
             options=GenerationOptions(max_output_tokens=-1),
         ),
-        ProviderConfig(
+        _vendor(
             "openai",
-            "openai_compat",
             "https://api.openai.com/v1",
-            api_key="ENV:OPENAI_API_KEY",
-            max_tokens_field="max_completion_tokens",
+            "OPENAI_API_KEY",
+            _USAGE,
+            _EFFORT,
+            max_tokens_field=_NEW_LIMIT,
+            max_context=_OPENAI_CONTEXT,
+        ),
+        # Every customer has an address of their own, and names the models too.
+        ProviderConfig(
+            "azure-openai",
+            "openai_compat",
+            max_tokens_field=_NEW_LIMIT,
+            auth_header="api-key",
+            supports=(_USAGE, _EFFORT),
+            max_context=_OPENAI_CONTEXT,
         ),
         _vendor(
             "gemini",
             "https://generativelanguage.googleapis.com/v1beta/openai",
             "GEMINI_API_KEY",
+            _USAGE,
+            _EFFORT,
+            max_context=1_000_000,
         ),
-        _vendor("huggingface", "https://router.huggingface.co/v1", "HF_TOKEN"),
-        _vendor("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
-        _vendor("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
-        _vendor("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
-        _vendor("deepseek", "https://api.deepseek.com", "DEEPSEEK_API_KEY"),
-        _vendor("xai", "https://api.x.ai/v1", "XAI_API_KEY"),
-        _vendor("together", "https://api.together.ai/v1", "TOGETHER_API_KEY"),
+        _vendor("huggingface", f"https://{HF_ROUTER}/v1", "HF_TOKEN", _USAGE, _EFFORT),
+        # Those without _USAGE send the token counts anyway, or do not describe the field.
+        _vendor("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY", _EFFORT),
         _vendor(
-            "fireworks", "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"
+            "groq",
+            "https://api.groq.com/openai/v1",
+            "GROQ_API_KEY",
+            _USAGE,
+            _EFFORT,
+            max_tokens_field=_NEW_LIMIT,
         ),
-        _vendor("cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
+        _vendor(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "OPENROUTER_API_KEY",
+            _EFFORT,
+            max_tokens_field=_NEW_LIMIT,
+        ),
+        _vendor(
+            "deepseek", "https://api.deepseek.com", "DEEPSEEK_API_KEY", _USAGE, _EFFORT
+        ),
+        _vendor(
+            "xai",
+            "https://api.x.ai/v1",
+            "XAI_API_KEY",
+            _USAGE,
+            _EFFORT,
+            max_tokens_field=_NEW_LIMIT,
+        ),
+        _vendor(
+            "together",
+            "https://api.together.ai/v1",
+            "TOGETHER_API_KEY",
+            _EFFORT,
+            max_context=128_000,
+        ),
+        _vendor(
+            "fireworks",
+            "https://api.fireworks.ai/inference/v1",
+            "FIREWORKS_API_KEY",
+            _EFFORT,
+        ),
+        _vendor(
+            "cerebras",
+            "https://api.cerebras.ai/v1",
+            "CEREBRAS_API_KEY",
+            _EFFORT,
+            max_tokens_field=_NEW_LIMIT,
+            max_context=64_000,  # without a paid plan
+        ),
     )
 }
 _VENDOR_HOSTS = {preset.host for preset in PRESETS.values()} - {"localhost"}
