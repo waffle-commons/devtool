@@ -121,6 +121,8 @@ def testgen_cmd(
                     f"[blue]Found existing test file at {default_dest}! Launching in UPDATE mode.[/blue]"
                 )
             except Exception:
+                # Without its content, this counts as a new file. The old one is only
+                # replaced after a second question.
                 pass
 
         console.print(

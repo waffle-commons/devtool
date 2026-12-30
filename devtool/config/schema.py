@@ -102,7 +102,7 @@ def is_address(value: Any) -> bool:
         return bool(_VARIABLE.fullmatch(value))
     try:
         parts = urlsplit(value)
-        parts.port  # noqa: B018  # raises ValueError if it is not a port
+        _ = parts.port  # raises ValueError if it is not a port
     except ValueError:
         return False
     is_clear = bool(_HOST.fullmatch(parts.hostname or "")) and "\\" not in value
