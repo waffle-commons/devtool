@@ -1,0 +1,54 @@
+{
+  "exit_codes": [
+    0,
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "what does add do?"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-default",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a code analysis expert. Use ONLY the provided code context to answer. If the answer is not found in the context, explicitly say so. Do not use external knowledge or make assumptions."
+          },
+          {
+            "role": "user",
+            "content": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: .devtool.toml, score: 0.0000) ---\n[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }\n\n--- Chunk 2 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}

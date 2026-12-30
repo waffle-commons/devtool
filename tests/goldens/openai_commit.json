@@ -1,0 +1,26 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-fast",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an expert developer. Read the following `git diff` and write a single commit message following the Conventional Commits specification. Use present tense. Do not add any markdown formatting, explanations, or extra text. Only output the commit message."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
+          }
+        ],
+        "stream": false
+      }
+    }
+  ]
+}

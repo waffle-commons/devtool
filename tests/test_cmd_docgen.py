@@ -3,13 +3,21 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from devtool.config import Config
 from devtool.main import app
-from devtool.stream import ReviewState
+
+from .llm_fakes import answer
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _in_a_temporary_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docs go to ./docs by default: keep them out of the repository."""
+    monkeypatch.chdir(tmp_path)
 
 
 def _make_config() -> Config:
@@ -20,15 +28,6 @@ def _make_config() -> Config:
         show_thoughts=False,
         request_timeout=10,
     )
-
-
-def _make_view_mock(mocker, final_text: str):
-    """Create a mock ReviewRenderer that returns a given final state."""
-    fake_state = ReviewState(final=final_text, thinking="")
-    mock_renderer_cls = mocker.patch("devtool.commands.docgen.ReviewRenderer")
-    mock_renderer_inst = mock_renderer_cls.return_value
-    mock_renderer_inst.render_live_stream.return_value = fake_state
-    return mock_renderer_cls
 
 
 class TestDocgenCommand:
@@ -49,9 +48,10 @@ class TestDocgenCommand:
         source_file = tmp_path / "example.py"
         source_file.write_text("def hello():\n    return 'world'\n")
 
-        _make_view_mock(mocker, "# Documentation\nThis is a module.")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer(
+            "# Documentation\nThis is a module."
+        )
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -65,7 +65,8 @@ class TestDocgenCommand:
             )
 
         assert result.exit_code == 0
-        assert "Tutorial" in result.output or "generated" in result.output
+        assert "Tutorial" in result.output
+        assert "This is a module." in result.output
 
     def test_target_is_directory_collects_source_files(
         self, tmp_path: Path, mocker
@@ -76,9 +77,8 @@ class TestDocgenCommand:
         (src_dir / "module.py").write_text("x = 1")
         (src_dir / "module2.py").write_text("y = 2")
 
-        _make_view_mock(mocker, "# Tutorial\nWelcome!")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer("# Tutorial\nWelcome!")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -113,9 +113,8 @@ class TestDocgenCommand:
         source_file = tmp_path / "large.py"
         source_file.write_text("x = 1\n" * 20000)
 
-        _make_view_mock(mocker, "# Reference\nAPI docs")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer("# Reference\nAPI docs")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -140,9 +139,10 @@ class TestDocgenCommand:
         source_file = tmp_path / "service.py"
         source_file.write_text("class Service:\n    pass")
 
-        _make_view_mock(mocker, "# Tutorial\nStep-by-step guide...")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer(
+            "# Tutorial\nStep-by-step guide..."
+        )
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -165,9 +165,8 @@ class TestDocgenCommand:
         source_file.write_text("def foo(): pass")
         output_dir = tmp_path / "docs"
 
-        _make_view_mock(mocker, "# How-to\nDo this...")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer("# How-to\nDo this...")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -197,10 +196,8 @@ class TestDocgenCommand:
         source_file = tmp_path / "code.py"
         source_file.write_text("x = 1")
 
-        _make_view_mock(mocker, "# Explanation\nWhy it works")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
         mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = iter(["# Explanation"])
+        mock_ollama.docgen_stream.return_value = answer("# Explanation\nWhy it works")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -229,9 +226,10 @@ class TestDocgenCommand:
         doc_path = tutorial_dir / "existing.md"
         doc_path.write_text("# Old Tutorial\nOldContent")
 
-        _make_view_mock(mocker, "# Updated Tutorial\nNew content")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer(
+            "# Updated Tutorial\nNew content"
+        )
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -253,6 +251,27 @@ class TestDocgenCommand:
 
         assert result.exit_code == 0
         assert "UPDATE" in result.output or "update" in result.output
+
+    def test_leaves_a_document_alone_that_it_cannot_read(
+        self, tmp_path: Path, mocker
+    ) -> None:
+        """An unreadable document is not a new one: saving would destroy it."""
+        source_file = tmp_path / "existing.py"
+        source_file.write_text("class Model: pass")
+        doc_path = tmp_path / "docs" / "tutorial" / "existing.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_bytes(b"R\xe9sum\xe9")  # Latin-1
+        llm_client = mocker.patch("devtool.commands.docgen.llm_client")
+        mocker.patch("devtool.commands.docgen.get_config", return_value=_make_config())
+
+        result = runner.invoke(
+            app, ["docgen", str(source_file), "--type", "tutorial"], input="y\n\n"
+        )
+
+        assert result.exit_code == 1
+        assert "Error reading" in result.output
+        assert doc_path.read_bytes() == b"R\xe9sum\xe9"
+        llm_client.docgen_stream.assert_not_called()
 
     def test_complete_mode_no_type_flag_runs_all_four_types(
         self, tmp_path: Path, mocker
@@ -350,14 +369,8 @@ class TestDocgenCommand:
         source_file = tmp_path / "empty_response.py"
         source_file.write_text("code here")
 
-        # Mock ReviewRenderer to return empty final state
-        fake_state = ReviewState(final="", thinking="")
-        mock_renderer_cls = mocker.patch("devtool.commands.docgen.ReviewRenderer")
-        mock_renderer_cls.return_value.render_live_stream.return_value = fake_state
-
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
         mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
-        mock_ollama.docgen_stream.return_value = iter([])
+        mock_ollama.docgen_stream.return_value = answer("", thinking="hmm")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -370,7 +383,7 @@ class TestDocgenCommand:
             )
 
         assert result.exit_code == 1
-        assert "Error" in result.output or "empty" in result.output
+        assert "returned an empty response" in result.output
 
     def test_file_save_error_exits_1(self, tmp_path: Path, mocker) -> None:
         """Test that file save error exits with code 1."""
@@ -380,9 +393,8 @@ class TestDocgenCommand:
         output_dir = tmp_path / "readonly_docs"
         output_dir.mkdir()
 
-        _make_view_mock(mocker, "# Tutorial\nContent")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
-        mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer("# Tutorial\nContent")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -413,9 +425,8 @@ class TestDocgenCommand:
         source_file = tmp_path / "service.py"
         source_file.write_text("class Service: pass")
 
-        _make_view_mock(mocker, "# Reference\nAPI Reference")
-        mocker.patch("devtool.commands.docgen.OllamaStreamProcessor")
         mock_ollama = mocker.patch("devtool.commands.docgen.llm_client")
+        mock_ollama.docgen_stream.return_value = answer("# Reference\nAPI Reference")
 
         with (
             patch("devtool.commands.docgen.get_config", return_value=_make_config()),
@@ -440,3 +451,23 @@ class TestDocgenCommand:
         call_args = mock_ollama.docgen_stream.call_args
         assert call_args is not None
         assert call_args.kwargs.get("context_hint") == "Payment processing library"
+
+    @pytest.mark.parametrize(
+        ("status", "exit_code"),
+        [("created", 0), ("error", 1), ("empty", 1), ("save error", 1)],
+    )
+    def test_the_exit_code_of_complete_mode_tells_if_one_failed(
+        self, tmp_path: Path, mocker, status: str, exit_code: int
+    ) -> None:
+        """Test that the summary is shown in every case."""
+        source_file = tmp_path / "lib.py"
+        source_file.write_text("x = 1")
+        done = {"type": "Any", "path": "docs/any.md", "status": "updated"}
+        run = mocker.patch(
+            "devtool.commands.docgen.run_single_docgen",
+            side_effect=[done, {**done, "status": status}, done, done],
+        )
+        result = runner.invoke(app, ["docgen", str(source_file)])
+        assert result.exit_code == exit_code
+        assert run.call_count == 4
+        assert "Summary" in result.output

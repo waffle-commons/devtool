@@ -7,10 +7,12 @@ from rich.table import Table
 
 from ..container import get_config
 from ..utils import llm_client
+from ._errors import handle_errors
 
 console = Console()
 
 
+@handle_errors
 def debug_ollama_cmd() -> None:
     """Diagnose the Ollama connection and verify that the configured model is installed."""
     config = get_config()
@@ -31,9 +33,6 @@ def debug_ollama_cmd() -> None:
         "\n[blue]Connecting to Ollama and fetching installed models...[/blue]"
     )
     models = llm_client.list_models(config)
-
-    if models is None:
-        raise typer.Exit(code=1)
 
     if not models:
         console.print(

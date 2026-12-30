@@ -1,3 +1,5 @@
+from typing import Iterable
+
 from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.markdown import Markdown
@@ -5,6 +7,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .config import Config
+from .errors import DevtoolError
 from .stream import ReviewState
 
 
@@ -36,13 +39,21 @@ class ReviewRenderer:
 
         return Group(*elements)
 
-    def render_live_stream(self, state_generator):
+    def render_live_stream(self, states: Iterable[ReviewState]) -> ReviewState:
         """Consume state transitions and render to terminal using Live context."""
         final_state = ReviewState()
-        with Live(
-            self._generate_ui(final_state), console=self.console, refresh_per_second=10
-        ) as live:
-            for state in state_generator:
-                live.update(self._generate_ui(state))
-                final_state = state
+        try:
+            with Live(
+                self._generate_ui(final_state),
+                console=self.console,
+                refresh_per_second=10,
+            ) as live:
+                for state in states:
+                    live.update(self._generate_ui(state))
+                    final_state = state
+        except DevtoolError:
+            if not self.console.is_terminal:
+                # Live leaves its last line open there: the error needs its own line.
+                self.console.line()
+            raise
         return final_state

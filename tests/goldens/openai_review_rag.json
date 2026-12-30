@@ -1,0 +1,54 @@
+{
+  "exit_codes": [
+    0,
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/embeddings",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-embedding",
+        "input": "Classes, interfaces, and modules related to: diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-review",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.\n\nYou are also provided with [REPOSITORY CONTEXT] containing related classes, interfaces, and modules from the same codebase. Use this context to understand the broader architecture and detect violations that span across files — such as broken contracts, misused abstractions, or coupling issues invisible from the diff alone."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n\n\n[REPOSITORY CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n[models]\ndefault = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-default\", api_key = \"test-key\" }\nfast = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-fast\", api_key = \"test-key\" }\ncoding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-coding\", api_key = \"test-key\" }\nreview = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-review\", api_key = \"test-key\" }\nembedding = { provider = \"openai\", endpoint = \"http://openai.test:8000\", model = \"o-embedding\", api_key = \"test-key\" }\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}

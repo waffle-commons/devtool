@@ -13,17 +13,20 @@ from rich.progress import (
     TextColumn,
     TimeRemainingColumn,
 )
+from rich.text import Text
 
 from ..container import get_config, get_generation_service, get_rag_service
+from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..services.rag_service import METADATA_FILE, VECTORSTORE_DIR
-from ..stream import OllamaStreamProcessor
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
-from ..view import ReviewRenderer
+from ._errors import handle_errors
+from ._llm_helpers import render_answer
 
 console = Console()
 
 
+@handle_errors
 def repo_analysis_cmd(
     target_dir: str = typer.Argument(
         ".", help="Directory to analyze (default: current directory)"
@@ -172,11 +175,14 @@ def repo_analysis_cmd(
                         content = content[:30000] + "\n...[truncated]"
 
                     summary = gen_service.summarize_file(content)
-                    if summary:
-                        file_summaries.append(f"### {rel_path}\n{summary}")
-                    else:
-                        file_summaries.append(f"### {rel_path}\n(Failed to summarize)")
-                except Exception as e:
+                    file_summaries.append(f"### {rel_path}\n{summary}")
+                except REQUEST_SPECIFIC_ERRORS as error:
+                    file_summaries.append(f"### {rel_path}\n(Failed to summarize)")
+                    warning = f"Warning: {rel_path} was not summarized: {error.message}"
+                    if error.hint:
+                        warning += f"\n→ {error.hint}"
+                    console.print(Text(warning, style="yellow"))
+                except OSError as e:
                     console.print(
                         f"[yellow]Warning: Could not read {rel_path}: {e}[/yellow]"
                     )
@@ -211,20 +217,11 @@ def repo_analysis_cmd(
             f"(num_ctx={config.num_ctx}).[/bold yellow]\n"
         )
 
-    raw_stream = gen_service.repo_architect_stream(
+    events = gen_service.repo_architect_stream(
         tree=tree_structure,
         summaries=all_summaries,
     )
-
-    state_generator = OllamaStreamProcessor().process(raw_stream)
-    view = ReviewRenderer(config, console)
-    final_state = view.render_live_stream(state_generator)
-
-    report_content = final_state.final.strip()
-
-    if not report_content:
-        console.print("[red]Error: Architecture report generation failed.[/red]")
-        raise typer.Exit(code=1)
+    report_content = render_answer(events, config, console).strip()
 
     console.print("\n[bold green]Report generation complete![/bold green]")
 

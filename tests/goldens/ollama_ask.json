@@ -1,0 +1,54 @@
+{
+  "exit_codes": [
+    0,
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "what does add do?",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "[RETRIEVED CODE CONTEXT]\n--- Chunk 1 (file: .devtool.toml, score: 0.0000) ---\n\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n\n\n--- Chunk 2 (file: calc.py, score: 0.0000) ---\ndef add(a: int, b: int) -> int:\n    return a + b\n\n[QUESTION]\nwhat does add do?",
+        "system": "You are a code analysis expert. Use ONLY the provided code context to answer. If the answer is not found in the context, explicitly say so. Do not use external knowledge or make assumptions.",
+        "stream": true,
+        "options": {
+          "num_ctx": 8000,
+          "num_predict": 4003
+        },
+        "keep_alive": "7m",
+        "model": "m-default"
+      }
+    }
+  ]
+}

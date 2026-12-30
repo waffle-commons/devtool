@@ -9,10 +9,12 @@ import typer
 from rich.console import Console
 
 from ..utils.anonymizer import Anonymizer
+from ._errors import handle_errors
 
 console = Console()
 
 
+@handle_errors
 def anonymize_cmd(
     path: str = typer.Argument(..., help="File or directory to anonymize"),
     export: str | None = typer.Option(None, "--export", "-e", help="Output file path"),

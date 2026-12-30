@@ -1,0 +1,26 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://openai.test:8000/v1/chat/completions",
+      "authorization": "Bearer test-key",
+      "json": {
+        "model": "o-review",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability."
+          },
+          {
+            "role": "user",
+            "content": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
+          }
+        ],
+        "stream": true
+      }
+    }
+  ]
+}

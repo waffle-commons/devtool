@@ -1,12 +1,15 @@
 """Tests for devtool.commands.repo_analysis — repo-analysis command."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
-from devtool.stream import ReviewState
+
+from .llm_fakes import answer, failing
 
 runner = CliRunner()
 
@@ -22,19 +25,12 @@ def _make_config() -> Config:
     )
 
 
-def _make_gen_service_mock() -> MagicMock:
+def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
     """Create a mock GenerationService for repo analysis."""
     mock_svc = MagicMock()
     # File summarization returns a simple summary
     mock_svc.summarize_file.return_value = "- Purpose\n- Key components\n- No debt"
-    # Streaming returns an iterator of chunks
-    mock_svc.repo_architect_stream.return_value = iter(
-        [
-            "# Architecture Report\n",
-            "This repository demonstrates ",
-            "good design patterns.",
-        ]
-    )
+    mock_svc.repo_architect_stream.return_value = answer(report)
     return mock_svc
 
 
@@ -50,15 +46,6 @@ def _make_rag_service_mock() -> MagicMock:
     return mock_svc
 
 
-def _make_view_mock(mocker, final_text: str) -> MagicMock:
-    """Create a mock ReviewRenderer that returns a given final state."""
-    fake_state = ReviewState(final=final_text, thinking="")
-    mock_renderer_cls = mocker.patch("devtool.commands.repo_analysis.ReviewRenderer")
-    mock_renderer_inst = mock_renderer_cls.return_value
-    mock_renderer_inst.render_live_stream.return_value = fake_state
-    return mock_renderer_cls
-
-
 class TestRepoAnalysisCommand:
     """Test suite for repo-analysis command."""
 
@@ -71,17 +58,13 @@ class TestRepoAnalysisCommand:
         assert result.exit_code == 1
         assert "does not exist" in result.output
 
-    def test_valid_directory_with_files_proceeds(
-        self, mocker: MagicMock, tmp_path
-    ) -> None:
+    def test_valid_directory_with_files_proceeds(self, tmp_path) -> None:
         """Test: valid directory path → proceeds with analysis."""
         # Create test Python file
         test_file = tmp_path / "test.py"
         test_file.write_text("def foo(): pass")
 
-        _make_view_mock(mocker, "# Analysis Report\nClean code.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Analysis Report\nClean code.")
 
         with (
             patch(
@@ -102,7 +85,7 @@ class TestRepoAnalysisCommand:
         assert "Starting Repository Analysis" in result.output
 
     def test_brute_force_path_collects_files_and_generates_summaries(
-        self, mocker: MagicMock, tmp_path
+        self, tmp_path
     ) -> None:
         """Test: directory has source files → collects files, generates summaries, produces report."""
         # Create test Python files
@@ -111,9 +94,7 @@ class TestRepoAnalysisCommand:
         test_file2 = tmp_path / "module2.py"
         test_file2.write_text("def helper(): pass")
 
-        _make_view_mock(mocker, "# Repository Architecture\nWell-structured.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Repository Architecture\nWell-structured.")
         mock_gen.summarize_file.side_effect = [
             "Module 1 summary",
             "Module 2 summary",
@@ -139,6 +120,7 @@ class TestRepoAnalysisCommand:
         assert mock_gen.summarize_file.call_count == 2
         # Verify repo_architect_stream was called (reduce phase)
         assert mock_gen.repo_architect_stream.called
+        assert "Well-structured." in result.output
 
     def test_brute_force_path_no_source_files_exits_with_code_0(
         self, mocker: MagicMock, tmp_path
@@ -167,17 +149,17 @@ class TestRepoAnalysisCommand:
         assert "No supported source files" in result.output
 
     def test_brute_force_path_llm_returns_empty_report_exits_with_code_1(
-        self, mocker: MagicMock, tmp_path
+        self, tmp_path
     ) -> None:
         """Test: LLM returns empty report → exits with code 1."""
         # Create test Python file
         test_file = tmp_path / "module.py"
         test_file.write_text("x = 1")
 
-        # Mock with empty final state (empty report)
-        _make_view_mock(mocker, "")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
         mock_gen = _make_gen_service_mock()
+        mock_gen.repo_architect_stream.return_value = failing(
+            EmptyAnswerError("No text.")
+        )
 
         with (
             patch(
@@ -195,19 +177,15 @@ class TestRepoAnalysisCommand:
             result = runner.invoke(app, ["repo-analysis", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "generation failed" in result.output
+        assert "Empty answer" in result.output
 
-    def test_rag_path_no_index_falls_back_to_brute_force(
-        self, mocker: MagicMock, tmp_path
-    ) -> None:
+    def test_rag_path_no_index_falls_back_to_brute_force(self, tmp_path) -> None:
         """Test: --use-rag flag with no index → falls back to brute-force, shows warning."""
         # Create test Python file
         test_file = tmp_path / "module.py"
         test_file.write_text("def func(): pass")
 
-        _make_view_mock(mocker, "# Report\nAnalysis done.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Report\nAnalysis done.")
         mock_rag = _make_rag_service_mock()
         mock_rag.has_index.return_value = False
 
@@ -231,9 +209,7 @@ class TestRepoAnalysisCommand:
         # Check that warning about fallback is shown
         assert "--use-rag" in result.output or "no index" in result.output.lower()
 
-    def test_rag_path_with_valid_index_samples_chunks(
-        self, mocker: MagicMock, tmp_path
-    ) -> None:
+    def test_rag_path_with_valid_index_samples_chunks(self, tmp_path) -> None:
         """Test: --use-rag flag with valid index → samples chunks from FAISS, generates report."""
         # Create a minimal metadata file
         vectorstore_dir = tmp_path / ".devtool" / "vectorstore"
@@ -241,9 +217,7 @@ class TestRepoAnalysisCommand:
         metadata_file = vectorstore_dir / "metadata.json"
         metadata_file.write_text('[{"file": "src/main.py"}]')
 
-        _make_view_mock(mocker, "# Architecture\nFrom RAG index.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Architecture\nFrom RAG index.")
         mock_rag = _make_rag_service_mock()
         mock_rag.has_index.return_value = True
         mock_rag.search.return_value = [
@@ -274,17 +248,13 @@ class TestRepoAnalysisCommand:
         # Verify repo_architect_stream was called with sampled chunks
         assert mock_gen.repo_architect_stream.called
 
-    def test_save_report_accepted_writes_file(
-        self, mocker: MagicMock, tmp_path
-    ) -> None:
+    def test_save_report_accepted_writes_file(self, tmp_path) -> None:
         """Test: save report accepted → writes REPO_ANALYSIS.md."""
         # Create test Python file
         test_file = tmp_path / "module.py"
         test_file.write_text("# code")
 
-        _make_view_mock(mocker, "# Comprehensive Report\nSaved to disk.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Comprehensive Report\nSaved to disk.")
 
         with (
             patch(
@@ -308,17 +278,13 @@ class TestRepoAnalysisCommand:
         assert report_file.exists()
         assert report_file.read_text() == "# Comprehensive Report\nSaved to disk."
 
-    def test_save_report_declined_shows_message_no_save(
-        self, mocker: MagicMock, tmp_path
-    ) -> None:
+    def test_save_report_declined_shows_message_no_save(self, tmp_path) -> None:
         """Test: save report declined → shows message, does not save."""
         # Create test Python file
         test_file = tmp_path / "module.py"
         test_file.write_text("# code")
 
-        _make_view_mock(mocker, "# Report\nNot saved.")
-        mocker.patch("devtool.commands.repo_analysis.OllamaStreamProcessor")
-        mock_gen = _make_gen_service_mock()
+        mock_gen = _make_gen_service_mock("# Report\nNot saved.")
 
         with (
             patch(
@@ -371,3 +337,52 @@ class TestRepoAnalysisCommand:
 
         assert result.exit_code == 1
         assert "returned no chunks" in result.output
+
+
+class TestFailedSummaries:
+    """Summaries are requested one file at a time."""
+
+    def _analyze(self, tmp_path, *summaries):
+        for name in ("a.py", "b.py"):
+            (tmp_path / name).write_text("x = 1")
+        mock_gen = _make_gen_service_mock()
+        mock_gen.summarize_file.side_effect = summaries
+        module = "devtool.commands.repo_analysis"
+        with (
+            patch(f"{module}.get_config", return_value=_make_config()),
+            patch(f"{module}.get_generation_service", return_value=mock_gen),
+            patch(f"{module}.get_rag_service", return_value=_make_rag_service_mock()),
+        ):
+            result = runner.invoke(app, ["repo-analysis", str(tmp_path)], input="n\n")
+        return result, mock_gen
+
+    def test_a_failure_about_one_file_does_not_stop_the_others(self, tmp_path):
+        result, mock_gen = self._analyze(
+            tmp_path, EmptyAnswerError("No [/text].", hint="Raise it."), "Summary of b"
+        )
+        assert result.exit_code == 0
+        assert "a.py was not summarized: No [/text]." in result.output
+        assert "→ Raise it." in result.output
+        summaries = mock_gen.repo_architect_stream.call_args.kwargs["summaries"]
+        assert summaries == "### a.py\n(Failed to summarize)\n\n### b.py\nSummary of b"
+
+    def test_a_failure_that_every_file_would_have_stops_the_analysis(self, tmp_path):
+        result, mock_gen = self._analyze(tmp_path, ProviderUnavailable("down"))
+        assert result.exit_code == 1
+        assert "Provider unavailable" in result.output
+        assert mock_gen.summarize_file.call_count == 1
+        mock_gen.repo_architect_stream.assert_not_called()
+
+    def test_an_unreadable_file_does_not_stop_the_others(self, tmp_path, monkeypatch):
+        read_text = Path.read_text
+
+        def _read_text(path, *args, **kwargs):
+            if path.name == "a.py":
+                raise PermissionError("denied")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _read_text)
+        result, mock_gen = self._analyze(tmp_path, "Summary of b")
+        assert result.exit_code == 0
+        assert "Could not read a.py: denied" in result.output
+        assert mock_gen.summarize_file.call_count == 1

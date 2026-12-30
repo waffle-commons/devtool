@@ -6,13 +6,25 @@ so tests never hit the network or filesystem.
 
 from __future__ import annotations
 
+import os
 import socket
-from typing import Iterator, Optional
 
 import pytest
 
 from devtool.config import Config
-from devtool.interfaces import IEmbeddingModel, IIndexStore, ILanguageModel
+from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
+
+from .llm_fakes import FakeLanguageModel
+
+
+def pytest_sessionstart() -> None:
+    """Keep the output of the commands plain, whatever colors the shell or CI forces.
+
+    Rich reads these variables when a console is created: when a command is imported.
+    """
+    for name in ("FORCE_COLOR", "TTY_COMPATIBLE"):
+        os.environ.pop(name, None)
+
 
 # ── Config fixture ───────────────────────────────────────────────────────────
 
@@ -31,40 +43,18 @@ def config() -> Config:
 
 # ── Mock ILanguageModel ─────────────────────────────────────────────────────
 
-
-class FakeLanguageModel(ILanguageModel):
-    """In-memory language model that returns canned responses."""
-
-    def __init__(
-        self,
-        generate_response: str = "fake response",
-        stream_chunks: list[str] | None = None,
-    ):
-        self._generate_response = generate_response
-        self._stream_chunks = stream_chunks or ["chunk1 ", "chunk2"]
-
-    def generate(self, prompt: str, system: str) -> Optional[str]:
-        return self._generate_response
-
-    def stream(self, prompt: str, system: str) -> Iterator[str]:
-        yield from self._stream_chunks
+FAKE_MODEL_INFO = ModelInfo(
+    provider_name="fake",
+    provider_type="fake",
+    model="fake-model",
+    locality="local",
+    access_mode="local",
+)
 
 
 @pytest.fixture
 def fake_llm() -> FakeLanguageModel:
-    return FakeLanguageModel()
-
-
-@pytest.fixture
-def fake_llm_factory():
-    """Factory to create FakeLanguageModel with custom responses."""
-
-    def _create(
-        generate_response: str = "fake response", stream_chunks: list[str] | None = None
-    ):
-        return FakeLanguageModel(generate_response, stream_chunks)
-
-    return _create
+    return FakeLanguageModel("fake-model", "fake response")
 
 
 # ── Mock IEmbeddingModel ────────────────────────────────────────────────────
@@ -73,6 +63,7 @@ def fake_llm_factory():
 class FakeEmbeddingModel(IEmbeddingModel):
     """Returns deterministic embeddings based on text hash."""
 
+    info = FAKE_MODEL_INFO
     DIMENSION = 8  # small dimension for fast tests
 
     def embed(self, text: str) -> list[float]:

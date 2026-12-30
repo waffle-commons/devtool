@@ -7,15 +7,17 @@ import typer
 from rich.console import Console
 
 from ..container import get_config, get_generation_service
-from ..stream import OllamaStreamProcessor
+from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
-from ..view import ReviewRenderer
+from ._errors import handle_errors, show_error
+from ._llm_helpers import render_answer
 from ._rag_helpers import fetch_rag_context
 
 console = Console()
 
 
+@handle_errors
 def testgen_cmd(
     file_path: Optional[Path] = typer.Argument(
         None,
@@ -65,6 +67,7 @@ def testgen_cmd(
             f"[cyan]Batch mode: Discovered {len(target_files)} modified target(s) for test generation.[/cyan]"
         )
 
+    failed = False
     for current_file in target_files:
         console.rule(f"[bold cyan]Processing {current_file}[/bold cyan]")
 
@@ -88,6 +91,7 @@ def testgen_cmd(
             source_code = current_file.read_text()
         except Exception as e:
             console.print(f"[red]Error reading {current_file}: {e}[/red]")
+            failed = True
             continue
 
         # Detect destination path and existing tests
@@ -127,22 +131,18 @@ def testgen_cmd(
             query = f"Dependencies, interfaces, or traits used by {current_file.name}"
             rag_context = fetch_rag_context(query, console, label="dependency context")
 
-        raw_stream = gen_service.testgen_stream(
+        events = gen_service.testgen_stream(
             source_code=source_code,
             language=detected_language,
             framework=detected_framework,
             existing_test_content=existing_test_content,
             rag_context=rag_context,
         )
-        state_generator = OllamaStreamProcessor().process(raw_stream)
-
-        view = ReviewRenderer(config, console)
-        final_state = view.render_live_stream(state_generator)
-
-        if not final_state.final and not final_state.thinking:
-            console.print(
-                "[red]Error: Failed to generate tests or returned empty.[/red]"
-            )
+        try:
+            tests = render_answer(events, config, console)
+        except REQUEST_SPECIFIC_ERRORS as error:
+            show_error(error)
+            failed = True
             continue
 
         if is_update:
@@ -167,7 +167,7 @@ def testgen_cmd(
 
             try:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
-                final_content = final_state.final.strip()
+                final_content = tests.strip()
                 if final_content.startswith("```"):
                     lines = final_content.splitlines()
                     if len(lines) >= 2 and lines[-1].startswith("```"):
@@ -177,5 +177,9 @@ def testgen_cmd(
                 console.print(f"[green]Successfully saved to {dest_path}[/green]")
             except Exception as e:
                 console.print(f"[red]Error saving file: {e}[/red]")
+                failed = True
         else:
             console.print("[yellow]Discarded.[/yellow]")
+
+    if failed:
+        raise typer.Exit(code=1)

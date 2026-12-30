@@ -7,10 +7,12 @@ from rich.console import Console
 from ..container import get_config, get_generation_service
 from ..utils import git_utils
 from ..utils.secrets_scanner import SecretsScanner
+from ._errors import handle_errors
 
 console = Console()
 
 
+@handle_errors
 def commit_cmd() -> None:
     """Analyze staged changes and generate a commit message using local Ollama."""
     config = get_config()
@@ -65,13 +67,6 @@ def commit_cmd() -> None:
         spinner="dots",
     ):
         commit_msg = gen_service.generate_commit_message(diff)
-
-    if not commit_msg:
-        console.print(
-            f"[red]Error: Failed to generate commit message. Ensure Ollama is running "
-            f"(`{config.ollama_endpoint}`) and model `{config.resolve_model('fast')}` is available.[/red]"
-        )
-        raise typer.Exit(code=1)
 
     console.print("\n[bold green]Generated Commit Message:[/bold green]")
     console.print(f"[bold]{commit_msg}[/bold]\n")

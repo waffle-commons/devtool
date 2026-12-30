@@ -10,10 +10,12 @@ from rich.console import Console
 
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
+from ._errors import handle_errors
 
 console = Console()
 
 
+@handle_errors
 def mock_data_cmd(
     schema_file: str = typer.Argument(..., help="SQL schema or JSON schema file"),
     rows: int = typer.Option(50, "--rows", "-r", help="Number of rows to generate"),
@@ -59,33 +61,25 @@ Schema:
 
 Generate the {rows} rows now:"""
 
-    try:
-        with console.status(
-            "[dim]Waiting for Ollama to generate synthetic data...[/dim]",
-            spinner="dots",
-        ):
-            generated = gen_service.generate_text(
-                prompt=prompt,
-                system=MOCK_DATA_SYSTEM_PROMPT,
-                purpose="default",
-            )
+    with console.status(
+        "[dim]Waiting for Ollama to generate synthetic data...[/dim]",
+        spinner="dots",
+    ):
+        generated = gen_service.generate_text(
+            prompt=prompt,
+            system=MOCK_DATA_SYSTEM_PROMPT,
+            purpose="default",
+        )
 
-        if not generated:
-            console.print(
-                "[red]Error: Failed to generate data. Check Ollama connection.[/red]"
-            )
+    if output:
+        try:
+            Path(output).write_text(generated, encoding="utf-8")
+        except (OSError, UnicodeError) as e:
+            console.print(f"[red]Error: {e}[/red]")
             raise typer.Exit(code=1)
+        console.print(f"[green]✓ Generated data saved to: {output}[/green]")
+    else:
+        console.print(f"\n[bold cyan]Generated {file_type} Data:[/bold cyan]")
+        console.print(generated, markup=False)
 
-        if output:
-            output_path = Path(output)
-            output_path.write_text(generated, encoding="utf-8")
-            console.print(f"[green]✓ Generated data saved to: {output}[/green]")
-        else:
-            console.print(f"\n[bold cyan]Generated {file_type} Data:[/bold cyan]")
-            console.print(generated)
-
-        console.print(f"\n[dim]Generated {rows} rows of synthetic data.[/dim]")
-
-    except Exception as e:
-        console.print(f"[red]Error: {e}[/red]")
-        raise typer.Exit(code=1)
+    console.print(f"\n[dim]Generated {rows} rows of synthetic data.[/dim]")

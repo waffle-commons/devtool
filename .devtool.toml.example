@@ -3,43 +3,43 @@
 # See: specs/RFCs/RFC_012_MultiModels_Routing.md
 # See: specs/RFCs/RFC_017_Cloud_ready.md
 
-[inference]
-# Global inference defaults (optional; can be overridden per model route)
-show_thoughts = true
-request_timeout = 300
-# RFC 016: Vector index backend selection
-index_backend = "faiss"  # or "linear" for pure-Python fallback (no numpy/faiss required)
-
 [inference.default]
 # Default provider for all routes if not explicitly specified
 provider = "ollama"
 endpoint = "http://localhost:11434"
-keep_alive = "10m"
 
 # ============================================================================
-# RFC 012: Per-purpose context windows and output token limits
+# Performance and display
 # ============================================================================
-# Uncomment to customize. All values are OPTIONAL; defaults shown below.
-#
-# [ollama]
-# # Per-purpose context window sizes (in tokens)
-# # These control how much previous conversation history is retained per task
+# devtool reads these settings from [ollama] only, whatever the provider.
+# All of them are OPTIONAL; the values below are the defaults.
+
+[ollama]
+# How many seconds to wait for a model that sends nothing. On a CPU, loading a
+# large model and reading a long input can take several minutes.
+request_timeout = 300
+
+# Display model thinking tokens in output (RFC 010)
+show_thoughts = true
+
+# How long to keep model loaded in VRAM after last request (reduces reload latency)
+keep_alive = "10m"
+
+# RFC 016: Vector index backend selection
+index_backend = "faiss"  # or "linear" for pure-Python fallback (no numpy/faiss required)
+
+# RFC 012: Per-purpose context window sizes (in tokens). Uncomment to customize.
+# These control how much previous conversation history is retained per task
 # num_ctx_fast   = 4096     # commit messages: small context sufficient
 # num_ctx_coding = 8192     # testgen/docgen: medium context for file analysis
 # num_ctx_review = 12288    # code review/sec-audit: larger context for full review
 # num_ctx        = 8192     # fallback context window for other purposes
-#
-# # Per-purpose max output token limits (controls response length)
+
+# Per-purpose max output token limits (controls response length)
 # num_predict_fast    = 512     # commit messages: short, punchy output
 # num_predict_coding  = 4096    # testgen/docgen: longer structured output
 # num_predict_review  = 4096    # code review: capped at reasonable length
 # num_predict_default = 4096    # fallback max output tokens
-#
-# # How long to keep model loaded in VRAM after last request (reduces reload latency)
-# keep_alive = "10m"
-#
-# # Display model thinking tokens in output (RFC 010)
-# show_thoughts = true
 
 # ============================================================================
 # EXAMPLE 1: Local Ollama (backward compatible - existing setup)

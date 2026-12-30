@@ -2,8 +2,10 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
+from devtool.errors import ProviderUnavailable
 from devtool.main import app
 
 runner = CliRunner()
@@ -123,10 +125,42 @@ class TestMockDataCommand:
 
         with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
             mock_service = MagicMock()
-            mock_service.generate_text.return_value = None  # Simulate failure
+            mock_service.generate_text.side_effect = ProviderUnavailable("No server.")
             mock_gen.return_value = mock_service
 
             result = runner.invoke(app, ["mock-data", str(schema_file), "--rows", "5"])
 
             assert result.exit_code == 1
-            assert "failed to generate" in result.output.lower()
+            assert "No server." in result.output
+            assert "Generated 5 rows" not in result.output
+
+    @pytest.mark.parametrize(
+        ("data", "output"), [("INSERT", "."), ("half an emoji: \ud83d", "data.sql")]
+    )
+    def test_mock_data_cannot_be_saved(self, tmp_path, data, output):
+        """Should exit with an error, for example if the output is a folder."""
+        schema_file = tmp_path / "schema.sql"
+        schema_file.write_text("CREATE TABLE test (id INT);")
+
+        with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
+            mock_gen.return_value.generate_text.return_value = data
+            result = runner.invoke(
+                app, ["mock-data", str(schema_file), "--output", str(tmp_path / output)]
+            )
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Error:" in result.output
+        assert "saved to" not in result.output
+
+    def test_mock_data_is_printed_verbatim(self, tmp_path):
+        """Square brackets are data here, not Rich markup."""
+        schema_file = tmp_path / "schema.sql"
+        schema_file.write_text("CREATE TABLE test (id INT);")
+
+        with patch("devtool.commands.mock_data.get_generation_service") as mock_gen:
+            mock_gen.return_value.generate_text.return_value = "[dbo].[t] [/x]"
+            result = runner.invoke(app, ["mock-data", str(schema_file)])
+
+        assert result.exit_code == 0
+        assert "[dbo].[t] [/x]" in result.output

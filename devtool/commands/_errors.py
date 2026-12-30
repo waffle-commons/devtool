@@ -1,0 +1,45 @@
+"""How every command reports an expected failure (RFC 028 §4.2)."""
+
+from functools import wraps
+from typing import Callable
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.text import Text
+
+from ..errors import DevtoolError
+
+err_console = Console(stderr=True)
+
+
+def show_error(error: DevtoolError) -> None:
+    """Print what went wrong, then what the user can do about it."""
+    body = Text(error.message)
+    if error.hint:
+        body.append(f"\n→ {error.hint}", style="yellow")
+    source = " · ".join(filter(None, (error.provider_name, error.model)))
+    err_console.print(
+        Panel(
+            body,
+            title=Text(f"✗ {error.title}"),
+            title_align="left",
+            subtitle=Text(source) if source else None,
+            subtitle_align="right",
+            border_style="red",
+        )
+    )
+
+
+def handle_errors[**P](command: Callable[P, None]) -> Callable[P, None]:
+    """Make a command show an expected failure and exit with 1, without a traceback."""
+
+    @wraps(command)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
+        try:
+            command(*args, **kwargs)
+        except DevtoolError as error:
+            show_error(error)
+            raise typer.Exit(code=1) from None
+
+    return wrapper

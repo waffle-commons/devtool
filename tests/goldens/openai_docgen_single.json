@@ -1,0 +1,23 @@
+{
+  "exit_codes": [
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://localhost:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "[SOURCE CODE]\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+        "system": "You are a technical writer using the Diátaxis documentation framework. Create a 'Reference' document for the provided Python source code. Focus on INFORMATION. Document every public class, method, parameter, return type, and exception in a structured, austere, and accurate format. Use tables where appropriate. Output strict, clean Markdown compatible with Obsidian and MkDocs.",
+        "stream": true,
+        "options": {
+          "num_ctx": 8192,
+          "num_predict": 4096
+        },
+        "keep_alive": "10m",
+        "model": "o-coding"
+      }
+    }
+  ]
+}

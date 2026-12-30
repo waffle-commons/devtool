@@ -29,10 +29,6 @@ def get_language_model(purpose: str = "default") -> ILanguageModel:
     config = get_config()
     route = config.get_model_route(purpose)
 
-    # For now, we keep backward compatibility: always use OllamaLanguageModel
-    # which wraps OllamaProvider internally. Full RFC 017 will involve
-    # using OpenAIProvider directly when configured.
-
     if route.provider == "ollama":
         from .utils.llm_client import OllamaLanguageModel
 

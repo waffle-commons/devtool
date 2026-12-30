@@ -5,6 +5,7 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import ProviderUnavailable
 from devtool.main import app
 
 runner = CliRunner()
@@ -67,19 +68,21 @@ class TestDebugOllamaCommand:
         assert "All configured models are available" in result.output
 
     def test_ollama_unreachable(self) -> None:
-        """Test: Ollama unreachable (list_models returns None) -> exits with code 1."""
+        """Test: Ollama unreachable -> says so and exits with code 1."""
         config = _make_config()
 
         with (
             patch("devtool.commands.debug_ollama.get_config", return_value=config),
             patch(
                 "devtool.commands.debug_ollama.llm_client.list_models",
-                return_value=None,
+                side_effect=ProviderUnavailable("Nobody is listening."),
             ),
         ):
             result = runner.invoke(app, ["debug-ollama"])
 
         assert result.exit_code == 1
+        assert "Nobody is listening." in result.output
+        assert "no models installed" not in result.output
 
     def test_no_models_installed(self) -> None:
         """Test: no models installed (empty list) -> exits with code 1, suggests `ollama pull`."""

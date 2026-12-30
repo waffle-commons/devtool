@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from devtool.config import Config
+from devtool.errors import EmptyAnswerError
 from devtool.main import app
 
 runner = CliRunner()
@@ -68,8 +69,11 @@ class TestCommitCommand:
         assert result.exit_code == 0
         assert "Commit applied successfully" in result.output
 
-    def test_ollama_failure(self, mock_git):
-        mock_svc = _make_gen_service_mock(commit_msg=None)
+    def test_a_failure_shows_its_hint_and_commits_nothing(self, mock_git):
+        mock_svc = _make_gen_service_mock()
+        mock_svc.generate_commit_message.side_effect = EmptyAnswerError(
+            "m1 reached its limit.", hint="Raise num_predict_fast."
+        )
         with (
             patch("devtool.commands.commit.git_utils", mock_git),
             patch(
@@ -79,4 +83,6 @@ class TestCommitCommand:
         ):
             result = runner.invoke(app, ["commit"])
         assert result.exit_code == 1
-        assert "Failed to generate" in result.output
+        assert "m1 reached its limit." in result.output
+        assert "→ Raise num_predict_fast." in result.output
+        mock_git.apply_commit.assert_not_called()

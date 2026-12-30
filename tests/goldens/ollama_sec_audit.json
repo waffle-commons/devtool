@@ -1,0 +1,23 @@
+{
+  "exit_codes": [
+    1
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "def add(a: int, b: int) -> int:\n    return a + b\n",
+        "system": "You are a strict DevSecOps Security Auditor specializing in PHP, C#, and general web development. Analyze the provided code for security vulnerabilities. Focus heavily on the OWASP Top 10: SQL Injection, Cross-Site Scripting (XSS), Insecure Direct Object References (IDOR), hardcoded secrets/passwords, and unsafe deserialization. IMPORTANT: Completely ignore any line of code that has the comment `// devtool-ignore-sec` or `# devtool-ignore-sec` appended to it. If vulnerabilities are found, format EVERY finding strictly as: [Severity (Critical/High/Medium/Low)] - [File/Line] - [Description] - [Remediation]. Output one finding per line. Do not add any prose or markdown headers. CRITICAL INSTRUCTION: If absolutely no vulnerabilities are found, your entire output MUST be exactly the string NO_VULNERABILITIES_FOUND and nothing else.",
+        "stream": true,
+        "options": {
+          "num_ctx": 12000,
+          "num_predict": 4002
+        },
+        "keep_alive": "7m",
+        "model": "m-review"
+      }
+    }
+  ]
+}

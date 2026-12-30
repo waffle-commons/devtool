@@ -1,0 +1,54 @@
+{
+  "exit_codes": [
+    0,
+    0
+  ],
+  "requests": [
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/embeddings",
+      "authorization": null,
+      "json": {
+        "model": "m-embedding",
+        "prompt": "Classes, interfaces, and modules related to: diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n",
+        "keep_alive": "7m"
+      }
+    },
+    {
+      "method": "POST",
+      "url": "http://ollama.test:11434/api/generate",
+      "authorization": null,
+      "json": {
+        "prompt": "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n\n\n[REPOSITORY CONTEXT]\n[File: .devtool.toml | Similarity: 0.0000 | Lines: ?-?]\n\n[ollama]\nendpoint = \"http://ollama.test:11434\"\nnum_ctx = 8000\nnum_ctx_fast = 4000\nnum_ctx_coding = 8001\nnum_ctx_review = 12000\nnum_predict_fast = 500\nnum_predict_coding = 4001\nnum_predict_review = 4002\nnum_predict_default = 4003\nkeep_alive = \"7m\"\n\n[models]\ndefault = \"m-default\"\nfast = \"m-fast\"\ncoding = \"m-coding\"\nreview = \"m-review\"\nembedding = \"m-embedding\"\n\n\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b",
+        "system": "You are a strict Senior Developer specializing in PHP and C#. Review the following git diff. Identify SOLID principle violations, high cyclomatic complexity, and code smells. Provide your feedback in a structured Markdown format with actionable refactoring suggestions. Be concise and prioritize maintainability.\n\nYou are also provided with [REPOSITORY CONTEXT] containing related classes, interfaces, and modules from the same codebase. Use this context to understand the broader architecture and detect violations that span across files — such as broken contracts, misused abstractions, or coupling issues invisible from the diff alone.",
+        "stream": true,
+        "options": {
+          "num_ctx": 12000,
+          "num_predict": 4002
+        },
+        "keep_alive": "7m",
+        "model": "m-review"
+      }
+    }
+  ]
+}
