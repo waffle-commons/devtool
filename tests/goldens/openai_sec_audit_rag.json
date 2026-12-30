@@ -10,7 +10,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "def add(a: int, b: int) -> int:\n    return a + b"
+        "input": [
+          "def add(a: int, b: int) -> int:\n    return a + b"
+        ]
       }
     },
     {
@@ -38,7 +40,9 @@
       "authorization": "Bearer test-key",
       "json": {
         "model": "o-embedding",
-        "input": "Definition of ok"
+        "input": [
+          "Definition of ok"
+        ]
       }
     },
     {
@@ -54,7 +58,7 @@
           },
           {
             "role": "user",
-            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 1.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
           }
         ],
         "stream": true

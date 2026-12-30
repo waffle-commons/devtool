@@ -1,5 +1,6 @@
 """What every HTTP adapter does the same way."""
 
+import math
 from functools import cached_property
 from typing import Any, Callable, Iterable, Iterator
 
@@ -67,10 +68,23 @@ def to_events(
 
 
 def to_vector(http: HttpTransport, value: Any) -> list[float]:
-    """Return an embedding, or raise if there is none: it would break the index."""
+    """Return an embedding, or raise if there is none: it would break the index.
+
+    JSON has no word for a number that is not one, so some servers write null.
+    """
     if not isinstance(value, list) or not value:
         raise http.malformed_answer()
-    return value
+    vector = [math.nan if number is None else number for number in value]
+    if not all(isinstance(number, (int, float)) for number in vector):
+        raise http.malformed_answer()
+    return vector
+
+
+def to_vectors(http: HttpTransport, values: Any, count: int) -> list[list[float]]:
+    """Return *count* embeddings, or raise if the answer does not have that many."""
+    if not isinstance(values, list) or len(values) != count:
+        raise http.malformed_answer()
+    return [to_vector(http, value) for value in values]
 
 
 def _convert_all(

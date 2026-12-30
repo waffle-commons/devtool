@@ -3,10 +3,15 @@
 import shlex
 from contextlib import contextmanager
 from functools import cached_property
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from ...config.providers import PRESETS
-from ...errors import ModelNotFoundError, ProviderError, RequestRefusedError
+from ...errors import (
+    InvalidRequestError,
+    ModelNotFoundError,
+    ProviderError,
+    RequestRefusedError,
+)
 from ...interfaces import (
     Capabilities,
     ChatRequest,
@@ -20,7 +25,7 @@ from ...interfaces import (
 )
 from ..http_transport import HttpTransport
 from ..sse import parse_ndjson
-from ._shared import AskedCapabilities, given, to_events, to_vector
+from ._shared import AskedCapabilities, given, to_events, to_vector, to_vectors
 
 
 def full_name(model: str) -> str:
@@ -156,7 +161,10 @@ class OllamaLanguageModel(ILanguageModel):
 
 
 class OllamaEmbeddingModel(IEmbeddingModel):
-    """Embeddings through ``/api/embeddings``.
+    """Embeddings through ``/api/embed``.
+
+    Servers from before that endpoint only have ``/api/embeddings``, which takes one text at
+    a time. Its vectors have the same direction, but not the length 1.
 
     Args:
         http: Transport bound to the Ollama server.
@@ -175,17 +183,41 @@ class OllamaEmbeddingModel(IEmbeddingModel):
         self.info = _model_info(http, model, capabilities)
         self._http = http
         self._keep_alive = keep_alive
+        self._takes_batches = True
 
     def embed(self, text: str) -> list[float]:
         """Return a vector embedding for *text*."""
-        payload = {
+        return self.embed_batch([text])[0]
+
+    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """Return one vector per text, in the same order."""
+        with _pull_hint(self._http, self.info.model):
+            if self._takes_batches:
+                try:
+                    return self._embed_together(texts)
+                except InvalidRequestError as error:
+                    if error.status_code != 404:
+                        raise
+                    self._takes_batches = False
+            return [self._embed_alone(text) for text in texts]
+
+    def _embed_together(self, texts: Sequence[str]) -> list[list[float]]:
+        # By default, Ollama would cut a text that is too long without saying so.
+        payload = self._payload(input=list(texts), truncate=False)
+        answer = self._http.request_json("POST", "/api/embed", payload)
+        return to_vectors(self._http, answer.get("embeddings"), len(texts))
+
+    def _embed_alone(self, text: str) -> list[float]:
+        payload = self._payload(prompt=text)
+        answer = self._http.request_json("POST", "/api/embeddings", payload)
+        return to_vector(self._http, answer.get("embedding"))
+
+    def _payload(self, **content: Any) -> dict[str, Any]:
+        return {
             "model": self.info.model,
-            "prompt": text,
+            **content,
             **given(keep_alive=self._keep_alive),
         }
-        with _pull_hint(self._http, self.info.model):
-            answer = self._http.request_json("POST", "/api/embeddings", payload)
-        return to_vector(self._http, answer.get("embedding"))
 
 
 def _model_info(

@@ -313,6 +313,8 @@ def _find_changes(
         "allow_insecure_http": theirs.allow_insecure_http == known.allow_insecure_http,
         "locality": theirs.locality == known.locality,
         "models": declared.get("models", {}).items() <= known.models.items(),
+        "engine": True,
+        "revision": theirs.revision == known.revision,
         "auth_header": theirs.auth_header == known.auth_header,
         "auth_scheme": theirs.auth_scheme == known.auth_scheme,
         "extra_headers": theirs.extra_headers.items() <= known.extra_headers.items(),

@@ -73,6 +73,17 @@ embedding = "nomic-embed-text:latest"
 #api_key = "ENV:HF_TOKEN"
 #models = { default = "openai/gpt-oss-120b" }
 
+# A small model for embeddings that devtool runs itself, without a server. This needs the
+# package fastembed: `pipx inject devtool fastembed`. The model comes from Hugging Face:
+# `devtool models fetch bge` downloads it once, and nothing else goes there. "revision" is
+# the commit that it comes from, so its files can never change. To use it, write
+# embedding = "bge" under [models], then run `devtool index`.
+#[providers.bge]
+#type = "inprocess"
+#engine = "fastembed"
+#revision = "aa8f8b060edb00e03bfdd08813a2949946c8ba55"
+#models = { embedding = "BAAI/bge-small-en-v1.5" }
+
 # devtool knows the type and the address of these. To use one, name it:
 # `devtool ask -m lmstudio/<model> "..."`. It needs a table here only to set its models.
 #

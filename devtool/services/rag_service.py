@@ -6,15 +6,21 @@ Depends on IEmbeddingModel and IIndexStore — no direct FAISS or Ollama imports
 import math
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
-from ..errors import DevtoolError, IndexMismatchError
+from ..errors import (
+    REQUEST_SPECIFIC_ERRORS,
+    DevtoolError,
+    IndexMismatchError,
+    ProviderResponseError,
+)
 from ..interfaces import IEmbeddingModel, IIndexStore
 from ..utils.index_files import (
     Manifest,
     StoredIndex,
     check_writable,
     index_command,
+    label_model,
     list_indexes,
     remove_index,
     save_index,
@@ -26,6 +32,10 @@ from .ast_chunker import CHUNKER_VERSION, chunk_file
 
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
+
+# How many texts go into one request. Some servers accept 32 by default (TEI), or limit the
+# length of all texts together. With fewer, a slow machine also shows progress more often.
+BATCH_SIZE = 16
 
 # RAG indexes a broader set of files than `list_source_files` (it also
 # embeds prose-like assets: yaml, json, md, etc.).
@@ -98,14 +108,21 @@ def _chunk_text(
     return chunks
 
 
-def _is_chunk(entry: Any) -> bool:
-    """Tell whether *entry* describes a piece of a file."""
-    return (
-        isinstance(entry, dict)
-        and isinstance(entry.get("file"), str)
-        and isinstance(entry.get("text"), str)
-        and isinstance(entry.get("mtime", 0.0), (int, float))
-    )
+def _to_unit(vector: Sequence[float]) -> list[float]:
+    """Give a vector the length 1, so that only its direction counts.
+
+    One without a direction, because it is zero or has a NaN, becomes zero.
+    """
+    length = math.hypot(*vector)
+    if not 0 < length < math.inf:
+        return [0.0] * len(vector)
+    return [number / length for number in vector]
+
+
+def _describe(distance: float, entry: dict[str, Any]) -> dict[str, str]:
+    """Return a chunk that a search found, with its cosine similarity and its distance."""
+    similarity = 1.0 - distance
+    return {**entry, "score": f"{similarity:.4f}", "distance": f"{distance:.4f}"}
 
 
 # ── RAGService ───────────────────────────────────────────────────────────────
@@ -131,6 +148,10 @@ class RAGService:
 
     Attributes:
         outdated: The files of which something was left out for that reason.
+        skipped: The files of which the new index lacks something, because the model gave
+            no usable vector for it.
+        shortened: The files that have chunks which are too long for the model. The new
+            index only knows how those start.
     """
 
     def __init__(
@@ -144,23 +165,24 @@ class RAGService:
         self._store = store
         self._protect = protect
         self._is_sent = is_sent
-        self._loaded: dict[Path, tuple[Any, list[dict]]] = {}
+        self._loaded: dict[Path, tuple[Any, list[dict[str, Any]]]] = {}
         self.outdated: set[str] = set()
+        self.skipped: set[str] = set()
+        self.shortened: set[str] = set()
 
     # -- Queries -----------------------------------------------------------
 
     def find_index(self, target_dir: str = ".") -> StoredIndex | None:
         """Return the index of the current embedding model, or None if there is no index.
 
-        It may be one that does not say which model built it. This is only checked when
-        it is used.
+        It may be one that cannot be used. This is only checked when something is searched.
 
         Raises:
             IndexMismatchError: If there are indexes, but none for this model and backend.
         """
         stored = list_indexes(Path(target_dir).resolve())
         info = self._embedder.info
-        mine = [i for i in stored if i.may_be_for(info.provider_name, info.model)]
+        mine = [index for index in stored if index.may_be_for(info)]
         for index in mine:
             if index.backend == self._store.name:
                 return index
@@ -187,11 +209,11 @@ class RAGService:
         self._protect({root / file for file in files})
         return sorted(files)
 
-    def _protect_entries(self, root: Path, entries: Iterable[dict]) -> None:
+    def _protect_entries(self, root: Path, entries: Iterable[dict[str, Any]]) -> None:
         self._protect({root / entry["file"] for entry in entries})
 
     @staticmethod
-    def _is_current(root: Path, entry: dict) -> bool:
+    def _is_current(root: Path, entry: dict[str, Any]) -> bool:
         """Tell whether a file still contains the chunk that was made from it."""
         try:
             return entry["text"] in (root / entry["file"]).read_text(errors="replace")
@@ -200,7 +222,8 @@ class RAGService:
 
     @property
     def _label(self) -> str:
-        return f"{self._embedder.info.provider_name}/{self._embedder.info.model}"
+        info = self._embedder.info
+        return label_model(info.provider_name, info.model, info.revision)
 
     def _mismatch(self, message: str, target_dir: str) -> IndexMismatchError:
         return IndexMismatchError(
@@ -209,7 +232,7 @@ class RAGService:
             "other indexes stay.",
         )
 
-    def _open(self, target_dir: str) -> tuple[Any, list[dict]]:
+    def _open(self, target_dir: str) -> tuple[Any, list[dict[str, Any]]]:
         """Load the vectors and the metadata of the index that searches use."""
         root = Path(target_dir).resolve()
         if root not in self._loaded:
@@ -219,53 +242,31 @@ class RAGService:
                     f"No vector index found. Run `{index_command(target_dir)}` first to "
                     "build one."
                 )
-            loaded = self._load(index, target_dir)
-            if index.manifest is None and not self._built(root, *loaded):
-                message = f"{self._label} did not build this index."
-                raise self._mismatch(message, target_dir)
-            self._loaded[root] = loaded
+            self._loaded[root] = self._load(index, target_dir)
         return self._loaded[root]
 
-    def _load(self, index: StoredIndex, target_dir: str) -> tuple[Any, list[dict]]:
-        """Read an index.
+    def _load(
+        self, index: StoredIndex, target_dir: str
+    ) -> tuple[Any, list[dict[str, Any]]]:
+        """Read an index, if devtool built it for this user.
 
         Raises:
-            DevtoolError: If it is not complete, or makes no sense.
+            IndexMismatchError: If it cannot be used.
+            DevtoolError: If it cannot be read.
         """
-        cause: Exception | None = None
+        hint = (
+            f"Run `{index_command(target_dir)}` with the same model options to build it "
+            "again."
+        )
+        problem = index.find_problem()
+        if problem:
+            message = f"The index for {index.label} cannot be used: {problem}."
+            raise IndexMismatchError(message, hint=hint)
         try:
-            vectors, metadata = self._store.load(str(index.folder))
-            size = self._store.count(vectors)
-            if 0 < size == len(metadata) and all(map(_is_chunk, metadata)):
-                return vectors, metadata
-        except (LookupError, OSError, RuntimeError, TypeError, ValueError) as error:
-            cause = error
-        raise DevtoolError(
-            f"The index for {self._label} is damaged, or cannot be read.",
-            hint=f"Run `{index_command(target_dir)}` with the same model options to "
-            "build it again.",
-        ) from cause
-
-    def _built(self, root: Path, vectors: Any, metadata: list[dict]) -> bool:
-        """Find out whether the current model built an index that does not say so.
-
-        Only the same model gives the same vector for the same text. An update adds its
-        chunks at the end, so the last one tells whether another model did that.
-        """
-        ends = sorted({0, len(metadata) - 1})
-        if self._embedder.info.locality != "local" and not all(
-            self._is_current(root, metadata[number]) for number in ends
-        ):
-            return False
-        self._protect_entries(root, [metadata[number] for number in ends])
-        for number, before in zip(ends, self._store.reconstruct(vectors, ends)):
-            again = self._embedder.embed(metadata[number]["text"])
-            if len(before) != len(again):
-                return False
-            lengths = math.hypot(*before) * math.hypot(*again)
-            if math.sumprod(before, again) <= 0.99 * lengths:
-                return False
-        return True
+            return self._store.load(str(index.folder))
+        except (OSError, RuntimeError, ValueError) as error:
+            message = f"The index for {index.label} cannot be read: {error}."
+            raise DevtoolError(message, hint=hint) from error
 
     def _check_dimension(
         self, vector: list[float], index: Any, target_dir: str
@@ -308,18 +309,55 @@ class RAGService:
 
     # -- Full build --------------------------------------------------------
 
+    def _embed_all(self, chunks: Sequence[dict[str, Any]]) -> Iterator[list[float]]:
+        """Compute the vector of each chunk, with several chunks per request.
+
+        A server can refuse a batch, or take too long for it, although it accepts each of
+        its texts. The next batches have half the size then, down to one text.
+        """
+        self.shortened = set()
+        size, done = BATCH_SIZE, 0
+        while done < len(chunks):
+            batch = chunks[done : done + size]
+            try:
+                vectors = self._embed_together(batch)
+            except REQUEST_SPECIFIC_ERRORS:
+                if len(batch) == 1:
+                    raise
+                size = len(batch) // 2
+                continue
+            yield from map(_to_unit, vectors)
+            done += len(batch)
+
+    def _embed_together(self, chunks: Sequence[dict[str, Any]]) -> list[list[float]]:
+        if len(chunks) > 1:
+            return self._embedder.embed_batch([chunk["text"] for chunk in chunks])
+        vector, is_shortened = self._embedder.embed_start(chunks[0]["text"])
+        if is_shortened:
+            self.shortened.add(chunks[0]["file"])
+        return [vector]
+
     def build_index(
         self,
         target_dir: str,
         *,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> int:
+        """Index all source files of a folder, in place of its previous index.
+
+        Args:
+            target_dir: The folder.
+            progress_callback: Called after each chunk, with its number, the number of all
+                chunks, and its file.
+
+        Returns:
+            How many chunks the index has.
+        """
         root = Path(target_dir).resolve()
         source_files = _collect_source_files(root)
         self._protect(source_files)
 
-        all_chunks: list[str] = []
-        metadata: list[dict] = []
+        metadata: list[dict[str, Any]] = []
 
         for filepath in source_files:
             try:
@@ -330,7 +368,6 @@ class RAGService:
             file_mtime = filepath.stat().st_mtime
             ast_chunks = chunk_file(filepath, content)
             for idx, chunk_dict in enumerate(ast_chunks):
-                all_chunks.append(chunk_dict["text"])
                 metadata.append(
                     {
                         "file": relative,
@@ -340,26 +377,44 @@ class RAGService:
                     }
                 )
 
-        if not all_chunks:
+        if not metadata:
             return 0
         check_writable(root)
 
-        total = len(all_chunks)
+        total = len(metadata)
         embeddings: list[list[float]] = []
-        for i, chunk in enumerate(all_chunks):
-            vec = self._embedder.embed(chunk)
+        for i, vec in enumerate(self._embed_all(metadata)):
             embeddings.append(vec)
             if progress_callback is not None:
                 progress_callback(i + 1, total, metadata[i]["file"])
 
-        self._save(root, embeddings, metadata)
-        return total
+        return self._save(root, embeddings, metadata)
 
     def _save(
-        self, root: Path, vectors: list[list[float]], metadata: list[dict]
-    ) -> None:
-        """Store the index of the current model, in place of its previous one."""
+        self, root: Path, vectors: list[list[float]], metadata: list[dict[str, Any]]
+    ) -> int:
+        """Store the index of the current model, in place of its previous one.
+
+        A vector without a direction is not similar to anything, so its chunk is left out.
+
+        Returns:
+            How many chunks the index has.
+
+        Raises:
+            DevtoolError: If it cannot be written, or if no vector is usable.
+        """
         info = self._embedder.info
+        pairs = list(zip(vectors, metadata))
+        self.skipped = {entry["file"] for vector, entry in pairs if not any(vector)}
+        pairs = [(vector, entry) for vector, entry in pairs if any(vector)]
+        if not pairs:
+            raise ProviderResponseError(
+                f"{self._label} gives no usable vectors: all of them are zero.",
+                provider_name=info.provider_name,
+                model=info.model,
+                hint="Choose another model for embeddings, with -m embedding=<model>.",
+            )
+        vectors, metadata = [pair[0] for pair in pairs], [pair[1] for pair in pairs]
         manifest = Manifest(
             provider=info.provider_name,
             provider_type=info.provider_type,
@@ -369,26 +424,14 @@ class RAGService:
             metric=self._store.metric,
             chunker=CHUNKER_VERSION,
             chunks=len(vectors),
+            revision=info.revision,
+            normalized=True,
         )
         save_index(
             root, manifest, lambda path: self._store.save(vectors, metadata, path)
         )
         self._loaded.pop(root, None)
-        for index in list_indexes(root):
-            if index.manifest is None and index.backend == self._store.name:
-                self._remove_if_mine(root, index)
-
-    def _remove_if_mine(self, root: Path, old: StoredIndex) -> None:
-        """Delete an index that does not say so, if it is of this model: it has a new one.
-
-        When this cannot be found out, it stays.
-        """
-        try:
-            is_mine = self._built(root, *self._load(old, "."))
-        except DevtoolError:  # it is damaged, or the model does not accept its text
-            return
-        if is_mine:
-            remove_index(old)
+        return len(vectors)
 
     # -- Incremental update ------------------------------------------------
 
@@ -398,8 +441,23 @@ class RAGService:
         *,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> tuple[int, int, int]:
+        """Index the files that are new or have changed, and forget those that are gone.
+
+        Of an index that an older devtool made, nothing can be kept: all files are new.
+
+        Args:
+            target_dir: The folder.
+            progress_callback: See :meth:`build_index`.
+
+        Returns:
+            How many chunks were added, removed, and kept.
+        """
         root = Path(target_dir).resolve()
-        old_index, old_metadata = self._open(target_dir)
+        index = self.find_index(target_dir)
+        old_index: Any = None
+        old_metadata: list[dict[str, Any]] = []
+        if not index or not index.is_old:
+            old_index, old_metadata = self._open(target_dir)
 
         # Build file -> latest mtime map
         old_mtimes: dict[str, float] = {}
@@ -425,7 +483,7 @@ class RAGService:
 
         # Keep vectors for unchanged files
         kept_indices: list[int] = []
-        kept_metadata: list[dict] = []
+        kept_metadata: list[dict[str, Any]] = []
         for i, entry in enumerate(old_metadata):
             if entry["file"] in unchanged_files:
                 kept_indices.append(i)
@@ -434,8 +492,7 @@ class RAGService:
         # Chunk + embed new/changed files
         self._protect([current_files[rel] for rel in new_or_changed])
         check_writable(root)
-        new_chunks: list[str] = []
-        new_metadata: list[dict] = []
+        new_metadata: list[dict[str, Any]] = []
         for rel in new_or_changed:
             fp = current_files[rel]
             try:
@@ -445,7 +502,6 @@ class RAGService:
             file_mtime = fp.stat().st_mtime
             ast_chunks = chunk_file(fp, content)
             for idx, chunk_dict in enumerate(ast_chunks):
-                new_chunks.append(chunk_dict["text"])
                 new_metadata.append(
                     {
                         "file": rel,
@@ -456,10 +512,9 @@ class RAGService:
                 )
 
         new_embeddings: list[list[float]] = []
-        total_new = len(new_chunks)
-        for i, chunk in enumerate(new_chunks):
-            vec = self._embedder.embed(chunk)
-            if i == 0:
+        total_new = len(new_metadata)
+        for i, vec in enumerate(self._embed_all(new_metadata)):
+            if i == 0 and old_metadata:
                 self._check_dimension(vec, old_index, target_dir)
             new_embeddings.append(vec)
             if progress_callback is not None:
@@ -470,16 +525,16 @@ class RAGService:
         final_metadata = kept_metadata + new_metadata
 
         if not all_vectors:  # nothing is left to search
-            index = self.find_index(target_dir)
             if index:
                 remove_index(index)
             self._loaded.pop(root, None)
             return 0, len(old_metadata), 0
 
-        self._save(root, all_vectors, final_metadata)
-
+        added_chunks = self._save(root, all_vectors, final_metadata) - len(
+            kept_metadata
+        )
         removed_chunks = len(old_metadata) - len(kept_metadata)
-        return len(new_chunks), removed_chunks, len(kept_metadata)
+        return added_chunks, removed_chunks, len(kept_metadata)
 
     # -- Search ------------------------------------------------------------
 
@@ -502,13 +557,14 @@ class RAGService:
             top_k: Maximum number of results to return (default 5).
             max_distance: Confidence threshold; exclude chunks with
                 distance > max_distance (default inf, no filtering for backward compatibility).
+                The distance is 1 - cosine similarity, whatever the model and the backend.
 
         Returns:
-            List of result dicts with 'file', 'text', 'score', and other metadata.
-            Empty list if no chunks meet the threshold.
+            List of result dicts with 'file', 'text', 'score' (the cosine similarity),
+            'distance', and other metadata. Empty list if no chunks meet the threshold.
         """
         results: list[dict[str, str]] = [
-            {**entry, "score": f"{distance:.4f}"}
+            _describe(distance, entry)
             for distance, entry in self._rank(query, target_dir, top_k, max_distance)
         ]
         self._protect_entries(Path(target_dir).resolve(), results)
@@ -525,16 +581,18 @@ class RAGService:
         target_dir: str,
         count: int,
         max_distance: float = math.inf,
-    ) -> list[tuple[float, dict]]:
+    ) -> list[tuple[float, dict[str, Any]]]:
         """Return the closest chunks that may be used, each with its distance."""
         root = Path(target_dir).resolve()
         index, metadata = self._open(target_dir)
-        vector = self._embedder.embed(query)
+        vector = _to_unit(self._embedder.embed_start(query)[0])
         self._check_dimension(vector, index, target_dir)
+        if not any(vector):  # nothing is similar to it
+            return []
         is_sent = self._is_sent()
         # Look at all of them if some may be left out, so that there are still enough.
         looked_at = len(metadata) if is_sent else count
-        found: list[tuple[float, dict]] = []
+        found: list[tuple[float, dict[str, Any]]] = []
         for distance, number in self._store.search(index, vector, looked_at):
             if len(found) >= count:
                 break
@@ -554,7 +612,7 @@ class RAGService:
         target_dir: str = ".",
         top_k: int = 5,
         confidence_threshold: float = 0.5,
-    ) -> tuple[list[dict[str, str]], dict]:
+    ) -> tuple[list[dict[str, str]], dict[str, Any]]:
         """Search with confidence reporting (RFC 016 Transparency).
 
         This method is the "transparent" version of search(), returning both results
@@ -564,12 +622,12 @@ class RAGService:
             query: Natural language query or code snippet.
             target_dir: Root directory containing the index (default ".").
             top_k: Maximum number of candidates to evaluate (default 5).
-            confidence_threshold: Minimum similarity score (0.0-1.0). Only chunks
-                with (1 - distance) >= threshold are returned. Default 0.5.
+            confidence_threshold: Minimum cosine similarity (0.0-1.0) of the chunks that
+                are returned. Default 0.5.
 
         Returns:
             Tuple of:
-            - list[dict]: Results meeting the threshold (file, text, score, metadata)
+            - list[dict[str, str]]: Results meeting the threshold (file, text, score, metadata)
             - dict: Confidence report with keys:
               - 'total_evaluated': number of chunks examined
               - 'passed_threshold': number of chunks that met the threshold
@@ -582,18 +640,14 @@ class RAGService:
         """
         ranked = self._rank(query, target_dir, top_k)
 
-        # Convert distance to confidence (1 - distance, so 1.0 is perfect, 0.0 is terrible)
         results: list[dict[str, str]] = []
         min_score = float("inf")
         max_score = 0.0
 
         for dist, chunk in ranked:
-            confidence = 1.0 - dist  # Convert distance to similarity
+            confidence = 1.0 - dist  # the cosine similarity
             if confidence >= confidence_threshold:
-                entry = dict(chunk)
-                entry["score"] = f"{confidence:.4f}"
-                entry["distance"] = f"{dist:.4f}"
-                results.append(entry)
+                results.append(_describe(dist, chunk))
                 min_score = min(min_score, confidence)
                 max_score = max(max_score, confidence)
 

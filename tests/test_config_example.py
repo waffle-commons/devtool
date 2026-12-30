@@ -56,7 +56,7 @@ def test_the_example_as_it_is(user_file: Path) -> None:
 
 
 def test_all_examples_together(user_file: Path) -> None:
-    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 15
+    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 16
     config = _load(user_file, WITH_EXAMPLES)
     assert config.warnings == ()
     assert _routes(config) == {
@@ -72,6 +72,7 @@ def test_all_examples_together(user_file: Path) -> None:
         "gpu": "lan",
         "vllm": "local",
         "huggingface": "cloud",
+        "bge": "local",
         "groq-work": "cloud",
         "azure-openai": "cloud",
         "claude": "cloud",
@@ -98,6 +99,15 @@ def test_what_the_example_says_about_names(
     )
     assert _routes(config, selection)["review"] == review
     check_route(resolve_route("review", config, [selection]), config)
+
+
+def test_the_model_that_devtool_runs_itself(user_file: Path) -> None:
+    config = _load(user_file, WITH_EXAMPLES)
+    route = resolve_route(
+        "embedding", config, [Selection("flags", {"embedding": "bge"})]
+    )
+    check_route(route, config)
+    assert route.label == "bge/BAAI/bge-small-en-v1.5"
 
 
 def test_a_mistake_in_the_name_of_a_provider(user_file: Path) -> None:

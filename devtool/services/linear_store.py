@@ -26,7 +26,10 @@ class LinearIndexStore(IIndexStore):
     metric = "cosine"
 
     def save(
-        self, vectors: list[list[float]], metadata: list[dict], store_path: str
+        self,
+        vectors: list[list[float]],
+        metadata: list[dict[str, Any]],
+        store_path: str,
     ) -> None:
         """Save vectors and metadata to a JSON file.
 
@@ -46,7 +49,7 @@ class LinearIndexStore(IIndexStore):
         with open(path / VECTORS_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
-    def load(self, store_path: str) -> tuple[object, list[dict]]:
+    def load(self, store_path: str) -> tuple[object, list[dict[str, Any]]]:
         """Load vectors and metadata from JSON file.
 
         Args:
@@ -57,7 +60,7 @@ class LinearIndexStore(IIndexStore):
         """
         path = Path(store_path)
         with open(path / VECTORS_FILE, "r", encoding="utf-8") as f:
-            data: list[dict] = json.load(f)
+            data: list[dict[str, Any]] = json.load(f)
 
         vectors = np.array([item["vector"] for item in data], dtype=np.float32)
         metadata = [item["metadata"] for item in data]
@@ -130,10 +133,6 @@ class LinearIndexStore(IIndexStore):
         """
         path = Path(store_path)
         return (path / VECTORS_FILE).exists()
-
-    def count(self, index: Any) -> int:
-        """Return the number of vectors in *index*."""
-        return len(index)
 
     def reconstruct(self, index: object, ids: list[int]) -> list[list[float]]:
         """Extract specific vectors from the store by ID.

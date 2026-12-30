@@ -101,3 +101,7 @@ app.command("use")(use_cmd)
 from .commands.config import app as config_app  # noqa: E402
 
 app.add_typer(config_app, name="config")
+
+from .commands.models import app as models_app  # noqa: E402
+
+app.add_typer(models_app, name="models")

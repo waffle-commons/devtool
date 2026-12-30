@@ -319,7 +319,7 @@ def test_a_model_with_spaces_around_it(name: str) -> None:
 @pytest.mark.parametrize(
     ("provider", "problem"),
     [
-        (ProviderConfig("x", "inprocess"), "no support for the type inprocess"),
+        (ProviderConfig("x", "later"), "no support for the type later"),
         (PRESETS["foundry-local"], "needs a base_url"),
         (ProviderConfig("x", "ollama", "ENV:GPU_URL"), "GPU_URL, which is not set"),
         (PRESETS["ollama"], ""),

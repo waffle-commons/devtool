@@ -17,6 +17,7 @@ from ...errors import ConfigError, ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
 from ..http_transport import EgressRecord, HttpTransport
 from ..subprocess_runner import SubprocessRunner
+from . import inprocess
 from ._bridge import BridgeLanguageModel
 from .anthropic import API_VERSION, AnthropicLanguageModel
 from .antigravity import AntigravityLanguageModel
@@ -82,6 +83,8 @@ def build_embedding_model(
     on_egress: OnEgress | None = None,
 ) -> IEmbeddingModel:
     """Build the adapter that computes embeddings. See ``build_language_model``."""
+    if provider.type == "inprocess":
+        return inprocess.InProcessEmbeddingModel(provider, model)
     if provider.type == "anthropic":
         raise ConfigError(
             f"{provider.name} cannot compute embeddings: the Claude API has none.",
@@ -103,6 +106,8 @@ def list_models(
     Raises:
         DevtoolError: If the provider cannot be used.
     """
+    if provider.type == "inprocess":
+        return inprocess.list_models(provider)
     if provider.bridge:
         options = GenerationOptions()
         bridge = _build_bridge(provider, "", options, _LIST_MODELS_TIMEOUT, on_egress)

@@ -258,3 +258,11 @@ class GuardedEmbeddingModel(IEmbeddingModel):
         """Return one vector per text, in the same order."""
         self._check_route()
         return self._model.embed_batch([self._get_guard().clean(t) for t in texts])
+
+    def embed_start(self, text: str) -> tuple[list[float], bool]:
+        """Return the vector of as much of *text* as the model reads.
+
+        The secrets go before the end does: half of one does not look like a secret.
+        """
+        self._check_route()
+        return self._model.embed_start(self._get_guard().clean(text))

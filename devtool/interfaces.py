@@ -8,6 +8,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Iterator, Literal, Mapping, Optional, Sequence
 
+from .errors import ContextLengthExceededError
+
 # ── Domain types (RFC 028 §4.1) ──────────────────────────────────────────────
 
 Locality = Literal["local", "lan", "cloud"]
@@ -128,7 +130,10 @@ class Capabilities:
 
 @dataclass(frozen=True)
 class ModelInfo:
-    """Identity of a routed model: who serves it, where it runs, how it is paid for."""
+    """Identity of a routed model: who serves it, where it runs, how it is paid for.
+
+    ``revision`` is for models that devtool runs itself: servers do not tell.
+    """
 
     provider_name: str
     provider_type: str
@@ -136,6 +141,7 @@ class ModelInfo:
     locality: Locality
     access_mode: AccessMode
     capabilities: Capabilities = field(default_factory=Capabilities)
+    revision: str = ""
 
 
 # ── Contracts ────────────────────────────────────────────────────────────────
@@ -176,6 +182,9 @@ class ILanguageModel(ABC):
                 yield event.text
 
 
+_SHORTEST_START = 100  # characters: the vector of fewer says too little about a text
+
+
 class IEmbeddingModel(ABC):
     """Contract for a text-embedding backend. It fails with ``DevtoolError``s only."""
 
@@ -189,36 +198,56 @@ class IEmbeddingModel(ABC):
         """Return one vector per text, in the same order."""
         return [self.embed(text) for text in texts]
 
+    def embed_start(self, text: str) -> tuple[list[float], bool]:
+        """Return the vector of *text*, or of its start if the model reads no more.
+
+        Returns:
+            The vector, and whether it leaves out the end of the text.
+
+        Raises:
+            ContextLengthExceededError: If even a short start is too long.
+        """
+        start = text
+        while True:
+            try:
+                return self.embed(start), start != text
+            except ContextLengthExceededError:
+                if len(start) // 2 < _SHORTEST_START:
+                    raise
+                start = start[: len(start) // 2]
+
 
 class IIndexStore(ABC):
-    """Contract for a vector index store (FAISS, Chroma, etc.)."""
+    """Contract for a vector index store (FAISS, Chroma, etc.). Vectors have the length 1."""
 
     name: str  # as in the setting ``index_backend``
     metric: str  # how distances are computed
 
     @abstractmethod
     def save(
-        self, vectors: list[list[float]], metadata: list[dict], store_path: str
+        self,
+        vectors: list[list[float]],
+        metadata: list[dict[str, Any]],
+        store_path: str,
     ) -> None:
         """Persist vectors and their metadata."""
 
     @abstractmethod
-    def load(self, store_path: str) -> tuple[Any, list[dict]]:
+    def load(self, store_path: str) -> tuple[Any, list[dict[str, Any]]]:
         """Load index + metadata from disk. Returns (index_handle, metadata)."""
 
     @abstractmethod
     def search(
         self, index: Any, query_vector: list[float], top_k: int
     ) -> list[tuple[float, int]]:
-        """Search *index* for nearest neighbours. Returns list of (distance, id)."""
+        """Search *index* for nearest neighbours. Returns list of (distance, id).
+
+        The distance is 1 - cosine: 0 for the same direction, 1 for a right angle.
+        """
 
     @abstractmethod
     def exists(self, store_path: str) -> bool:
         """Return True if a persisted index exists at *store_path*."""
-
-    @abstractmethod
-    def count(self, index: Any) -> int:
-        """Return the number of vectors in *index*."""
 
     @abstractmethod
     def reconstruct(self, index: Any, ids: list[int]) -> list[list[float]]:

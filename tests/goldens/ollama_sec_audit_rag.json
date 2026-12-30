@@ -6,11 +6,14 @@
   "requests": [
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
+      "url": "http://ollama.test:11434/api/embed",
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "def add(a: int, b: int) -> int:\n    return a + b",
+        "input": [
+          "def add(a: int, b: int) -> int:\n    return a + b"
+        ],
+        "truncate": false,
         "keep_alive": "7m"
       }
     },
@@ -40,11 +43,14 @@
     },
     {
       "method": "POST",
-      "url": "http://ollama.test:11434/api/embeddings",
+      "url": "http://ollama.test:11434/api/embed",
       "authorization": null,
       "json": {
         "model": "m-embedding",
-        "prompt": "Definition of ok",
+        "input": [
+          "Definition of ok"
+        ],
+        "truncate": false,
         "keep_alive": "7m"
       }
     },
@@ -61,7 +67,7 @@
           },
           {
             "role": "user",
-            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 0.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
+            "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\n[CROSS-FILE CONTEXT]\n[File: calc.py | Similarity: 1.0000 | Lines: ?-?]\ndef add(a: int, b: int) -> int:\n    return a + b"
           }
         ],
         "stream": true,

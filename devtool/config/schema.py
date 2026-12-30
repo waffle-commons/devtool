@@ -166,6 +166,10 @@ KEY = Value(
     "itself. A command is never run",
     _is_key,
 )
+COMMIT = Value(
+    "the full hash of a commit: 40 digits and letters from a to f",
+    lambda value: is_text(value) and bool(re.fullmatch(r"[0-9a-f]{40}", value)),
+)
 HEADER_NAME = Value('the name of a header, such as "api-key"', is_header_name)
 SCHEME = Value(
     'a word such as "Bearer", or "" for none',
@@ -229,6 +233,8 @@ SCHEMA = Table(
                     "supports": FIELDS,
                     "binary": PROGRAM,
                     "accept_terms": FLAG,
+                    "engine": one_of("fastembed"),
+                    "revision": COMMIT,
                     **_OPTIONS,
                 }
             )

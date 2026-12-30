@@ -21,6 +21,7 @@ from devtool.main import app
 
 GOLDEN_DIR = Path(__file__).parent / "goldens"
 SOURCE = "def add(a: int, b: int) -> int:\n    return a + b\n"
+VECTOR = [0.1, 0.2, 0.3]
 DIFF = "diff --git a/calc.py b/calc.py\n+def add(a, b):\n+    return a + b\n"
 
 OLLAMA_CONFIG = """
@@ -96,10 +97,11 @@ def _fake_response(url: str, body: dict[str, Any] | None) -> requests.Response:
             if streaming
             else json.dumps({"choices": [{"message": {"content": "ok"}}]})
         )
-    elif url.endswith("/api/embeddings"):
-        content = json.dumps({"embedding": [0.1, 0.2, 0.3]})
+    elif url.endswith("/api/embed"):
+        content = json.dumps({"embeddings": [VECTOR for _ in body["input"]]})
     elif url.endswith("/v1/embeddings"):
-        content = json.dumps({"data": [{"embedding": [0.1, 0.2, 0.3]}]})
+        data = [{"index": i, "embedding": VECTOR} for i, _ in enumerate(body["input"])]
+        content = json.dumps({"data": data})
     elif url.endswith("/api/tags"):
         content = json.dumps({"models": [{"name": "m-default:latest"}]})
     else:

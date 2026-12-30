@@ -11,6 +11,7 @@ from devtool.config.model import PrivacyConfig
 from devtool.errors import (
     CloudConsentRequired,
     ConfirmationRequired,
+    ContextLengthExceededError,
     PolicyError,
     SecretsDetectedError,
 )
@@ -241,7 +242,32 @@ def test_an_embedding_never_contains_a_secret() -> None:
         raise PolicyError("no")
 
     model = GuardedEmbeddingModel(inner, _guard, refuse)
-    for ask in (lambda: model.embed("a"), lambda: model.embed_batch(["a"])):
+    for ask in (
+        lambda: model.embed("a"),
+        lambda: model.embed_batch(["a"]),
+        lambda: model.embed_start("a"),
+    ):
         with pytest.raises(PolicyError):
             ask()
     assert len(inner.texts) == 3
+
+
+def test_a_text_is_cleaned_before_it_is_shortened() -> None:
+    """Half of a key does not look like a key, so it would be sent."""
+
+    class Small(_Embedder):
+        def embed(self, text: str) -> list[float]:
+            super().embed(text)
+            if len(text) > 150:
+                raise ContextLengthExceededError("too long")
+            return [1.0]
+
+    inner = Small()
+    model = GuardedEmbeddingModel(inner, _guard, _allow)
+    around = 150 - len(KEY) // 2
+    text = "a" * around + f" {KEY} " + "b" * around
+    assert model.embed_start(text) == ([1.0], True)
+    assert model.embed_start("short") == ([1.0], False)
+    assert len(inner.texts) == 3
+    assert KEY not in text[: len(text) // 2]  # but the first half of it is
+    assert not [sent for sent in inner.texts if KEY[:6] in sent]

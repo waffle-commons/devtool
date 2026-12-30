@@ -62,7 +62,7 @@ def test_each_purpose_has_its_model_and_options(
 
 def test_the_model_of_the_index(server: ScriptedAdapter, user_file: Path) -> None:
     user_file.write_text('[models]\nembedding = "ollama/other"')
-    server.script = [reply(body={"embedding": [0.1]})]
+    server.script = [reply(body={"embeddings": [[0.1]]})]
     assert container.get_embedding_model().embed("text") == [0.1]
     assert server.payload()["model"] == "other"
     assert server.sent[0][1]["timeout"] == (10, 300)
@@ -80,7 +80,7 @@ default = "a"
 review = { provider = "ollama", endpoint = "http://10.0.0.5:2", model = "b" }
 embedding = { provider = "ollama", endpoint = "http://10.0.0.6:3", model = "c" }
 """)
-    answer = {"message": {"content": "ok"}, "embedding": [0.1]}
+    answer = {"message": {"content": "ok"}, "embeddings": [[0.1]]}
     server.script = [reply(body=answer)] * 3
     container.get_language_model("default").generate("question", "system")
     container.get_language_model("review").generate("question", "system")
@@ -88,7 +88,7 @@ embedding = { provider = "ollama", endpoint = "http://10.0.0.6:3", model = "c" }
     assert [request.url for request, _ in server.sent] == [
         "http://localhost:1/api/chat",
         "http://10.0.0.5:2/api/chat",
-        "http://10.0.0.6:3/api/embeddings",
+        "http://10.0.0.6:3/api/embed",
     ]
     assert [server.payload(i)["model"] for i in range(3)] == ["a", "b", "c"]
 
@@ -122,12 +122,12 @@ review = "groq/llama"
 coding = "later/m"
 default = "ollama/gemma4"
 [providers.later]
-type = "inprocess"
+type = "openai_compat"
 """)
     assert container.get_language_model("fast").info.model == "gemma4"
     with pytest.raises(ConfigError, match="GROQ_API_KEY"):
         container.get_language_model("review")
-    with pytest.raises(ConfigError, match="no support for the type inprocess"):
+    with pytest.raises(ConfigError, match="later cannot be used: .* needs a base_url"):
         container.get_language_model("coding")
 
 

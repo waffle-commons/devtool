@@ -17,19 +17,23 @@ The tests verify:
 4. End-to-end RAG workflow (search + generation)
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from requests import Response
 from typer.testing import CliRunner
 
 from devtool.errors import EmptyAnswerError, ProviderUnavailable
 from devtool.main import app
 from devtool.utils.index_files import (
+    MANIFEST_FILE,
     VECTORSTORE_DIR,
     Manifest,
     StoredIndex,
+    list_indexes,
     save_index,
 )
 
@@ -448,30 +452,49 @@ class TestAskCommandErrorHandling:
     def test_the_advice_about_the_threshold_works(
         self, server: ScriptedAdapter, project: Path, user_file: Path
     ) -> None:
-        """Whatever the scale of the distances is, one more run gives the answer."""
+        """However long the vectors of a model are, one more run gives the answer."""
         user_file.write_text('[rag]\nindex_backend = "faiss"')
         (project / "a.py").write_text("x = 1")
-        for length, distance, limit in (
-            (1.0, "1.0004", "1.01"),
-            (21.7, "470.8904", "470.9"),
-        ):
-            question = {"embedding": [length, 0.02]}
+        for length in (1.0, 21.7):
+            question = {"embeddings": [[0.6 * length, 0.8 * length]]}
             server.script = [
-                reply(body={"embedding": [0.0, 0.0]}),
+                reply(body={"embeddings": [[length, 0.0]]}),
                 *(reply(body=question) for _ in range(2)),
             ]
-            assert runner.invoke(app, ["index"]).exit_code == 0
-            command = ["ask", "?", "--threshold", "0.5"]
+            result = runner.invoke(app, ["index"])
+            assert result.exit_code == 0
+            command = ["ask", "?", "--threshold", "0.3"]
             advice = flat(runner.invoke(app, command).output)
-            assert f"Best match distance: {distance}" in advice
+            assert "Best match distance: 0.4000" in advice
             better = advice.partition("raise the limit: --threshold ")[2]
-            assert better.startswith(limit)
+            assert better.startswith("0.41")
             server.script = [
                 reply(body=question),
                 reply(body=b'{"message":{"content":"found"},"done":true}\n'),
             ]
             result = runner.invoke(app, [*command[:-1], better])
             assert "found" in result.output
+
+    @pytest.mark.parametrize(("cosine", "is_used"), [(0.342, True), (0.242, False)])
+    def test_the_usual_threshold(
+        self, server: ScriptedAdapter, project: Path, cosine: float, is_used: bool
+    ) -> None:
+        """What a real model gave for a chunk with the answer, and for one without."""
+        (project / "a.py").write_text("x = 1")
+        question = {"embeddings": [[cosine, (1 - cosine**2) ** 0.5]]}
+        server.script = [
+            reply(body={"embeddings": [[1.0, 0.0]]}),
+            *(reply(body=question) for _ in range(2)),
+        ]
+        result = runner.invoke(app, ["index"])
+        assert result.exit_code == 0
+        if is_used:
+            server.script[1:] = [
+                reply(body=b'{"message":{"content":"found"},"done":true}\n')
+            ]
+        result = runner.invoke(app, ["ask", "?"])
+        assert ("found" in result.output) is is_used
+        assert ("raise the limit" in flat(result.output)) is not is_used
 
     def test_a_failure_while_looking_for_advice_is_shown(self) -> None:
         mock_rag = _make_rag_service_mock()
@@ -481,6 +504,108 @@ class TestAskCommandErrorHandling:
             result = runner.invoke(app, ["ask", "Question?"])
         assert result.exit_code == 1
         assert "It is gone." in result.stderr
+
+
+# ── Indexes that cannot be used, or not completely ───────────────────────────
+
+
+@pytest.fixture
+def indexed(server: ScriptedAdapter, project: Path, monkeypatch) -> StoredIndex:
+    """A project with one file, and its index."""
+    monkeypatch.setenv("COLUMNS", "300")
+    (project / "a.py").write_text("x = 1")
+    server.script = [reply(body={"embeddings": [[1.0, 0.0]]})]
+    result = runner.invoke(app, ["index"])
+    assert result.exit_code == 0
+    server.sent.clear()
+    [index] = list_indexes(project)
+    return index
+
+
+def test_an_index_of_an_older_devtool(
+    server: ScriptedAdapter, indexed: StoredIndex
+) -> None:
+    manifest = indexed.folder / MANIFEST_FILE
+    content = {**json.loads(manifest.read_text()), "normalized": False}
+    manifest.write_text(json.dumps(content))
+    reason = "cannot be used: an older version of devtool made it"
+    result = runner.invoke(app, ["ask", "?"])
+    assert result.exit_code == 1
+    assert reason in flat(result.stderr)
+    assert "Run `devtool index`" in flat(result.stderr)
+    result = runner.invoke(app, ["index", "--list"])
+    assert reason in flat(result.stderr)
+    assert server.sent == []
+
+    server.script = [reply(body={"embeddings": [[1.0, 0.0]]})]
+    result = runner.invoke(app, ["index", "--update"])
+    assert "nothing of it can be kept: devtool builds it again" in flat(result.stderr)
+    assert "+1 added" in result.stdout
+    for command in (["index", "--list"], ["index", "--update"]):
+        result = runner.invoke(app, command)
+        assert result.stderr == ""
+
+
+def test_an_index_that_came_with_the_repository(
+    server: ScriptedAdapter, indexed: StoredIndex, monkeypatch
+) -> None:
+    (indexed.folder / "signature").write_text("0" * 64)
+    monkeypatch.setattr("faiss.read_index", Mock(side_effect=AssertionError("read")))
+    for command in (["ask", "?"], ["index", "--update"], ["index", "--list"]):
+        result = runner.invoke(app, command)
+        assert result.exit_code == (0 if "--list" in command else 1)
+        assert "came with the repository. " in flat(result.stderr)
+        assert "`devtool index`" in flat(result.stderr)
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("options", [[], ["--update"]])
+@pytest.mark.parametrize(
+    ("count", "named"), [(1, "b0.py."), (4, "b0.py, b1.py, b2.py and 1 more.")]
+)
+def test_files_that_the_model_cannot_describe(
+    server: ScriptedAdapter,
+    indexed: StoredIndex,
+    options: list[str],
+    count: int,
+    named: str,
+) -> None:
+    for number in range(count):
+        Path(f"b{number}.py").write_text(f"x = {number}")
+    known = [] if options else [[1.0, 0.0]]
+    server.script = [reply(body={"embeddings": [*known, *[[0.0, 0.0]] * count]})]
+    result = runner.invoke(app, ["index", *options])
+    assert result.exit_code == 0
+    assert "no usable vector for a part of these files" in flat(result.stderr)
+    assert f"searches cannot find it: {named}" in flat(result.stderr)
+
+
+@pytest.mark.parametrize("options", [[], ["--update"]])
+def test_a_model_that_reads_only_short_texts(
+    server: ScriptedAdapter, indexed: StoredIndex, options: list[str]
+) -> None:
+
+    def answer() -> list[Response]:
+        error = {"error": "the input length exceeds the context length"}
+        return [reply(400, error), reply(body={"embeddings": [[1.0, 0.0]]})]
+
+    Path("a.py").write_text("x = " + "1" * 400)
+    server.script = answer()
+    result = runner.invoke(app, ["index", *options])
+    assert result.exit_code == 0
+    warning = "too long for the embedding model, so searches only know how they start"
+    assert f"{warning}: a.py." in flat(result.stderr)
+    lengths = [len(server.payload(place)["input"][0]) for place in range(2)]
+    assert lengths == [404, 202]
+
+    server.script = [
+        *answer(),
+        reply(body=b'{"message":{"content":"found"},"done":true}\n'),
+    ]
+    result = runner.invoke(app, ["ask", "why? " * 100])
+    assert result.exit_code == 0
+    assert "found" in result.stdout
+    assert "too long" not in result.stderr
 
 
 # ── devtool index --list ─────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **`DEVTOOL_CONFIG`** names another file to use instead of `~/.devtool.toml`. What it decides comes before the config of a project.
 - Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
 - One index per embedding model (and per `index_backend`). `devtool index --list` shows them.
+- **Embeddings without a server:** a provider with `type = "inprocess"` runs a small model inside of devtool, with the optional package `fastembed`. The config names the exact version of the model. `devtool models fetch <provider>` downloads it from Hugging Face, once you have seen what comes from where and how large it is. Nothing else asks Hugging Face for anything.
 - **A check of everything that goes to another machine.** devtool shows how much it sends and where. A text with a secret stays here (`scan_secrets = "redact"` sends it without the secret instead), a large one needs your agreement (`confirm_above_tokens`), and `~/.devtool/egress.log` lists every request, without its content.
 - `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
 - After each answer: how many tokens it took, if the provider says so, and how long.
@@ -32,6 +33,11 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - With a model on another machine, `ask` and `--use-rag` leave out the text of an index that the files do not contain anymore.
 - **A mistake in the config stops devtool** and names the line. Before, the whole file was often ignored, or a wrong model name was used.
 - An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
+- **Build your indexes again, once,** with `devtool index`. Their vectors have another form now, and devtool does not use the older ones. It removes them when the new index is complete.
+- **devtool only reads an index that it made itself, for you.** One that comes with a repository, or that is damaged, is refused.
+- `ask` and `--use-rag` give the real similarity of each piece of code: 1 for the same meaning, 0 for nothing in common, with every model and every `index_backend`. `--threshold` is the largest distance, which is 1 minus the similarity. It is 0.7 unless you change it.
+- `devtool index` sends 16 texts per request instead of one, and fewer if the server refuses that.
+- A piece of code that is too long for the embedding model no longer stops `devtool index`. The index then knows how it starts, and devtool names the files. A long question no longer stops a search either.
 - When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore, and `mock-data` fails when its data are incomplete.
 - `debug-ollama` checks all your Ollama servers, even if one of them is down, and says on which one a model is missing.
 - When your account has no credits left, or is at its spending limit, devtool says so. It no longer asks again, or tells you to wait.
@@ -43,6 +49,7 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - The config format of 0.1.0-alpha3 and before. It still works, and `devtool config migrate` converts it. Your version is kept in `~/.devtool/backups`.
 
 ### Fixed
+- `ask` found nothing with `nomic-embed-text`, the usual model for embeddings.
 - `docgen` always used Ollama, whatever provider was configured.
 - A provider set for one purpose was sent to the address of the default one.
 - Addresses of OpenAI-compatible servers that end in `/v1` were called with `/v1/v1`.
