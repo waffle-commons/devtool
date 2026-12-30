@@ -1,5 +1,6 @@
 """RAG commands: index the codebase and ask semantic questions."""
 
+import math
 from pathlib import Path
 
 import typer
@@ -14,7 +15,8 @@ from rich.progress import (
 )
 from rich.table import Table
 
-from ..container import find_route, get_generation_service, get_rag_service
+from ..container import get_generation_service, get_rag_service
+from ..errors import DevtoolError
 from ..utils.index_files import StoredIndex, list_indexes
 from ._llm_helpers import model_label, render_answer, show_routes
 from ._options import uses_models
@@ -43,21 +45,23 @@ def _show_indexes(target: str) -> None:
     if not indexes:
         console.print("[yellow]No index yet. Build one with `devtool index`.[/yellow]")
         return
-    route = find_route("embedding")
-    in_use = next(
-        (i for i in indexes if i.may_be_for(route.provider.name, route.model)), None
-    )
+    try:
+        in_use = get_rag_service().find_index(target)
+    except DevtoolError:  # there is none for this model, or its server does not answer
+        in_use = None
     table = Table(title="Indexes")
-    table.add_column("Built by", style="cyan")
+    table.add_column("Built by", style="cyan", overflow="fold")
+    table.add_column("Backend")
     table.add_column("Chunks", justify="right")
     table.add_column("Updated")
     table.add_column("In use", justify="center")
     for index in indexes:
         table.add_row(
             escape(index.label),
+            index.backend,
             str(index.manifest.chunks) if index.manifest else "?",
             f"{index.updated.astimezone():%Y-%m-%d %H:%M}",
-            ("✓" if index.manifest else "?") if index is in_use else "",
+            ("✓" if index.manifest else "?") if index == in_use else "",
         )
     console.print(table)
 
@@ -224,30 +228,17 @@ def ask_cmd(
         raise typer.Exit(code=1)
 
     if not results:
-        # Check if this is due to confidence threshold filtering
-        # by searching again with very high threshold
-        try:
-            all_results = rag_svc.search(
-                query=question,
-                target_dir=target,
-                top_k=top_k,
-                max_distance=999.0,  # Very high; get all results
-            )
-            if all_results:
-                # Results exist but didn't meet threshold
-                best_distance = float(all_results[0]["score"])
-                console.print(
-                    f"[yellow]No chunks met confidence threshold (max distance: {threshold}). "
-                    f"Best match distance: {best_distance:.4f}. "
-                    f"Consider lowering --threshold.[/yellow]"
-                )
-            else:
-                # No results at all
-                console.print("[yellow]No relevant chunks found.[/yellow]")
-        except Exception:
-            # Fallback if second search fails
+        closest = rag_svc.search(query=question, target_dir=target, top_k=1)
+        if not closest:
             console.print("[yellow]No relevant chunks found.[/yellow]")
-
+            raise typer.Exit(code=0)
+        best_distance = float(closest[0]["score"])
+        enough = math.floor(best_distance * 100 + 1) / 100
+        console.print(
+            f"[yellow]No chunks met confidence threshold (max distance: {threshold}). "
+            f"Best match distance: {best_distance:.4f}. "
+            f"To accept it, raise the limit: --threshold {enough}[/yellow]"
+        )
         raise typer.Exit(code=0)
 
     # Build context block from retrieved chunks

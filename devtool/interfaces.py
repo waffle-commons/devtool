@@ -190,6 +190,7 @@ class IEmbeddingModel(ABC):
 class IIndexStore(ABC):
     """Contract for a vector index store (FAISS, Chroma, etc.)."""
 
+    name: str  # as in the setting ``index_backend``
     metric: str  # how distances are computed
 
     @abstractmethod
@@ -214,6 +215,11 @@ class IIndexStore(ABC):
     @abstractmethod
     def exists(self, store_path: str) -> bool:
         """Return True if a persisted index exists at *store_path*."""
+        ...
+
+    @abstractmethod
+    def count(self, index: Any) -> int:
+        """Return the number of vectors in *index*."""
         ...
 
     @abstractmethod

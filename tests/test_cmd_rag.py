@@ -33,6 +33,7 @@ from devtool.utils.index_files import (
     save_index,
 )
 
+from .http_fakes import ScriptedAdapter, reply
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
@@ -67,7 +68,7 @@ def _make_rag_service_mock(
     mock_svc.find_index.return_value = None
     if age_in_hours is not None:
         updated = datetime.now(timezone.utc) - timedelta(hours=age_in_hours)
-        mock_svc.find_index.return_value = StoredIndex(Path(), updated)
+        mock_svc.find_index.return_value = StoredIndex(Path(), updated, "faiss")
     mock_svc.build_index.return_value = build_index_ret
     mock_svc.update_index.return_value = update_index_ret
     mock_svc.search.return_value = search_ret
@@ -172,7 +173,7 @@ class TestIndexCommand:
         """Test that FileNotFoundError during update is caught gracefully."""
         mock_rag = MagicMock()
         mock_rag.find_index.return_value = StoredIndex(
-            Path(), datetime.now(timezone.utc)
+            Path(), datetime.now(timezone.utc), "faiss"
         )
         mock_rag.update_index.side_effect = FileNotFoundError("Path not found")
 
@@ -429,7 +430,7 @@ class TestAskCommandErrorHandling:
         # Mock search to return empty on first call (filtered), then non-empty on second (unfiltered)
         mock_rag = MagicMock()
         mock_rag.find_index.return_value = StoredIndex(
-            Path(), datetime.now(timezone.utc)
+            Path(), datetime.now(timezone.utc), "faiss"
         )
 
         # First search with threshold: returns empty
@@ -451,22 +452,59 @@ class TestAskCommandErrorHandling:
             result = runner.invoke(app, ["ask", "Question?", "--threshold", "0.3"])
 
         assert result.exit_code == 0
-        # Should print threshold message
-        assert (
-            "confidence threshold" in result.output.lower()
-            or "threshold" in result.output.lower()
-        )
+        output = " ".join(result.output.split())
+        assert "(max distance: 0.3). Best match distance: 0.8500." in output
+        assert "To accept it, raise the limit: --threshold 0.86" in output
+
+    def test_the_advice_about_the_threshold_works(
+        self, server: ScriptedAdapter, project: Path, user_file: Path
+    ) -> None:
+        """Whatever the scale of the distances is, one more run gives the answer."""
+        user_file.write_text('[rag]\nindex_backend = "faiss"')
+        (project / "a.py").write_text("x = 1")
+        for length, distance, limit in (
+            (1.0, "1.0004", "1.01"),
+            (21.7, "470.8904", "470.9"),
+        ):
+            question = {"embedding": [length, 0.02]}
+            server.script = [
+                reply(body={"embedding": [0.0, 0.0]}),
+                *(reply(body=question) for _ in range(2)),
+            ]
+            assert runner.invoke(app, ["index"]).exit_code == 0
+            command = ["ask", "?", "--threshold", "0.5"]
+            advice = " ".join(runner.invoke(app, command).output.split())
+            assert f"Best match distance: {distance}" in advice
+            better = advice.partition("raise the limit: --threshold ")[2]
+            assert better.startswith(limit)
+            server.script = [
+                reply(body=question),
+                reply(body=b'{"response":"found","done":true}\n'),
+            ]
+            result = runner.invoke(app, [*command[:-1], better])
+            assert "found" in result.output
+
+    def test_a_failure_while_looking_for_advice_is_shown(self) -> None:
+        mock_rag = _make_rag_service_mock()
+        mock_rag.search.side_effect = [[], ProviderUnavailable("The server is gone.")]
+        with patch("devtool.commands.rag.get_rag_service", return_value=mock_rag):
+            result = runner.invoke(app, ["ask", "Question?"])
+        assert result.exit_code == 1
+        assert "The server is gone." in result.stderr
 
 
 # ── devtool index --list ─────────────────────────────────────────────────────
 
 
-def _save(root: Path, model: str, chunks: int) -> None:
+def _save(
+    root: Path, model: str, chunks: int, backend: str = "faiss", provider: str = ""
+) -> None:
     manifest = Manifest(
-        provider="ollama",
-        provider_type="ollama",
+        provider=provider or "ollama",
+        provider_type="openai_compat" if provider else "ollama",
         model=model,
         dimension=3,
+        backend=backend,
         metric="cosine",
         chunker=1,
         chunks=chunks,
@@ -495,12 +533,46 @@ def test_the_list_shows_every_index(tmp_path, monkeypatch):
     assert "✓" not in rows["ollama/bge-m3:latest"]
     rows = _rows(tmp_path, "-m", "embedding=ollama/bge-m3")
     assert "✓" in rows["ollama/bge-m3:latest"]
+    assert not any("✓" in row for row in _rows(tmp_path, "-m", "embedding=x").values())
+
+
+def test_the_list_marks_what_searches_use(
+    server: ScriptedAdapter, tmp_path: Path, user_file: Path, monkeypatch
+) -> None:
+    """Which also depends on the backend, and on what a server has loaded."""
+    monkeypatch.setenv("COLUMNS", "120")
+    user_file.write_text("""
+[rag]
+index_backend = "linear"
+[providers.box]
+type = "openai_compat"
+base_url = "http://localhost:9000/v1"
+""")
+    _save(tmp_path, "nomic-embed-text", 1, "faiss")
+    assert "✓" not in _rows(tmp_path)["ollama/nomic-embed-text:latest"]
+    _save(tmp_path, "nomic-embed-text", 1, "linear")
+    result = runner.invoke(app, ["index", str(tmp_path), "--list"])
+    marks = {
+        line.split("│")[2].strip(): line.split("│")[-2].strip()
+        for line in result.output.splitlines()
+        if "ollama/" in line
+    }
+    assert marks == {"faiss": "", "linear": "✓"}
+
+    _save(tmp_path, "served", 1, "linear", provider="box")
+    server.script = [reply(body={"data": [{"id": "served"}]})]
+    command = ("-m", "embedding=box/default")
+    assert "✓" in _rows(tmp_path, *command)["box/served"]
+    server.script = [reply(503)] * 9
+    assert "✓" not in _rows(tmp_path, *command)["box/served"]
 
 
 def test_the_list_shows_an_index_of_an_older_devtool(tmp_path, monkeypatch):
     monkeypatch.setenv("COLUMNS", "120")
     _save(tmp_path, "bge-m3", 12)
     (tmp_path / VECTORSTORE_DIR / "metadata.json").write_text("[]")
+    assert "an unknown model" not in _rows(tmp_path)  # half of an index is none
+    (tmp_path / VECTORSTORE_DIR / "index.faiss").write_text("")
     rows = _rows(tmp_path)
     assert rows["an unknown model"].split("│")[-1].strip() == "?"
 

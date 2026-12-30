@@ -1,21 +1,36 @@
 """Tests for devtool.services.rag_service — RAGService class."""
 
+import errno
 import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
-from devtool.errors import IndexMismatchError
+from devtool.errors import (
+    ContextLengthExceededError,
+    DevtoolError,
+    IndexMismatchError,
+)
 from devtool.interfaces import IEmbeddingModel, IIndexStore, ModelInfo
 from devtool.services import rag_service
 from devtool.services.faiss_store import FaissIndexStore
 from devtool.services.linear_store import LinearIndexStore
 from devtool.services.rag_service import RAGService, _chunk_text
-from devtool.utils.index_files import MANIFEST_FILE, VECTORSTORE_DIR, list_indexes
+from devtool.utils import index_files
+from devtool.utils.index_files import (
+    MANIFEST_FILE,
+    VECTORSTORE_DIR,
+    Manifest,
+    list_indexes,
+    save_index,
+)
 
 # Mark entire module as slow tests
 pytestmark = pytest.mark.slow
@@ -274,7 +289,19 @@ class TestUpdate:
         (root / "a.py").unlink()
         (root / "b.py").unlink()
         assert svc.update_index(str(root)) == (0, 2, 0)
-        assert len(_content(store, root)) == 2  # an empty index cannot be stored
+        assert list_indexes(root) == []  # what is gone must not be found any more
+        assert svc.find_index(str(root)) is None
+        with pytest.raises(FileNotFoundError):
+            svc.search("query", target_dir=str(root))
+
+    def test_a_file_can_become_older(self, store, root):
+        """As when a backup, or an older file with the same name, takes its place."""
+        svc = RAGService(Embedder(), store)
+        svc.build_index(str(root))
+        _write(root / "b.py", "def b(): return 0", mtime=500)
+        assert svc.update_index(str(root)) == (1, 1, 1)
+        [found] = svc.search("def b(): return 0", target_dir=str(root), top_k=1)
+        assert found["text"] == "def b(): return 0"
 
 
 # ── Several models ───────────────────────────────────────────────────────────
@@ -352,13 +379,40 @@ class TestSeveralModels:
         assert len(svc.search("query", target_dir=str(root))) == 2
         assert len(list_indexes(root)) == 1
 
-    def test_another_backend_needs_its_own_index(self, root):
+    def test_every_backend_has_its_index(self, root):
         RAGService(Embedder(), FaissIndexStore()).build_index(str(root))
         svc = RAGService(Embedder(), LinearIndexStore())
-        with pytest.raises(IndexMismatchError, match="another index_backend"):
+        with pytest.raises(IndexMismatchError, match="another index_backend") as caught:
             svc.search("query", target_dir=str(root))
+        assert "The other indexes stay" in caught.value.hint
         svc.build_index(str(root))
-        assert len(svc.search("query", target_dir=str(root))) == 2
+        for store in (FaissIndexStore(), LinearIndexStore()):
+            embedder = Embedder()
+            svc = RAGService(embedder, store)
+            assert len(svc.search("query", target_dir=str(root))) == 2
+            assert embedder.texts == ["query"]  # going back costs nothing
+        assert {i.backend for i in list_indexes(root)} == {"faiss", "linear"}
+
+    @pytest.mark.parametrize(
+        ("one", "other"),
+        [
+            ("team/embed", "team-embed"),
+            ("BGE-M3", "bge-m3"),  # the same folder on the disk of a Mac
+            ("a" * 105 + "-Q4", "a" * 105 + "-Q8"),
+            ("模型" * 80, "模型" * 81),
+        ],
+    )
+    def test_names_that_look_the_same(self, store, root, one, other):
+        for model in (one, other):
+            RAGService(Embedder(model, provider="tei"), store).build_index(str(root))
+        for model in (one, other):
+            index = RAGService(Embedder(model, provider="tei"), store).find_index(
+                str(root)
+            )
+            assert index and index.label == f"tei/{model}"
+            assert len(index.folder.name.encode()) < 200  # the limit is 255
+        folders = {index.folder.name.lower() for index in list_indexes(root)}
+        assert len(folders) == 2
 
 
 def unordered(*items: str) -> object:
@@ -421,6 +475,45 @@ class TestOldIndex:
         assert index.manifest
         assert [path.name for path in old.iterdir()] == [index.folder.name]
 
+    def test_a_model_that_refuses_its_text(self, store, root):
+        """Finding out whose index it is comes last: it must not lose the new one."""
+
+        class _Strict(Embedder):
+            def embed(self, text: str) -> list[float]:
+                if text == "def a(): return 1":
+                    raise ContextLengthExceededError("This text is too long.")
+                return super().embed(text)
+
+        old = _make_old(store, root, Embedder())
+        before = {path: path.read_bytes() for path in old.iterdir()}
+        (root / "a.py").unlink()
+        svc = RAGService(_Strict("tiny"), store)
+        assert svc.build_index(str(root)) == 1
+        assert len(svc.search("query", target_dir=str(root))) == 1
+        assert {p: p.read_bytes() for p in old.iterdir() if p.is_file()} == before
+
+    def test_an_update_by_another_model(self, store, root):
+        """An older devtool did not notice, and mixed the vectors of two models."""
+        texts = ["def a(): return 1", "def b(): return 2"]
+        vectors = [Embedder("nomic").embed(texts[0]), Embedder("bge").embed(texts[1])]
+        metadata = [{"file": f, "text": t} for f, t in zip(("a.py", "b.py"), texts)]
+        store.save(vectors, metadata, str(root / VECTORSTORE_DIR))
+        for model in ("nomic", "bge"):
+            with pytest.raises(IndexMismatchError, match="did not build this index"):
+                RAGService(Embedder(model), store).search("q", target_dir=str(root))
+
+    def test_only_the_same_backend_is_replaced(self, root):
+        linear, faiss = LinearIndexStore(), FaissIndexStore()
+        old = _make_old(linear, root, Embedder())
+        vectors, metadata = linear.load(str(old))
+        faiss.save(vectors.tolist(), metadata, str(old))
+        assert {i.backend for i in list_indexes(root)} == {"faiss", "linear"}
+        RAGService(Embedder(), faiss).build_index(str(root))
+        assert [path.name for path in old.iterdir() if path.is_file()] == [
+            "vectors.json"
+        ]
+        assert RAGService(Embedder(), linear).search("q", target_dir=str(root))
+
     def test_a_damaged_one_does_not_prevent_a_new_one(self, store, root):
         old = _make_old(store, root, Embedder())
         for path in old.iterdir():
@@ -430,7 +523,186 @@ class TestOldIndex:
         assert len(svc.search("query", target_dir=str(root))) == 2
 
 
+# ── Damage ───────────────────────────────────────────────────────────────────
+
+
+def _cut(path: Path) -> None:
+    path.write_bytes(path.read_bytes()[:30])
+
+
+def _change(path: Path, change: Callable[[list[Any]], object]) -> None:
+    if path.suffix == ".json":
+        entries = json.loads(path.read_text())
+        change(entries)
+        path.write_text(json.dumps(entries))
+
+
+def _spoil(entries: list[Any], **changes: object) -> None:
+    entries[1].get("metadata", entries[1]).update(changes)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        Path.unlink,
+        _cut,
+        lambda path: path.write_bytes(b""),
+        lambda path: path.write_text("5"),
+        lambda path: path.write_text("{}"),
+        lambda path: _change(path, lambda entries: entries.clear()),
+        lambda path: _change(path, lambda entries: entries.insert(0, "x")),
+        lambda path: _change(path, lambda entries: _spoil(entries, file=5)),
+        lambda path: _change(path, lambda entries: _spoil(entries, text=None)),
+        lambda path: _change(path, lambda entries: _spoil(entries, mtime="now")),
+    ],
+)
+def test_a_damaged_index_says_how_to_repair_it(store, root, damage):
+    RAGService(Embedder(), store).build_index(str(root))
+    [index] = list_indexes(root)
+    for path in index.folder.iterdir():
+        if path.name != MANIFEST_FILE:
+            damage(path)
+    svc = RAGService(Embedder(), store)
+    for call in (
+        lambda: svc.search("query", target_dir=str(root)),
+        lambda: svc.update_index(str(root)),
+        lambda: svc.indexed_files(str(root)),
+    ):
+        with pytest.raises(DevtoolError) as caught:
+            call()
+        message = "The index for ollama/nomic is damaged, or cannot be read."
+        assert caught.value.message == message
+        assert "`devtool index`" in caught.value.hint
+    assert svc.build_index(str(root)) == 2
+    assert len(svc.search("query", target_dir=str(root))) == 2
+
+
+def test_an_index_that_lacks_a_chunk(root):
+    store = FaissIndexStore()
+    RAGService(Embedder(), store).build_index(str(root))
+    _change(list_indexes(root)[0].folder / "metadata.json", lambda chunks: chunks.pop())
+    with pytest.raises(DevtoolError, match="is damaged"):
+        RAGService(Embedder(), store).search("query", target_dir=str(root))
+
+
 # ── Files ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+@pytest.mark.parametrize("folder", [".devtool", VECTORSTORE_DIR])
+def test_a_folder_that_cannot_be_written(store, root, folder):
+    """This shows before the work starts, and not after hours."""
+    embedder = Embedder()
+    svc = RAGService(embedder, store)
+    if folder == VECTORSTORE_DIR:
+        svc.build_index(str(root))
+    (root / folder).mkdir(exist_ok=True)
+    _write(root / "a.py", "def a(): return 11", mtime=2000)
+    embedder.texts.clear()
+    runs = [svc.build_index]
+    if folder == VECTORSTORE_DIR:
+        runs.append(svc.update_index)
+    (root / folder).chmod(0o500)
+    try:
+        for run in runs:
+            with pytest.raises(DevtoolError, match="cannot be written: Permission den"):
+                run(str(root))
+        assert embedder.texts == []
+    finally:
+        (root / folder).chmod(0o700)
+
+
+def test_a_disk_that_is_full(store, root, monkeypatch):
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root))
+    before = _content(store, root)
+    for error, reason in (
+        (OSError(errno.ENOSPC, "No space left on device"), "No space left on device"),
+        (RuntimeError("write error"), "write error"),  # from FAISS
+    ):
+        with monkeypatch.context() as patched:
+            patched.setattr(store, "save", Mock(side_effect=error))
+            with pytest.raises(DevtoolError, match=f"cannot be written: {reason}"):
+                svc.build_index(str(root))
+        assert _content(store, root) == before
+
+
+def _write_index(text: str) -> Callable[[str], None]:
+    def write(folder: str) -> None:
+        Path(folder).mkdir()
+        (Path(folder) / "content").write_text(text)
+
+    return write
+
+
+MANIFEST = Manifest("ollama", "ollama", "nomic", 8, "linear", "cosine", 1, 2)
+
+
+def test_two_runs_at_the_same_time(tmp_path, monkeypatch):
+    """The second one starts and ends while the first one writes."""
+    write_first, write_second = _write_index("first"), _write_index("second")
+    base = tmp_path / VECTORSTORE_DIR
+    base.mkdir(parents=True)
+
+    def write(folder: str) -> None:
+        write_first(folder)
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "getpid", lambda: -1)
+            save_index(tmp_path, MANIFEST, write_second)
+        [index] = list_indexes(tmp_path)
+        assert (index.folder / "content").read_text() == "second"
+
+    save_index(tmp_path, MANIFEST, write)
+    [index] = list_indexes(tmp_path)
+    assert (index.folder / "content").read_text() == "first"
+    assert list(base.iterdir()) == [index.folder]
+
+
+def test_two_runs_that_end_at_the_same_time(tmp_path, monkeypatch):
+    """The other one puts its index in place just after this one has made room."""
+    base = tmp_path / VECTORSTORE_DIR
+    base.mkdir(parents=True)
+    discard, others = index_files._discard, [_write_index("other"), None]
+
+    def _slow_discard(folder: Path) -> None:
+        discard(folder)
+        other = others.pop(0)
+        if other:
+            other(str(folder))
+
+    monkeypatch.setattr(index_files, "_discard", _slow_discard)
+    save_index(tmp_path, MANIFEST, _write_index("mine"))
+    [folder] = base.iterdir()
+    assert (folder / "content").read_text() == "mine"
+
+
+def test_what_a_killed_run_leaves_is_deleted(tmp_path):
+    base = tmp_path / VECTORSTORE_DIR
+    ages = {"x.1.new": 2, "x.1.old": 2, "x.2.new": 0, "other": 2}
+    for name, hours in ages.items():
+        (base / name).mkdir(parents=True)
+        _write(base / name / MANIFEST_FILE, "{}")
+        os.utime(base / name, (time.time() - hours * 3600 - 5,) * 2)
+    save_index(tmp_path, MANIFEST, _write_index("x"))
+    names = {path.name for path in base.iterdir()}
+    assert names == {"x.2.new", "other", MANIFEST.folder_name}
+
+
+def test_a_link_is_not_followed(store, root, tmp_path_factory):
+    """A repository could contain one, to a folder of the user."""
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    svc = RAGService(Embedder(), store)
+    svc.build_index(str(root))
+    [index] = list_indexes(root)
+    index.folder.rename(elsewhere / "index")
+    index.folder.symlink_to(elsewhere / "index")
+    before = sorted((elsewhere / "index").iterdir())
+    assert list_indexes(root) == []
+    svc.build_index(str(root))
+    assert len(list_indexes(root)) == 1
+    assert not index.folder.is_symlink()
+    assert sorted((elsewhere / "index").iterdir()) == before
+    assert len(list((root / VECTORSTORE_DIR).iterdir())) == 1
 
 
 def test_an_interruption_loses_nothing(store, root, monkeypatch):
@@ -472,6 +744,14 @@ def test_a_name_never_leads_to_another_folder(store, root):
         lambda text: json.dumps({**json.loads(text), "updated": "yesterday"}),
         lambda text: json.dumps({**json.loads(text), "updated": 5}),
         lambda text: json.dumps({**json.loads(text), "from_the_future": True}),
+        lambda text: json.dumps({**json.loads(text), "model": 5}),
+        lambda text: json.dumps({**json.loads(text), "provider": ["ollama"]}),
+        lambda text: json.dumps({**json.loads(text), "chunks": "many"}),
+        lambda text: json.dumps({**json.loads(text), "dimension": True}),
+        lambda text: json.dumps({**json.loads(text), "provider": "a\x1b[2J"}),
+        lambda text: json.dumps({**json.loads(text), "model": "a\u202eb"}),
+        lambda text: "[" * 100_000,
+        lambda text: '{"model": ' + "1" * 5000 + "}",
     ],
 )
 def test_a_manifest_that_makes_no_sense_is_ignored(root, change):

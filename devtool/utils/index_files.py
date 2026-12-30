@@ -1,26 +1,36 @@
 """The vector indexes of a project on disk, and what each one says about itself.
 
-There is one index per embedding model, so going back to a model costs nothing. A
+There is one index per embedding model and backend, so going back to one costs nothing. A
 manifest tells which model built an index: the vectors of two models cannot be compared.
 """
 
+import errno
+import hashlib
 import json
+import os
 import re
 import shutil
+import tempfile
+import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from contextlib import suppress
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from ..errors import DevtoolError
 from .providers.ollama import full_name
 
 VECTORSTORE_DIR = ".devtool/vectorstore"
 MANIFEST_FILE = "manifest.json"
 _SCHEMA = 1
-_UNFINISHED = ".new"
-# Where the only index of a project was, before there were manifests.
-_OLD_FILES = ("metadata.json", "vectors.json", "index.faiss")
+# The ends of the names of folders that are being written, and being deleted.
+_UNFINISHED, _DISCARDED = ".new", ".old"
+_AN_HOUR = 3600
+# Where the only index of a project was, before there were manifests: for each backend,
+# the files that it consists of.
+_OLD_FILES = {"faiss": ("metadata.json", "index.faiss"), "linear": ("vectors.json",)}
 
 
 def _now() -> str:
@@ -46,6 +56,7 @@ class Manifest:
     provider_type: str
     model: str
     dimension: int
+    backend: str
     metric: str
     chunker: int
     chunks: int
@@ -62,9 +73,27 @@ class Manifest:
 
     @property
     def folder_name(self) -> str:
-        """The name of the folder of this index: one per model."""
-        parts = (self.provider, self._full_name(self.model), self.dimension)
-        return "--".join(re.sub(r"[^\w.-]+", "-", str(part))[:100] for part in parts)
+        """The name of the folder of this index: one per model, size and backend.
+
+        The first parts are for people. They can be the same for two models, so the last
+        one is a checksum.
+        """
+        identity = (self.label, str(self.dimension), self.backend)
+        checksum = hashlib.sha256("\n".join(identity).encode()).hexdigest()[:8]
+        parts = (self.provider, self._full_name(self.model), str(self.dimension))
+        readable = (re.sub(r"[^A-Za-z0-9_.-]+", "-", part)[:60] for part in parts)
+        return "--".join((*readable, checksum))
+
+    @property
+    def is_sound(self) -> bool:
+        """Whether every value has its type, and can be shown. A repository may have it."""
+        values = vars(self)
+        texts = [value for value in values.values() if isinstance(value, str)]
+        return (
+            all(type(values[item.name]) is item.type for item in fields(self))
+            and all(text.isprintable() for text in texts)
+            and self.schema == _SCHEMA
+        )
 
     def is_for(self, provider: str, model: str) -> bool:
         """Tell whether *model* of *provider* built this index."""
@@ -81,6 +110,7 @@ class StoredIndex:
 
     folder: Path
     updated: datetime
+    backend: str
     manifest: Manifest | None = None
 
     @property
@@ -99,38 +129,53 @@ class StoredIndex:
 
 
 def list_indexes(root: Path) -> list[StoredIndex]:
-    """Return the indexes of a project, the latest first. One without a manifest is last."""
+    """Return the indexes of a project, the latest first. Those without a manifest are last."""
     base = root / VECTORSTORE_DIR
     found = [_read(path.parent) for path in base.glob(f"*/{MANIFEST_FILE}")]
     known = [index for index in found if index]
     known.sort(key=lambda index: index.updated, reverse=True)
-    for name in _OLD_FILES:
-        if (base / name).is_file():
-            changed = (base / name).stat().st_mtime
-            return [
-                *known,
-                StoredIndex(base, datetime.fromtimestamp(changed, timezone.utc)),
-            ]
+    for backend, names in _OLD_FILES.items():
+        if all((base / name).is_file() for name in names):
+            changed = (base / names[0]).stat().st_mtime
+            updated = datetime.fromtimestamp(changed, timezone.utc)
+            known.append(StoredIndex(base, updated, backend))
     return known
 
 
 def _read(folder: Path) -> StoredIndex | None:
     """Return the index in *folder*, or None if its manifest cannot be understood."""
-    if folder.name.endswith(_UNFINISHED):
+    if folder.is_symlink() or folder.suffix in (_UNFINISHED, _DISCARDED):
         return None
     try:
         text = (folder / MANIFEST_FILE).read_text(encoding="utf-8")
         manifest = Manifest(**json.loads(text))
+        if not manifest.is_sound:
+            return None
         updated = datetime.fromisoformat(manifest.updated).astimezone(timezone.utc)
-    except (OSError, OverflowError, TypeError, ValueError):
+    except (OSError, OverflowError, RecursionError, TypeError, ValueError):
         return None
-    if manifest.schema != _SCHEMA:
-        return None
-    return StoredIndex(folder, updated, manifest)
+    return StoredIndex(folder, updated, manifest.backend, manifest)
+
+
+# ── Writing and deleting ─────────────────────────────────────────────────────
+
+
+def check_writable(root: Path) -> None:
+    """Make sure that an index can be stored: computing one can take hours.
+
+    Raises:
+        DevtoolError: If it cannot.
+    """
+    base = root / VECTORSTORE_DIR
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        tempfile.TemporaryFile(dir=base).close()
+    except OSError as error:
+        raise _explain(error) from error
 
 
 def save_index(root: Path, manifest: Manifest, write: Callable[[str], None]) -> None:
-    """Store an index, in place of the previous one of the same model.
+    """Store an index, in place of the previous one of the same model and backend.
 
     It is complete before it replaces anything: an interruption loses nothing.
 
@@ -138,23 +183,80 @@ def save_index(root: Path, manifest: Manifest, write: Callable[[str], None]) -> 
         root: The folder of the project.
         manifest: What the index says about itself.
         write: Writes the vectors into the folder that it receives.
+
+    Raises:
+        DevtoolError: If it cannot be written. The previous one stays.
     """
     folder = root / VECTORSTORE_DIR / manifest.folder_name
-    unfinished = folder.with_name(folder.name + _UNFINISHED)
-    if unfinished.exists():
-        shutil.rmtree(unfinished)
-    write(str(unfinished))
+    _clean(folder.parent)
+    unfinished = _name_temporary(folder, _UNFINISHED)
     text = json.dumps(asdict(manifest), ensure_ascii=False, indent=2)
-    (unfinished / MANIFEST_FILE).write_text(text + "\n", encoding="utf-8")
-    for index in list_indexes(root):  # more than one if the size of its vectors changed
-        if index.manifest and index.manifest.label == manifest.label:
-            shutil.rmtree(index.folder)
-    if folder.exists():  # its manifest makes no sense
-        shutil.rmtree(folder)
-    unfinished.rename(folder)
+    try:
+        write(str(unfinished))
+        (unfinished / MANIFEST_FILE).write_text(text + "\n", encoding="utf-8")
+        _move(unfinished, folder)
+        for index in list_indexes(
+            root
+        ):  # another one if the size of its vectors changed
+            known = index.manifest
+            if known and index.folder != folder:
+                if (known.label, known.backend) == (manifest.label, manifest.backend):
+                    remove_index(index)
+    except (OSError, RuntimeError) as error:  # FAISS raises the second one
+        raise _explain(error) from error
+    finally:
+        shutil.rmtree(unfinished, ignore_errors=True)
 
 
-def remove_old_index(root: Path) -> None:
-    """Remove the index that has no manifest, now that there is a better one."""
-    for name in _OLD_FILES:
-        (root / VECTORSTORE_DIR / name).unlink(missing_ok=True)
+def remove_index(index: StoredIndex) -> None:
+    """Delete an index."""
+    if index.manifest:
+        _discard(index.folder)
+        return
+    for name in _OLD_FILES[index.backend]:
+        (index.folder / name).unlink(missing_ok=True)
+
+
+def _explain(error: Exception) -> DevtoolError:
+    reason = error.strerror if isinstance(error, OSError) else ""
+    return DevtoolError(
+        f"The index cannot be written: {reason or error}.",
+        hint=f"devtool keeps it in {VECTORSTORE_DIR}, in the folder that it indexes.",
+    )
+
+
+def _name_temporary(folder: Path, suffix: str) -> Path:
+    """Return a name next to *folder* that no other run uses."""
+    return folder.with_name(f"{folder.name}.{os.getpid()}{suffix}")
+
+
+def _move(unfinished: Path, folder: Path) -> None:
+    """Put a finished index in its place, even if another run does the same right now."""
+    while True:
+        _discard(folder)
+        try:
+            unfinished.rename(folder)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+
+
+def _discard(folder: Path) -> None:
+    """Delete a folder. It disappears at once, so nobody can find half of it."""
+    doomed = _name_temporary(folder, _DISCARDED)
+    try:
+        folder.rename(doomed)
+    except FileNotFoundError:
+        return
+    if doomed.is_symlink():
+        doomed.unlink()
+    shutil.rmtree(doomed, ignore_errors=True)
+
+
+def _clean(base: Path) -> None:
+    """Delete what runs that were killed have left."""
+    for folder in [*base.glob(f"*{_UNFINISHED}"), *base.glob(f"*{_DISCARDED}")]:
+        with suppress(OSError):
+            if time.time() - folder.stat().st_mtime > _AN_HOUR:
+                shutil.rmtree(folder)

@@ -9,7 +9,7 @@ from rich.console import Console
 from devtool.commands._rag_helpers import fetch_rag_context
 from devtool.utils.index_files import StoredIndex
 
-INDEX = StoredIndex(Path(), datetime.now(timezone.utc))
+INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
 
 
 class TestFetchRagContext:

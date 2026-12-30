@@ -8,13 +8,14 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from ..errors import IndexMismatchError
+from ..errors import DevtoolError, IndexMismatchError
 from ..interfaces import IEmbeddingModel, IIndexStore
 from ..utils.index_files import (
     Manifest,
     StoredIndex,
+    check_writable,
     list_indexes,
-    remove_old_index,
+    remove_index,
     save_index,
 )
 from ..utils.path_utils import is_ignored_path
@@ -96,6 +97,16 @@ def _chunk_text(
     return chunks
 
 
+def _is_chunk(entry: Any) -> bool:
+    """Tell whether *entry* describes a piece of a file."""
+    return (
+        isinstance(entry, dict)
+        and isinstance(entry.get("file"), str)
+        and isinstance(entry.get("text"), str)
+        and isinstance(entry.get("mtime", 0.0), (int, float))
+    )
+
+
 # ── RAGService ───────────────────────────────────────────────────────────────
 
 
@@ -135,13 +146,13 @@ class RAGService:
         it is used.
 
         Raises:
-            IndexMismatchError: If there are indexes, but none for this model.
+            IndexMismatchError: If there are indexes, but none for this model and backend.
         """
         stored = list_indexes(Path(target_dir).resolve())
         info = self._embedder.info
         mine = [i for i in stored if i.may_be_for(info.provider_name, info.model)]
         for index in mine:
-            if self._store.exists(str(index.folder)):
+            if index.backend == self._store.name:
                 return index
         if not stored:
             return None
@@ -181,24 +192,47 @@ class RAGService:
                 raise FileNotFoundError(
                     "No vector index found. Run `devtool index` first to build one."
                 )
-            loaded = self._store.load(str(index.folder))
+            loaded = self._load(index)
             if index.manifest is None and not self._built(root, *loaded):
                 raise self._mismatch(f"{self._label} did not build this index.")
             self._loaded[root] = loaded
         return self._loaded[root]
 
+    def _load(self, index: StoredIndex) -> tuple[Any, list[dict]]:
+        """Read an index.
+
+        Raises:
+            DevtoolError: If it is not complete, or makes no sense.
+        """
+        cause: Exception | None = None
+        try:
+            vectors, metadata = self._store.load(str(index.folder))
+            size = self._store.count(vectors)
+            if 0 < size == len(metadata) and all(map(_is_chunk, metadata)):
+                return vectors, metadata
+        except (LookupError, OSError, RuntimeError, TypeError, ValueError) as error:
+            cause = error
+        raise DevtoolError(
+            f"The index for {self._label} is damaged, or cannot be read.",
+            hint="Run `devtool index` with the same model options to build it again.",
+        ) from cause
+
     def _built(self, root: Path, vectors: Any, metadata: list[dict]) -> bool:
         """Find out whether the current model built an index that does not say so.
 
-        Only the same model gives the same vector for the same text.
+        Only the same model gives the same vector for the same text. An update adds its
+        chunks at the end, so the last one tells whether another model did that.
         """
-        self._protect_entries(root, metadata[:1])
-        before = self._store.reconstruct(vectors, [0])[0]
-        again = self._embedder.embed(metadata[0]["text"])
-        if len(before) != len(again):
-            return False
-        lengths = math.hypot(*before) * math.hypot(*again)
-        return math.sumprod(before, again) > 0.99 * lengths
+        ends = sorted({0, len(metadata) - 1})
+        self._protect_entries(root, [metadata[number] for number in ends])
+        for number, before in zip(ends, self._store.reconstruct(vectors, ends)):
+            again = self._embedder.embed(metadata[number]["text"])
+            if len(before) != len(again):
+                return False
+            lengths = math.hypot(*before) * math.hypot(*again)
+            if math.sumprod(before, again) <= 0.99 * lengths:
+                return False
+        return True
 
     def _check_dimension(self, vector: list[float], index: Any) -> None:
         """Refuse to compare vectors of different sizes: the model has changed."""
@@ -272,6 +306,7 @@ class RAGService:
 
         if not all_chunks:
             return 0
+        check_writable(root)
 
         total = len(all_chunks)
         embeddings: list[list[float]] = []
@@ -294,27 +329,30 @@ class RAGService:
             provider_type=info.provider_type,
             model=info.model,
             dimension=len(vectors[0]),
+            backend=self._store.name,
             metric=self._store.metric,
             chunker=CHUNKER_VERSION,
             chunks=len(vectors),
         )
-        replaces_old = self._built_old_index(root)
         save_index(
             root, manifest, lambda path: self._store.save(vectors, metadata, path)
         )
         self._loaded.pop(root, None)
-        if replaces_old:
-            remove_old_index(root)
+        for index in list_indexes(root):
+            if index.manifest is None and index.backend == self._store.name:
+                self._remove_if_mine(root, index)
 
-    def _built_old_index(self, root: Path) -> bool:
-        """Tell whether there is an index without a manifest, and it is of this model."""
-        old = next((i for i in list_indexes(root) if i.manifest is None), None)
-        if old is None or not self._store.exists(str(old.folder)):
-            return False
+    def _remove_if_mine(self, root: Path, old: StoredIndex) -> None:
+        """Delete an index that does not say so, if it is of this model: it has a new one.
+
+        When this cannot be found out, it stays.
+        """
         try:
-            return self._built(root, *self._store.load(str(old.folder)))
-        except (LookupError, OSError, RuntimeError, ValueError):  # it is damaged
-            return False
+            is_mine = self._built(root, *self._load(old))
+        except DevtoolError:  # it is damaged, or the model does not accept its text
+            return
+        if is_mine:
+            remove_index(old)
 
     # -- Incremental update ------------------------------------------------
 
@@ -342,7 +380,7 @@ class RAGService:
         new_or_changed: list[str] = []
         for rel, fp in current_files.items():
             current_mtime = fp.stat().st_mtime
-            if rel not in old_mtimes or current_mtime > old_mtimes[rel]:
+            if current_mtime != old_mtimes.get(rel):  # a file can also become older
                 new_or_changed.append(rel)
 
         unchanged_files: set[str] = (
@@ -359,6 +397,7 @@ class RAGService:
 
         # Chunk + embed new/changed files
         self._protect([current_files[rel] for rel in new_or_changed])
+        check_writable(root)
         new_chunks: list[str] = []
         new_metadata: list[dict] = []
         for rel in new_or_changed:
@@ -394,7 +433,11 @@ class RAGService:
         all_vectors = kept_vectors + new_embeddings
         final_metadata = kept_metadata + new_metadata
 
-        if not all_vectors:
+        if not all_vectors:  # nothing is left to search
+            index = self.find_index(target_dir)
+            if index:
+                remove_index(index)
+            self._loaded.pop(root, None)
             return 0, len(old_metadata), 0
 
         self._save(root, all_vectors, final_metadata)

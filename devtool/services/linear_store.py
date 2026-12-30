@@ -6,6 +6,7 @@ No external dependencies beyond numpy (already required by faiss).
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -21,6 +22,7 @@ class LinearIndexStore(IIndexStore):
     Uses numpy cosine similarity for search.
     """
 
+    name = "linear"
     metric = "cosine"
 
     def save(
@@ -128,6 +130,10 @@ class LinearIndexStore(IIndexStore):
         """
         path = Path(store_path)
         return (path / VECTORS_FILE).exists()
+
+    def count(self, index: Any) -> int:
+        """Return the number of vectors in *index*."""
+        return len(index)
 
     def reconstruct(self, index: object, ids: list[int]) -> list[list[float]]:
         """Extract specific vectors from the store by ID.

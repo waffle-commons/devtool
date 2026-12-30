@@ -13,7 +13,7 @@ from devtool.utils.index_files import StoredIndex
 from .llm_fakes import answer, failing
 
 runner = CliRunner()
-INDEX = StoredIndex(Path(), datetime.now(timezone.utc))
+INDEX = StoredIndex(Path(), datetime.now(timezone.utc), "faiss")
 
 
 def _make_gen_service_mock(report: str = "# Architecture Report") -> MagicMock:
