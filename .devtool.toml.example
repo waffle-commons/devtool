@@ -47,6 +47,10 @@ embedding = "nomic-embed-text:latest"
 #locality = "lan"
 #models = { default = "gemma3:27b" }
 
+# devtool refuses to send your code to the cloud over http://, because others can read it on
+# its way. This line in the table of a provider accepts that:
+#allow_insecure_http = true
+
 # Any server with an OpenAI-compatible API, such as vLLM. The model "default" is the one
 # that the server runs.
 #[providers.vllm]
@@ -118,8 +122,19 @@ allow_cloud = false     # true lets the providers in the cloud see the code you 
 # Ollama runs some models in its own cloud, such as "gpt-oss:120b-cloud". They need this
 # consent too, although the server that you ask is on your machine.
 
-# Only commit and sec-audit look for secrets in what they send. An index is never made in
-# the cloud, because it would send whole repositories.
+# These rules are about every text for another machine, your network included.
+scan_secrets = "block"  # "redact" sends the text without what looks like a secret
+anonymize = false       # true replaces addresses, domains, and the names on your own list
+confirm_above_tokens = 50000    # ask before sending more
+audit_log = true        # ~/.devtool/egress.log: when, where to and how much, never what
+
+# What looks like a secret but is none: one pattern per line in ~/.devtool-ignore-secrets.
+# Your own list of names: redact_terms = ["…"] in ~/.devtool-dictionary.toml.
+#
+# For one run, --local-only and --allow-cloud replace the first two settings, --anonymize
+# turns that on, and --yes sends large texts without the question.
+
+# An index is never made in the cloud, because it would send whole repositories.
 
 
 # ── Limits and display ───────────────────────────────────────────────────────

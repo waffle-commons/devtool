@@ -236,16 +236,17 @@ class HttpTransport:
         self._check_headers()
         self._secrets = self._collect_secrets(base_url)
         self.locality: Locality = locality or classify_host(self.host)
-        if (
-            self.base_url.startswith("http:")
-            and self.locality == "cloud"
-            and not allow_insecure_http
-        ):
+        # A gateway on this machine counts as cloud, but nobody can listen on the way there.
+        is_exposed = self.locality == classify_host(self.host) == "cloud"
+        if self.base_url.startswith("http:") and is_exposed and not allow_insecure_http:
             raise InsecureTransportError(
                 f"Refusing to send data to {self.host} over plain HTTP.",
                 provider_name=provider_name,
                 model=model,
-                hint="Use an https:// endpoint.",
+                hint="Others could read it on its way. Use the https:// address. If the "
+                'server is on your own network, set locality = "lan" under '
+                f"[providers.{provider_name}] in your own config. If you accept the "
+                "risk, allow_insecure_http = true.",
             )
 
     def request_json(

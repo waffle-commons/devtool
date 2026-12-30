@@ -75,10 +75,10 @@ class Merged:
     ) -> None:
         if len(path) == 2 and path[0] == "providers":
             if _is_moved(path[1], base, {**base, **extra}):
-                # The key and the locality belong to the address they were declared with.
-                # They must not apply to another one because a second file changes it.
-                self.forget((*path, "api_key"))
-                self.forget((*path, "locality"))
+                # These belong to the address they were declared with. They must not
+                # apply to another one because a second file changes it.
+                for setting in ("api_key", "locality", "allow_insecure_http"):
+                    self.forget((*path, setting))
         for key, value in extra.items():
             here = (*path, key)
             if isinstance(value, dict) and not _is_inline_ref(here, value):
@@ -167,7 +167,8 @@ def _build_privacy(rules: Mapping[str, Any], merged: Merged) -> PrivacyConfig:
         local_only_by = merged.origins[("privacy", "mode")].label
     if os.environ.get("DEVTOOL_LOCAL_ONLY", "").lower() not in _OFF:
         mode, local_only_by = "local-only", "DEVTOOL_LOCAL_ONLY"
-    return PrivacyConfig(mode, rules.get("allow_cloud", False), local_only_by)
+    others = {name: value for name, value in rules.items() if name != "mode"}
+    return PrivacyConfig(mode, local_only_by=local_only_by, **others)
 
 
 class Misfit(Exception):
@@ -219,6 +220,7 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
         options=_to_options(declared).with_defaults(base.options),
         keep_alive=declared.get("keep_alive", base.keep_alive),
         request_timeout=declared.get("request_timeout"),
+        allow_insecure_http=declared.get("allow_insecure_http", False),
     )
 
 

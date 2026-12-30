@@ -173,6 +173,7 @@ SCHEMA = Table(
                 "mode": one_of("local-only", "local-first", "cloud-allowed"),
                 "allow_cloud": FLAG,
                 "scan_secrets": one_of("block", "redact"),
+                "anonymize": FLAG,
                 "audit_log": FLAG,
                 "confirm_above_tokens": COUNT,
             }
@@ -187,6 +188,7 @@ SCHEMA = Table(
                     "base_url": ADDRESS,
                     "api_key": KEY,
                     "locality": one_of("local", "lan", "cloud"),
+                    "allow_insecure_http": FLAG,
                     "models": Table(dict.fromkeys(PURPOSES, TEXT)),
                     "keep_alive": DURATION,
                     "request_timeout": SECONDS,
@@ -206,9 +208,6 @@ SCHEMA = Table(
 
 # Accepted, but nothing reads them yet: whoever sets one must be told.
 _INACTIVE = (
-    ("privacy", "scan_secrets"),
-    ("privacy", "audit_log"),
-    ("privacy", "confirm_above_tokens"),
     ("options", "*", "reasoning"),
     ("model_options", "*", "reasoning"),
     ("providers", "*", "reasoning"),

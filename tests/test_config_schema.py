@@ -164,12 +164,7 @@ reasoning = "medium"
 context_window = 32768
 """
     assert _problems(text) == []
-    assert find_inactive(tomllib.loads(text)) == [
-        "privacy.scan_secrets",
-        "privacy.audit_log",
-        "privacy.confirm_above_tokens",
-        "options.review.reasoning",
-    ]
+    assert find_inactive(tomllib.loads(text)) == ["options.review.reasoning"]
 
 
 @pytest.mark.parametrize(

@@ -8,21 +8,28 @@ The functions below build the adapter that a provider needs. This is where its A
 looked up: a missing key only fails the commands that use this provider.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from ...config.providers import SERVED_MODEL, ProviderConfig
 from ...config.secrets import resolve_key
 from ...errors import ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
-from ..http_transport import HttpTransport
+from ..http_transport import EgressRecord, HttpTransport
 from .ollama import OllamaEmbeddingModel, OllamaLanguageModel
 from .openai_compat import OpenAICompatEmbeddingModel, OpenAICompatLanguageModel
 
 _LIST_MODELS_TIMEOUT = 10  # seconds: a server that is up answers this at once
 
+OnEgress = Callable[[EgressRecord], None]
+
 
 def build_language_model(
-    provider: ProviderConfig, model: str, options: GenerationOptions, timeout: float
+    provider: ProviderConfig,
+    model: str,
+    options: GenerationOptions,
+    timeout: float,
+    on_egress: OnEgress | None = None,
 ) -> ILanguageModel:
     """Build the adapter that generates text with *model*.
 
@@ -31,12 +38,13 @@ def build_language_model(
         model: Its name there, or ``default`` for whatever the server serves.
         options: Used for the options that a request leaves unset.
         timeout: Seconds to wait for data, unless the provider has its own setting.
+        on_egress: Called before every request. If it raises, nothing is sent.
 
     Raises:
         DevtoolError: If the provider cannot be used.
     """
-    model = _served_model(provider, model)
-    http = _connect(provider, model, provider.request_timeout or timeout)
+    model = _served_model(provider, model, on_egress)
+    http = _connect(provider, model, provider.request_timeout or timeout, on_egress)
     if provider.type == "ollama":
         return OllamaLanguageModel(
             http, model, options=options, keep_alive=provider.keep_alive
@@ -47,33 +55,41 @@ def build_language_model(
 
 
 def build_embedding_model(
-    provider: ProviderConfig, model: str, timeout: float
+    provider: ProviderConfig,
+    model: str,
+    timeout: float,
+    on_egress: OnEgress | None = None,
 ) -> IEmbeddingModel:
     """Build the adapter that computes embeddings. See ``build_language_model``."""
-    model = _served_model(provider, model)
-    http = _connect(provider, model, provider.request_timeout or timeout)
+    model = _served_model(provider, model, on_egress)
+    http = _connect(provider, model, provider.request_timeout or timeout, on_egress)
     if provider.type == "ollama":
         return OllamaEmbeddingModel(http, model, keep_alive=provider.keep_alive)
     return OpenAICompatEmbeddingModel(http, model)
 
 
-def list_models(provider: ProviderConfig) -> list[dict[str, Any]]:
+def list_models(
+    provider: ProviderConfig, on_egress: OnEgress | None = None
+) -> list[dict[str, Any]]:
     """Return the models that *provider* has, as it describes them.
 
     Raises:
         DevtoolError: If the provider cannot be used.
     """
-    http = _connect(provider, "", _LIST_MODELS_TIMEOUT)
+    http = _connect(provider, "", _LIST_MODELS_TIMEOUT, on_egress)
     if provider.type == "ollama":
         return OllamaLanguageModel(http, "").list_models()
     return OpenAICompatLanguageModel(http, "").list_models()
 
 
-def _served_model(provider: ProviderConfig, model: str) -> str:
+def _served_model(
+    provider: ProviderConfig, model: str, on_egress: OnEgress | None
+) -> str:
     """Replace ``default`` by the first model that the server lists."""
     if model != SERVED_MODEL or provider.type == "ollama":
         return model
-    names = (str(served.get("id") or "") for served in list_models(provider))
+    models = list_models(provider, on_egress)
+    names = (str(served.get("id") or "") for served in models)
     name = next(filter(None, names), "")
     if name:
         return name
@@ -84,7 +100,9 @@ def _served_model(provider: ProviderConfig, model: str) -> str:
     )
 
 
-def _connect(provider: ProviderConfig, model: str, timeout: float) -> HttpTransport:
+def _connect(
+    provider: ProviderConfig, model: str, timeout: float, on_egress: OnEgress | None
+) -> HttpTransport:
     provider.check()
     key = resolve_key(provider)
     return HttpTransport(
@@ -94,5 +112,6 @@ def _connect(provider: ProviderConfig, model: str, timeout: float) -> HttpTransp
         headers={"Authorization": f"Bearer {key}"} if key else None,
         read_timeout=timeout,
         locality=provider.locality,
-        allow_insecure_http=True,  # https becomes mandatory with the egress guard (P3)
+        allow_insecure_http=provider.allow_insecure_http,
+        on_egress=on_egress,
     )

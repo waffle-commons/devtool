@@ -196,9 +196,9 @@ def test_the_mark_that_windows_adds(user_file: Path) -> None:
 
 
 def test_settings_without_effect_are_reported(user_file: Path) -> None:
-    user_file.write_text("[privacy]\naudit_log = true\n[options.fast]\nreasoning='low'")
+    user_file.write_text("[options.fast]\nreasoning='low'")
     [warning] = load_config().warnings
-    assert "does not use privacy.audit_log, options.fast.reasoning yet" in warning
+    assert "does not use options.fast.reasoning yet" in warning
 
 
 @pytest.mark.parametrize(
