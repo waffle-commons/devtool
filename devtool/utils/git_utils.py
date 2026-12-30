@@ -5,9 +5,6 @@ from typing import Optional
 
 from ..errors import DevtoolError
 
-# Maximum characters allowed for a diff chunk before we warn the user
-MAX_DIFF_LENGTH = 15000
-
 # Whatever the settings of the user are, a diff and the list of its files say the same:
 # with paths from the root of the repository, and without the content of submodules.
 _DIFF = ("git", "-c", "diff.relative=false", "-c", "diff.submodule=short", "diff")
@@ -157,22 +154,6 @@ def get_branch_diff(
         return result.stdout.strip(), target_branch
     except subprocess.SubprocessError:
         return None, target_branch
-
-
-def is_diff_massive(diff: str) -> bool:
-    """Detect if a diff is too large for standard LLM context windows."""
-    return len(diff) > MAX_DIFF_LENGTH
-
-
-def truncate_diff(diff: str, limit: int = MAX_DIFF_LENGTH) -> tuple[str, bool]:
-    """Truncate a diff to `limit` characters. Returns (diff, was_truncated)."""
-    if len(diff) <= limit:
-        return diff, False
-    return (
-        diff[:limit]
-        + "\n\n... [Diff truncated for length. Use a smaller diff or increase MAX_DIFF_LENGTH.]",
-        True,
-    )
 
 
 def get_modified_files() -> list[str]:

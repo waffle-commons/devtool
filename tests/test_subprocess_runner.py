@@ -6,9 +6,11 @@ forever, and neither the program nor its helpers outlive the call.
 
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -256,20 +258,85 @@ def test_a_run_that_nobody_closes_ends_too(program: FakeProgram) -> None:
     assert program.is_gone()
 
 
-def test_the_program_ends_with_devtool(program: FakeProgram, temporary: Path) -> None:
-    program.does('start_helper()\nsay("one")\nstall()')
-    code = f"""
-import tempfile
+@pytest.fixture
+def start_devtool(
+    program: FakeProgram, temporary: Path
+) -> Iterator[Callable[..., subprocess.Popen[str]]]:
+    """Start another Python that starts the program, and then does what a test says."""
+    started: list[subprocess.Popen[str]] = []
+
+    def start(end: str, *, before: str = "") -> subprocess.Popen[str]:
+        program.does('start_helper()\nsay("one")\nstall()')
+        code = f"""
+import signal, tempfile
 from devtool.utils.subprocess_runner import SubprocessRunner
 tempfile.tempdir = {str(temporary)!r}
+{before}
 kept = SubprocessRunner({str(program.path)!r}).start([])
-assert next(kept.lines()) == "one"
-raise SystemExit(7)
+lines = kept.lines()
+assert next(lines) == "one"
+print("ready", flush=True)
+{end}
 """
-    root = Path(__file__).parents[1]
-    ended = subprocess.run([sys.executable, "-c", code], cwd=root, timeout=60)
-    assert ended.returncode == 7
+        command = [sys.executable, "-c", code]
+        root = Path(__file__).parents[1]
+        process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True)
+        started.append(process)
+        assert process.stdout and process.stdout.readline() == "ready\n"
+        return process
+
+    yield start
+    for process in started:
+        process.kill()
+        process.communicate()
+
+
+def test_the_program_ends_with_devtool(
+    program: FakeProgram, start_devtool: Callable[..., subprocess.Popen[str]]
+) -> None:
+    assert start_devtool("raise SystemExit(7)").wait(60) == 7
     assert program.is_gone()
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_that_ends_devtool_ends_the_program_too(
+    program: FakeProgram,
+    start_devtool: Callable[..., subprocess.Popen[str]],
+    number: signal.Signals,
+) -> None:
+    """A closed terminal sends one, and then another one that must not stop the rest."""
+    slow = "import time"
+    end = "try:\n    list(lines)\nfinally:\n    kept.close()\n    time.sleep(0.3)\n"
+    process = start_devtool(end + '    print("in order", flush=True)', before=slow)
+    process.send_signal(number)
+    time.sleep(0.1)
+    process.send_signal(number)
+    output, _ = process.communicate(timeout=60)
+    assert (process.returncode, output) == (128 + number, "in order\n")
+    assert program.is_gone()
+
+
+def test_a_signal_that_is_ignored_stays_so(
+    program: FakeProgram, start_devtool: Callable[..., subprocess.Popen[str]]
+) -> None:
+    """With nohup, devtool goes on when the terminal is closed."""
+    ignore = "signal.signal(signal.SIGHUP, signal.SIG_IGN)"
+    process = start_devtool("list(lines)", before=ignore)
+    process.send_signal(signal.SIGHUP)
+    with pytest.raises(subprocess.TimeoutExpired):
+        process.wait(0.3)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(60) == 128 + signal.SIGTERM
+    assert program.is_gone()
+
+
+def test_signals_mean_the_same_again_afterwards(program: FakeProgram) -> None:
+    numbers = (signal.SIGTERM, signal.SIGHUP)
+    before = [signal.getsignal(number) for number in numbers]
+    with _runner(program).start([]) as run:
+        assert [signal.getsignal(number) for number in numbers] != before
+        list(run.lines())
+    assert [signal.getsignal(number) for number in numbers] == before
 
 
 def test_the_program_may_finish(program: FakeProgram) -> None:

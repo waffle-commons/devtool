@@ -47,6 +47,7 @@
           }
         ],
         "stream": true,
+        "truncate": false,
         "options": {
           "num_ctx": 8001,
           "num_predict": 4001

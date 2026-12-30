@@ -187,7 +187,10 @@ show_thoughts = true    # show the reasoning of the models that have one
 index_backend = "faiss" # "linear" needs no library, and is slower
 
 # How much a task may read and write, in tokens. These are the values without a file.
-# A longer context takes more memory. "temperature" (from 0 to 2) can be set here as well.
+# "context_window" is the limit for both together. What does not fit is left out, and
+# devtool tells you. Ollama needs more memory for a longer one. Without a setting, all
+# other providers use what the model can read.
+# "temperature" (from 0 to 2) can be set here as well.
 #
 # "reasoning" says how much a model reasons before it answers: off, low, medium, high or
 # max. A model that cannot do that ignores it, and so does Antigravity: there, the level is

@@ -138,12 +138,12 @@ def test_names_are_replaced_the_same_way_every_time() -> None:
 
 def test_a_large_text_needs_a_confirmation() -> None:
     guard = _guard(confirm_above_tokens=100)
-    small = guard.screen({"a": "x" * 350}, "shop/x")
-    assert (small.size, small.tokens) == (350, 100)
+    small = guard.screen({"a": "word " * 100}, "shop/x")
+    assert (small.size, small.tokens) == (500, 100)
     guard.refuse_unconfirmed(small, "shop/x")
     assert guard.needs_confirmation(small, margin=1)
-    large = guard.screen({"a": "x" * 350, "b": "é"}, "shop/x")
-    assert large.size == 352
+    large = guard.screen({"a": "word " * 100, "b": "é"}, "shop/x")
+    assert large.size == 502
     with pytest.raises(ConfirmationRequired) as caught:
         guard.refuse_unconfirmed(large, "shop/x")
     assert "about 101 tokens to shop/x. Above 100, devtool asks" in caught.value.message
@@ -155,10 +155,10 @@ def test_a_large_text_needs_a_confirmation() -> None:
 
 def test_what_is_sent_several_times_counts_several_times() -> None:
     guard = _guard(confirm_above_tokens=100)
-    outgoing = guard.screen({"a": "x" * 100}, "shop/x", requests=4)
-    assert outgoing.tokens == 4 * estimate_tokens("x" * 100)
+    outgoing = guard.screen({"a": "word " * 30}, "shop/x", requests=4)
+    assert outgoing.tokens == 4 * estimate_tokens("word " * 30)
     assert guard.needs_confirmation(outgoing)
-    twice = guard.screen({"a": "x" * 35}, "shop/x", requests=2)
+    twice = guard.screen({"a": "word " * 10}, "shop/x", requests=2)
     assert not guard.needs_confirmation(twice, margin=40)
     assert guard.needs_confirmation(twice, margin=41)
 

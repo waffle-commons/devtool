@@ -73,6 +73,11 @@ class Route:
         is_forwarded = self.provider.forwards(self.model)
         return OLLAMA_CLOUD if is_forwarded else self.provider.host
 
+    @property
+    def is_auto_routed(self) -> bool:
+        """Whether it is only decided at each request which company runs the model."""
+        return self.provider.is_auto_routed(self.model)
+
 
 def resolve_route(
     purpose: str, config: Config, selections: Sequence[Selection] = ()
@@ -340,10 +345,13 @@ def _merge_options(
 ) -> GenerationOptions:
     """Combine the options field by field. The purpose decides first, then the model."""
     options = config.options.get(purpose, GenerationOptions())
+    builtin = BUILTIN_OPTIONS.get(purpose, GenerationOptions())
+    if not provider.takes_window:
+        builtin = replace(builtin, context_window=None)
     for weaker in (
         config.model_options.get(f"{provider.name}/{model}"),
         provider.options,
-        BUILTIN_OPTIONS.get(purpose),
+        builtin,
     ):
         options = options.with_defaults(weaker or GenerationOptions())
     return options

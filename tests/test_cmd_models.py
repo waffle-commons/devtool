@@ -312,6 +312,24 @@ def test_a_model_in_the_cloud_is_marked(
     assert f"☁ default → {name} · 24 B · secrets ✓" in result.output
 
 
+@pytest.mark.parametrize(
+    ("model", "place"), [("org/x", "☁ auto-routed"), ("org/x:groq", "☁")]
+)
+def test_it_says_when_hugging_face_picks_the_company(
+    ask_model: Any,
+    user_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    place: str,
+) -> None:
+    """Nobody can know then who gets the code, so the user must see it."""
+    monkeypatch.setenv("HF_TOKEN", "a-made-up-token")
+    user_file.write_text("[privacy]\nallow_cloud = true\n")
+    result = ask_model("-m", f"huggingface/{model}")
+    assert result.exit_code == 0
+    assert f"default → huggingface/{model} {place} (-m)" in result.output
+
+
 def test_a_name_is_never_read_as_markup(ask_model: Any) -> None:
     result = ask_model("-m", "ollama/[/x]")
     assert result.exit_code == 0

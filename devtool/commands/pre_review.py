@@ -7,7 +7,7 @@ from rich.console import Console
 
 from ..container import get_generation_service, protect
 from ..utils import git_utils
-from ._llm_helpers import model_label, preflight, render_answer, show_routes
+from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -66,17 +66,6 @@ def pre_review_cmd(
         raise typer.Exit(code=0)
     protect(git_utils.get_branch_files(resolved_branch or "HEAD"))
 
-    if git_utils.is_diff_massive(diff):
-        diff, was_truncated = git_utils.truncate_diff(diff)
-        if was_truncated:
-            console.print(
-                "[bold yellow]Diff truncated before sending (too large for context window).[/bold yellow]\n"
-            )
-        else:
-            console.print(
-                "[bold yellow]WARNING: The diff is quite large. Review may be incomplete.[/bold yellow]\n"
-            )
-
     console.print(
         f"[blue]Requesting AI code review from {model_label('review')}"
         + (" [bold][--fix mode][/bold]" if fix else "")
@@ -90,13 +79,14 @@ def pre_review_cmd(
         query = f"Classes, interfaces, and modules related to: {diff[:500]}"
         rag_context = fetch_rag_context(query, console, label="architectural context")
 
+    diff, rag_context = fit(console, "review", "The diff", diff, rag_context or "")
     texts = {"the diff": diff, "the context from the index": rag_context}
     preflight(console, "review", texts, exact=fix)
     console.print("\n[bold magenta]Code Review Results:[/bold magenta]\n")
 
     events = gen_service.pre_review_stream(
         diff,
-        rag_context=rag_context,
+        rag_context=rag_context or None,
         fix_mode=fix,
     )
     review = render_answer(events, console, "review")

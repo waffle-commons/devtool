@@ -162,12 +162,23 @@ def test_no_foreign_variable_reaches_it(
     program: FakeProgram, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
-    names += ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CONFIG_DIR")
+    names += ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE")
     for name in names:
         monkeypatch.setenv(name, "not-a-real-key")
     _build(program).generate("code", "Be brief.")
     for call in program.calls:
         assert "not-a-real-key" not in str(call)
+
+
+def test_it_uses_the_account_of_this_shell(
+    program: FakeProgram, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever has two accounts keeps each one in a folder, and names it like this."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/home/somebody/.claude-work")
+    _build(program).generate("code", "Be brief.")
+    for call in program.calls:
+        folder = call["environment"]["CLAUDE_CONFIG_DIR"]
+        assert folder == "/home/somebody/.claude-work"
 
 
 @pytest.mark.parametrize(
@@ -278,12 +289,15 @@ def test_a_tool_in_the_answer(program: FakeProgram, kind: str) -> None:
     assert program.is_gone()
 
 
-@pytest.mark.parametrize("lines", [OK[1:], [RESULT]], ids=["answer", "result"])
+@pytest.mark.parametrize("lines", [ANSWER, [RESULT]], ids=["answer", "result"])
 def test_a_program_that_does_not_say_what_it_can_do(
     program: FakeProgram, lines: list[str]
 ) -> None:
+    """It is stopped at its first word, and not only once it is done."""
+    program.does(f"{VERSION}read()\nsay(*{lines!r})\nstall()")
     with pytest.raises(PolicyError, match="does not say which tools it has"):
-        _ask(program, lines)
+        _build(program).generate("code", "Be brief.")
+    assert program.is_gone()
 
 
 # ── Failures ─────────────────────────────────────────────────────────────────

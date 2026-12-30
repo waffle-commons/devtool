@@ -16,10 +16,8 @@ from ..interfaces import AccessMode, GenerationOptions, Locality
 from ..utils.http_transport import classify_host
 from .bridges import BRIDGES, Bridge
 
-# The types that have an adapter: all of them. One that only a later version supports goes
-# into the second list, so that a config written for that version still loads.
-AVAILABLE_TYPES = ("ollama", "openai_compat", "anthropic", "inprocess", *BRIDGES)
-PROVIDER_TYPES = AVAILABLE_TYPES
+# Each type has an adapter in utils/providers.
+PROVIDER_TYPES = ("ollama", "openai_compat", "anthropic", "inprocess", *BRIDGES)
 
 # As a model name: whatever the server serves. Most local servers run a single model.
 SERVED_MODEL = "default"
@@ -111,15 +109,18 @@ class ProviderConfig:
     @property
     def locality(self) -> Locality:
         """Where the code goes. A gateway counts as cloud, because it may forward it."""
-        if (
-            self.bridge
-        ):  # the program is here, but the model is not, whatever is declared
+        if self.bridge:  # the program is here, but its model is not
             return "cloud"
         if self.type == "inprocess":
             return "local"
         if self.declared_locality:
             return self.declared_locality
         return "cloud" if self.gateway else classify_host(self.host)
+
+    @property
+    def takes_window(self) -> bool:
+        """Whether each request says how long its context is. Others decide it once."""
+        return self.type == "ollama"
 
     def forwards(self, model: str) -> bool:
         """Tell whether this server is nearby, and passes the work for *model* on."""
@@ -151,8 +152,6 @@ class ProviderConfig:
     @property
     def problem(self) -> str:
         """Why this provider cannot be used, or an empty string."""
-        if self.type not in AVAILABLE_TYPES:
-            return f"this version of devtool has no support for the type {self.type}."
         if self.bridge:
             return "" if self.accept_terms else self._ask_for_consent(self.bridge)
         if self.type == "inprocess":

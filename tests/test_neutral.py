@@ -35,6 +35,7 @@ EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "qwen3-embedding",
         "for nomic-embed-text, 0.33",
     ),
+    "services/budget.py": ("(Qwen 2.5, Gemma 4 and CodeGemma, measured on",),
     "services/rag_service.py": ("(TEI)",),
     # The old name of `devtool doctor`, which people have in their scripts.
     "main.py": ('app.command("debug-ollama", hidden=True)',),

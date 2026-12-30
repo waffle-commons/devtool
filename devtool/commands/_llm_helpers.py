@@ -11,6 +11,7 @@ from rich.text import Text
 
 from ..container import (
     confirm_egress,
+    get_budget,
     get_config,
     get_egress_guard,
     get_embedding_model,
@@ -18,17 +19,18 @@ from ..container import (
     get_route,
     get_selections,
 )
-from ..errors import ConfigError
+from ..errors import ConfigError, ContextLengthExceededError
 from ..interfaces import Completion, StreamEvent, Usage
+from ..services.budget import INSTRUCTIONS, estimate_tokens, fit_payload
 from ..services.egress_guard import Outgoing
 from ..services.routing import Route, find_unused
 from ..stream import StreamProcessor
 from ..utils import bridge_usage
 from ..view import ReviewRenderer
 from ._errors import show_warning
+from ._options import show_timings
 
 PLACES = {"local": "", "lan": " (network)", "cloud": " ☁"}
-_INSTRUCTIONS = 1200  # tokens: no prompt of devtool adds more to what it is about
 
 
 def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
@@ -52,6 +54,7 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
     for route in routes:
         line = Text(f"{route.purpose} → {route.label}", style="cyan")
         line.append(PLACES[route.locality])
+        line.append(" auto-routed" if route.is_auto_routed else "")
         line.append(f" ({route.origin})", style="dim")
         console.print(line)
     introduce_bridges(routes)
@@ -69,6 +72,54 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
             get_embedding_model()
         else:
             get_language_model(purpose)
+
+
+def fit(
+    console: Console,
+    purpose: str,
+    what: str,
+    *texts: str,
+    whole: Mapping[str, str | None] | None = None,
+) -> list[str]:
+    """Shorten texts so that the model can read them all, and say so.
+
+    Args:
+        console: Where to print.
+        purpose: What the model is asked for.
+        what: The name of the first text, for the message.
+        texts: What will be sent. The first one gets the most room.
+        whole: Texts that go with them and must not be shortened, by name: if a model
+            rewrites a document of which it only saw the start, the rest is lost. If there
+            are several, each has a request of its own.
+
+    Raises:
+        ContextLengthExceededError: If one of those leaves too little room for the rest.
+    """
+    sizes = {name: estimate_tokens(text or "") for name, text in (whole or {}).items()}
+    longest = max(sizes, key=lambda name: sizes[name], default="")
+    taken, needed = sizes.get(longest, 0), sum(map(estimate_tokens, texts))
+    budget = get_budget(purpose, taken + needed)
+    room = budget.room - taken
+    limit = f"a context window of {budget.window:,} tokens"
+    setting = f"context_window under [options.{purpose}]"
+    if needed > room and room < budget.room // 4:
+        route = get_route(purpose)
+        raise ContextLengthExceededError(
+            f"{longest} is too long to be rewritten as a whole: it takes about "
+            f"{taken:,} tokens, and {limit} has room for {budget.room:,} in all.",
+            provider_name=route.provider.name,
+            model=route.model,
+            hint=f"Raise {setting}, use a model with a larger window, or split the file.",
+        )
+    shortened = fit_payload(texts, room)
+    if shortened != [*texts]:
+        sent, length = (sum(map(len, parts)) for parts in (shortened, texts))
+        message = (
+            f"{what} does not fit: {sent:,} of {length:,} characters are sent, because "
+            f"of {limit}. To send more, raise {setting}."
+        )
+        console.print(Text(message, style="bold yellow"))
+    return shortened
 
 
 def introduce_bridges(routes: Iterable[Route]) -> None:
@@ -112,7 +163,7 @@ def preflight(
     guard = get_egress_guard()
     outgoing = guard.screen(texts, route.label, requests=requests, exact=exact)
     console.print(_describe(route, outgoing))
-    if not guard.needs_confirmation(outgoing, _INSTRUCTIONS):
+    if not guard.needs_confirmation(outgoing, INSTRUCTIONS):
         return
     if not _can_ask():
         raise guard.ask_for_consent(outgoing, route.label)
@@ -182,7 +233,10 @@ def wait_for_answer(
 def show_usage(
     console: Console, purpose: str, usage: Usage | None, seconds: float
 ) -> None:
-    """Show how many tokens an answer took, if the provider says so, and how long."""
+    """Show how many tokens an answer took, if the provider says so, and how long.
+
+    With ``--verbose``, the details of each request follow.
+    """
     parts = [get_route(purpose).label]
     if usage:
         parts.append(
@@ -190,6 +244,7 @@ def show_usage(
         )
     parts.append(f"{seconds:.1f}s")
     console.print(Text(" · ".join(parts), style="dim"))
+    show_timings()
 
 
 def _shorten(count: int) -> str:

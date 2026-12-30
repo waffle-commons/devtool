@@ -13,7 +13,7 @@ import pytest
 
 from devtool.config import PURPOSES, Config, Selection, load_config
 from devtool.config.model import BUILTIN_OPTIONS
-from devtool.config.providers import AVAILABLE_TYPES, PRESETS
+from devtool.config.providers import PRESETS
 from devtool.config.schema import SCHEMA, Named, Node, Table
 from devtool.errors import ConfigError, PolicyError
 from devtool.services.routing import check_route, resolve_route
@@ -156,7 +156,6 @@ def test_the_example_lists_the_cloud_providers() -> None:
         name
         for name, preset in PRESETS.items()
         if preset.locality == "cloud" and preset.api_key
-        if preset.type in AVAILABLE_TYPES
     }
     assert set(re.findall(r"[\w-]+", listed)) == known
     [listed] = re.findall(r"^#   on this machine ([\w, -]+)", EXAMPLE, re.M)

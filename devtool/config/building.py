@@ -21,11 +21,11 @@ from .model import (
 from .providers import PRESETS, SERVED_MODEL, ProviderConfig, api_root, expand
 from .schema import PERSONAL, KeyPath, Problem, is_address, is_header_name
 from .secrets import is_key_reference
+from .selections import is_on
 
 OPTION_NAMES = ("max_output_tokens", "context_window", "temperature", "reasoning")
 _CREDENTIALS = ("api_key", "auth_header", "auth_scheme", "extra_headers")
 _FOR_ONE_ADDRESS = (*_CREDENTIALS, "supports", "locality", "allow_insecure_http")
-_OFF = ("", "0", "false", "no", "off")
 
 
 class Merged:
@@ -169,7 +169,7 @@ def _build_privacy(rules: Mapping[str, Any], merged: Merged) -> PrivacyConfig:
     mode, local_only_by = rules.get("mode", "local-first"), ""
     if mode == "local-only":
         local_only_by = merged.origins[("privacy", "mode")].label
-    if os.environ.get("DEVTOOL_LOCAL_ONLY", "").lower() not in _OFF:
+    if is_on("DEVTOOL_LOCAL_ONLY"):
         mode, local_only_by = "local-only", "DEVTOOL_LOCAL_ONLY"
     others = {name: value for name, value in rules.items() if name != "mode"}
     return PrivacyConfig(mode, local_only_by=local_only_by, **others)

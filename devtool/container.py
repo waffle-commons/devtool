@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from .config import Config, ProviderConfig, Selection, load_config
 from .config.files import find_rules
 from .config.model import PrivacyFlags
-from .config.selections import make_selection, read_environment
+from .config.selections import is_on, make_selection, read_environment
 from .errors import ConfigError
 from .interfaces import (
     GenerationOptions,
@@ -25,15 +25,19 @@ from .interfaces import (
 from .utils.path_utils import find_repo_root
 
 if TYPE_CHECKING:
+    from .services.budget import Budget
     from .services.egress_guard import EgressGuard
     from .services.generation_service import GenerationService
     from .services.rag_service import RAGService
     from .services.routing import Route
+    from .services.timing import Timing
     from .utils.http_transport import EgressRecord
     from .utils.providers.inprocess import ModelFiles
 
 _flags = Selection("flags")
 _privacy_flags = PrivacyFlags()
+_is_verbose = False
+_timings: list[tuple["Route", "Timing"]] = []  # of the requests, if someone wants them
 _targets: tuple[Path, ...] = ()  # the places whose privacy rules count
 _used: set[str] = set()  # the purposes whose model was given to a command
 
@@ -44,6 +48,7 @@ def apply_overrides(
     provider: str | None = None,
     profile: str | None = None,
     privacy: PrivacyFlags = PrivacyFlags(),
+    verbose: bool = False,
     target: Path | None = None,
 ) -> None:
     """Take the command line into account. What a later call names wins.
@@ -53,12 +58,13 @@ def apply_overrides(
         provider: Value of ``--provider``.
         profile: Value of ``--profile``.
         privacy: What the options about privacy say.
+        verbose: Value of ``--verbose``.
         target: The file or folder that the command works on, if it takes one.
 
     Raises:
         ConfigError: If the flags make no sense.
     """
-    global _flags, _privacy_flags, _targets
+    global _flags, _privacy_flags, _is_verbose, _targets
     chosen = make_selection("flags", models, provider=provider, profile=profile)
     combined = _privacy_flags.add(privacy)
     if combined.local_only and combined.allow_cloud:
@@ -67,6 +73,7 @@ def apply_overrides(
             hint="Leave one of them out.",
         )
     _privacy_flags = combined
+    _is_verbose = _is_verbose or verbose
     _flags = Selection(
         "flags",
         {**_flags.models, **chosen.models},
@@ -111,8 +118,10 @@ def confirm_egress() -> None:
 
 def reset() -> None:
     """Forget everything, as if devtool had just started."""
-    global _flags, _privacy_flags, _targets
+    global _flags, _privacy_flags, _is_verbose, _targets
     _flags, _privacy_flags, _targets = Selection("flags"), PrivacyFlags(), ()
+    _is_verbose = False
+    _timings.clear()
     _used.clear()
     _forget_all()
 
@@ -178,6 +187,7 @@ def get_language_model(purpose: str = "default") -> ILanguageModel:
     One that runs on another machine only gets what the privacy rules let through.
     """
     from .services.egress_guard import GuardedLanguageModel
+    from .services.timing import TimedLanguageModel
     from .utils.providers import build_language_model
 
     route = get_route(purpose)
@@ -188,11 +198,34 @@ def get_language_model(purpose: str = "default") -> ILanguageModel:
         get_config().request_timeout,
         _log_egress(route),
     )
-    if route.locality == "local":
+    if route.locality != "local":
+        model = GuardedLanguageModel(
+            model, get_egress_guard, route.label, lambda: _check_again(route)
+        )
+    if not (_is_verbose or is_on("DEVTOOL_DEBUG")):
         return model
-    return GuardedLanguageModel(
-        model, get_egress_guard, route.label, lambda: _check_again(route)
-    )
+    return TimedLanguageModel(model, lambda timing: _timings.append((route, timing)))
+
+
+def get_budget(purpose: str, needed: int) -> "Budget":
+    """Return how much text a request for *purpose* may contain.
+
+    Args:
+        purpose: What the model is asked for.
+        needed: The size of what is waiting to be sent, in tokens.
+    """
+    from .services.budget import make_budget
+
+    model = get_language_model(purpose)
+    options = get_route(purpose).options
+    return make_budget(options, lambda: model.info.capabilities.max_context, needed)
+
+
+def take_timings() -> "list[tuple[Route, Timing]]":
+    """Return how the requests since the last call went, if ``--verbose`` is on."""
+    taken = [*_timings]
+    _timings.clear()
+    return taken
 
 
 @lru_cache(maxsize=1)

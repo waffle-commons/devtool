@@ -13,7 +13,7 @@ from ..utils import git_utils
 from ..utils.path_utils import join_source_files, list_source_files
 from ..utils.secrets_scanner import SecretsScanner
 from ._errors import show_error
-from ._llm_helpers import model_label, preflight, render_answer, show_routes
+from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -120,15 +120,7 @@ def sec_audit_cmd(
         )
         raise typer.Exit(code=1)
 
-    # ── 2. Optional size warning ─────────────────────────────────────────────
-    if git_utils.is_diff_massive(code):
-        code, truncated = git_utils.truncate_diff(code)
-        if truncated:
-            console.print(
-                "[bold yellow]Source payload truncated before sending.[/bold yellow]\n"
-            )
-
-    # ── 3. Stream the audit ──────────────────────────────────────────────────
+    # ── 2. Stream the audit ──────────────────────────────────────────────────
     console.print(
         f"[bold blue]Running security audit on {target_label} "
         f"({model_label('review')})"
@@ -144,9 +136,10 @@ def sec_audit_cmd(
             "[dim cyan]Pass 1: Identifying external function calls...[/dim cyan]"
         )
         reason = "No external function calls identified."
-        preflight(console, "fast", {"the code": code})
+        [excerpt] = fit(console, "fast", "The code", code)
+        preflight(console, "fast", {"the code": excerpt})
         try:
-            external_calls = gen_service.identify_external_calls(code)
+            external_calls = gen_service.identify_external_calls(excerpt)
         except DevtoolError as error:  # the audit is still worth running without it
             show_error(error)
             external_calls = []
@@ -188,18 +181,19 @@ def sec_audit_cmd(
                 f"[dim cyan]{reason} Skipping RAG context injection.[/dim cyan]"
             )
 
+    code, rag_context = fit(console, "review", "The code", code, rag_context or "")
     texts = {"the code": code, "the context from the index": rag_context}
     preflight(console, "review", texts, exact=fix)
     console.print("[bold magenta]Security Audit Results:[/bold magenta]\n")
 
     events = gen_service.sec_audit_stream(
         code,
-        rag_context=rag_context,
+        rag_context=rag_context or None,
         fix_mode=fix,
     )
     report = render_answer(events, console, "review")
 
-    # ── 4. Exit-code logic ───────────────────────────────────────────────────
+    # ── 3. Exit-code logic ───────────────────────────────────────────────────
     if _is_clean(report):
         console.print(
             "\n[bold green]Code is secure. No vulnerabilities detected.[/bold green]"

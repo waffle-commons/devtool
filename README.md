@@ -1,115 +1,68 @@
 # devtool
 
-**Local AI DevSecOps Assistant — Zero Data Retention, Full Engineering Power.**
+**AI help for commits, reviews, security audits, tests and documentation, in your terminal. Local first, with the models of your choice.**
 
-`devtool` is a privacy-first, local CLI that brings AI-powered DevSecOps capabilities directly into your terminal. Built for regulated environments (FinTech, LegalTech, Healthcare) where sending code to cloud APIs is not an option, it leverages [Ollama](https://ollama.com) for local LLM inference and [FAISS](https://github.com/facebookresearch/faiss) for semantic code search. **Nothing leaves your machine unless you decide it**: you can add other servers, and cloud providers only work with your explicit consent.
+`devtool` was made for code that must not leave the building (finance, law, healthcare). Without any configuration, everything runs on your machine, with [Ollama](https://ollama.com) for the models and [FAISS](https://github.com/facebookresearch/faiss) for the search in your code. There is no telemetry.
 
----
+It does not depend on one server or one vendor. A task can also run on another machine of your network, in the cloud, or on a subscription that you already have, if you allow it. A guard checks everything that leaves your machine.
 
-## Key Features
-
-| Capability | Description |
+| Command | What it does |
 |---|---|
-| **Zero Data Retention** | By default, all inference runs locally via Ollama. No telemetry, and no cloud call without your explicit consent. |
-| **Shift-Left DevSecOps** | Security audits (OWASP Top 10), code review, and test generation — all before code reaches CI. |
-| **Local RAG** | FAISS-powered vector index of your codebase for context-aware answers and enriched commands. |
-| **Streaming Rich UI** | Real-time token streaming with a polished terminal interface via [Rich](https://github.com/Textualize/rich). |
-| **Multi-Model Routing** | A model for each kind of task (coding, review, fast, embedding), on any server, and one command to switch. |
-| **Per-Task Performance Tuning** | Independent context and output limits per purpose — fast tasks stay fast. |
-| **Interactive Auto-Fix** | `--fix` flag on review and audit commands generates unified diffs and offers interactive patch application. |
-| **Clean DDD Architecture** | Strict separation: `commands/` (thin controllers), `services/` (business logic), `utils/` (infrastructure), `prompts.py` (prompt engineering). |
-
----
-
-## Architecture Overview
-
-```
-devtool/
-├── commands/               # Typer CLI controllers (thin layer, no business logic)
-│   ├── _errors.py          # Shows every expected failure the same way, and exits with 1
-│   ├── _options.py         # -m, --provider and --profile, the same for every command
-│   ├── _llm_helpers.py     # Shows which model is used, and its answer while it streams
-│   ├── _docgen_helpers.py  # Diataxis docgen orchestration
-│   └── _rag_helpers.py     # Shared RAG context injection helper (DRY)
-├── services/               # Domain logic
-│   ├── generation_service.py  # Orchestrates prompts + LLM (SRP)
-│   ├── routing.py             # Decides which model does each task, and whether it may
-│   ├── rag_service.py         # FAISS indexing and semantic search
-│   ├── patch_service.py       # SEARCH/REPLACE patch parsing and application
-│   └── faiss_store.py         # IIndexStore implementation
-├── utils/                  # Infrastructure adapters
-│   ├── providers/             # One adapter per LLM API (ILanguageModel, IEmbeddingModel)
-│   ├── http_transport.py      # Timeouts, retries and typed errors for every adapter
-│   ├── state_store.py         # What `devtool use` remembers
-│   ├── index_files.py         # The indexes on disk, one per embedding model
-│   ├── git_utils.py           # Git subprocess operations
-│   ├── language_utils.py      # Language detection and framework mapping
-│   ├── path_utils.py          # File collection and filtering
-│   └── docgen_utils.py        # Diataxis document types
-├── prompts.py              # ALL prompt templates (single responsibility)
-├── interfaces.py           # Abstract contracts (ILanguageModel, IEmbeddingModel, IIndexStore)
-├── errors.py               # Typed errors, each with a hint for the user
-├── container.py            # Dependency injection wiring
-├── config/                 # Settings: files, presets, project rules, conversion
-├── stream.py               # Token streaming engine (<think> tag parsing)
-├── view.py                 # Rich UI rendering (Live panels)
-└── main.py                 # Typer app entrypoint
-```
-
-**Design principles enforced:**
-
-- **Single Responsibility** — Prompt engineering lives in `prompts.py`, HTTP transport in `http_transport.py`, orchestration in `generation_service.py`. No module does two jobs.
-- **Dependency Inversion** — All commands resolve services through `container.py`. Concrete implementations are injected, never imported directly.
-- **DRY** — Repeated patterns (RAG injection, stream rendering) are extracted into shared helpers.
-
----
-
-## Prerequisites
-
-| Requirement | Version |
-|---|---|
-| Python | >= 3.12 |
-| OS | Linux / WSL2 (macOS supported) |
-| [Ollama](https://ollama.com) | Latest, running locally |
-| [pipx](https://pypa.github.io/pipx/) | For isolated CLI installation |
-
-**Required Ollama models**, when you have no config file:
-
-```bash
-ollama pull gemma4
-ollama pull nomic-embed-text
-```
+| [`commit`](#devtool-commit) | Writes the message of a commit |
+| [`review`](#devtool-review) | Reviews your branch, and can fix what it finds |
+| [`sec-audit`](#devtool-sec-audit) | Looks for security problems (OWASP Top 10) |
+| [`testgen`](#devtool-testgen) | Writes or updates unit tests |
+| [`docgen`](#devtool-docgen) | Writes or updates documentation ([Diátaxis](https://diataxis.fr/)) |
+| [`repo-analysis`](#devtool-repo-analysis) | Describes the architecture of a whole repository |
+| [`index`](#devtool-index), [`ask`](#devtool-ask) | Searches your code by meaning, and answers questions about it |
+| [`mock-data`](#devtool-mock-data) | Invents data for a database schema |
+| [`anonymize`](#devtool-anonymize) | Replaces names, addresses and secrets in files. Needs no model |
+| [`use`](#switching-models), [`models`](#devtool-models), [`providers`](#devtool-providers) | Choose models, list them, and find and test the servers that run them |
+| [`config`](#devtool-config), [`doctor`](#devtool-doctor) | Show the settings in effect, and check that everything works |
 
 ---
 
 ## Installation
 
-### Via pipx (recommended)
+You need Python 3.12 or later, [pipx](https://pipx.pypa.io/), and macOS or Linux (on Windows: WSL2).
 
 ```bash
-git clone <repository-url> && cd devtool
-make install-global
+git clone https://github.com/waffle-commons/devtool && cd devtool
+make install-global        # makes `devtool` available everywhere
+devtool --install-completion   # optional: completes commands and models with the Tab key
 ```
 
-This runs `pipx install . --force` and makes `devtool` available globally.
+Do not install `devtool` from PyPI: the package with this name there is another project.
 
-### Development mode
+Without a config file, devtool uses these models of Ollama:
 
 ```bash
-make dev    # creates .venv, with devtool and the test tools
+ollama pull gemma4
+ollama pull nomic-embed-text   # only for `index`, `ask` and `--use-rag`
+devtool doctor                 # is everything there?
 ```
 
-### Verify installation
+You run something else than Ollama? `devtool providers discover` finds the usual servers on your machine, and `--write` adds them to your config.
 
-```bash
-devtool debug-ollama
-```
+---
+
+## Where models can run
+
+| Where | Provider | What it needs |
+|---|---|---|
+| **This machine** | `ollama` | Nothing: this is what devtool uses by itself |
+| | `llamacpp`, `lmstudio`, `vllm`, `mlx`, `localai`, `jan`, and others with an API like the one of OpenAI | The server has to run |
+| **Your network** | Any of them on another machine | Its address in your config |
+| **The cloud** | `anthropic`, `openai`, `gemini`, `huggingface`, `mistral`, `groq`, `openrouter`, `deepseek`, `xai`, and others | A key in its usual variable, such as `ANTHROPIC_API_KEY`, and your consent |
+| **A subscription** | `claude_code`, `antigravity` | The official program of the vendor with your login, a few lines in your config, and your consent |
+
+The names in this table work as they are: `devtool review -m llamacpp/default` needs no config. `devtool providers list --all` shows all of them.
 
 ---
 
 ## Configuration
 
-No file is needed: without one, devtool uses Ollama on this machine, with `gemma4` for every task and `nomic-embed-text` for the index. To choose other models, copy the example, which describes every setting:
+No file is needed. To choose other models, copy the example, which describes every setting:
 
 ```bash
 cp .devtool.toml.example ~/.devtool.toml
@@ -133,7 +86,7 @@ embedding = "nomic-embed-text:latest"  # index, ask, --use-rag
 
 ### Other servers
 
-A provider is a place where models run. Two types are available: `ollama`, and `openai_compat` for everything that has an OpenAI-compatible API (llama.cpp, vLLM, LM Studio, Hugging Face, and most cloud vendors).
+A provider is a place where models run. devtool knows many by name. For all others, its type says which API it has: `ollama`, `openai_compat`, or `anthropic`.
 
 ```toml
 [providers.gpu]                        # another machine of your network
@@ -153,7 +106,23 @@ review = "gpu"                         # reviews run there, the rest stays on Ol
 
 A server that has a name, such as `gpu-box`, counts as cloud too, because a name does not say where it leads. If it is yours, add `locality = "lan"` to its table.
 
+On Hugging Face, another company runs the model, and Hugging Face picks one for each request. devtool then shows `auto-routed`. To decide yourself who gets your code, add the name: `openai/gpt-oss-120b:groq`.
+
 To refuse every other machine, even those of your network, set `mode = "local-only"` under `[privacy]`, or `DEVTOOL_LOCAL_ONLY=1` for one shell, or add `--local-only` for one run.
+
+The example also has the lines for Azure, for servers that want their key in another header, and for a small embedding model that devtool runs itself, without any server.
+
+`reasoning` under `[options.<purpose>]` says how much a model reasons before it answers: `off`, `low`, `medium`, `high` or `max`. A model that cannot do that ignores it. `max_output_tokens` includes the reasoning.
+
+### Claude through its API
+
+Put your key in `ANTHROPIC_API_KEY` and allow the cloud. `devtool review -m anthropic` then asks Claude Sonnet, and `devtool commit -m anthropic` asks Claude Haiku. Any other model works by its name, such as `-m anthropic/claude-opus-5-6`.
+
+### Claude Code and Antigravity
+
+If you have one of these programs, devtool can ask it, and the work counts on the plan of your account. This is experimental, and needs macOS or Linux.
+
+Read the terms first ([Claude Code](https://code.claude.com/docs/en/legal-and-compliance), [Antigravity](https://antigravity.google/terms)). Then copy the lines from the example to your own file, with `accept_terms = true`, and allow the cloud. devtool starts the program as it is, in an empty folder and without its tools, and gives it only the text. It never sees how you sign in. Such a plan has limits, so small tasks like commit messages are better done by a model on your machine.
 
 ### What leaves your machine
 
@@ -219,31 +188,43 @@ If both files decide the same thing, the one of the project wins, unless you nam
 
 ### Files from an older version
 
-They still work. `devtool config migrate` converts them and keeps your version in `~/.devtool/backups`; add `--dry-run` to see the result first. If the new format cannot say the same, it changes nothing and names the line to correct. Three things are different:
+They still work. `devtool config migrate` converts them and keeps your version in `~/.devtool/backups`; add `--dry-run` to see the result first. If the new format cannot say the same, it changes nothing and names the line to correct. Four things are different:
 
+- **An index has to be built again:** run `devtool index` once in each project. Until then, `ask` and `--use-rag` tell you so.
 - Your own file and the one of the project are now combined. Before, the second replaced the first.
 - A mistake in a file stops devtool with the line to correct, instead of being ignored.
 - If your own file already uses a cloud provider, it goes on working, and its converted version says `allow_cloud = true`.
 
 ---
 
-## Commands Reference
+## Commands
+
+Every command has `--help`. Those that ask a model also take these options, before or after their name:
+
+| Option | Description |
+|---|---|
+| `-m`, `--model` | The model for this run, or `PURPOSE=MODEL` for one purpose. Can be repeated |
+| `--provider`, `--profile` | The provider, or the mix of models, for this run |
+| `--local-only`, `--allow-cloud` | Refuse every other machine, or allow the cloud |
+| `--anonymize` | Replace names in what is sent |
+| `--yes` | Send a large text without asking |
+| `--verbose` | Show for each request where it went, when the first word came, and how long it took. `DEVTOOL_DEBUG=1` does the same |
+
+If something fails, the exit code is `1`, and the message says what you can do.
 
 ### `devtool commit`
 
-Stage all changes of the current folder (`git add .`), generate a [Conventional Commits](https://www.conventionalcommits.org/) message for them, and commit if you agree.
+Stages all changes of the current folder (`git add .`), writes a [Conventional Commits](https://www.conventionalcommits.org/) message for them, and commits if you agree.
 
 ```bash
 devtool commit
 ```
 
-Files that must stay out of the commit belong in `.gitignore`: what you left unstaged is added as well. Uses the `fast` model with minimal context window for speed.
-
----
+Files that must stay out of the commit belong in `.gitignore`: what you left unstaged is added as well.
 
 ### `devtool review`
 
-Analyze the current branch against a target branch for code smells, SOLID violations, and quality issues.
+Compares the current branch with another one, and looks for bugs, design problems and poor quality.
 
 ```bash
 devtool review --compare main
@@ -251,17 +232,15 @@ devtool review --compare develop --use-rag
 devtool review --compare main --fix
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--compare`, `-c` | Target branch to diff against (auto-infers if omitted) |
-| `--use-rag` | Enrich analysis with RAG context from the indexed codebase |
-| `--fix` | Generate unified diffs and offer interactive patch application |
-
----
+| `--compare`, `-c` | The branch to compare with. Without it, devtool finds the main branch |
+| `--use-rag` | Also gives the model related code from the index |
+| `--fix` | Proposes changes, and applies those that you accept |
 
 ### `devtool sec-audit`
 
-Run an OWASP Top 10-focused security audit on a file, directory, or staged diff.
+Looks for security problems in a file, a folder, or what you have staged.
 
 ```bash
 devtool sec-audit src/auth/
@@ -269,19 +248,17 @@ devtool sec-audit --staged
 devtool sec-audit src/api.py --use-rag --fix
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--staged` | Audit the current staged git diff |
-| `--use-rag` | Enrich with cross-file caller context for source-to-sink analysis |
-| `--fix` | Interactive patch application for findings |
+| `--staged` | Audits the staged changes |
+| `--use-rag` | Also follows the calls into other files, with the index |
+| `--fix` | Proposes changes, and applies those that you accept |
 
-Returns non-zero exit codes for CI integration.
-
----
+The exit code is not `0` if there are findings, so that a CI job can stop.
 
 ### `devtool testgen`
 
-Generate or update unit tests for a specific file (or batch process modified files).
+Writes or updates the unit tests of a file, or of all files that you have changed.
 
 ```bash
 devtool testgen src/services/auth_service.py
@@ -289,54 +266,44 @@ devtool testgen src/services/auth_service.py --framework pytest
 devtool testgen --use-rag
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--framework` | Test framework to target (e.g., `pytest`, `jest`, `phpunit`) |
-| `--use-rag` | Use RAG context for better dependency mocking |
+| `--framework` | The test framework, such as `pytest`, `jest` or `phpunit` |
+| `--use-rag` | Also gives the model the code that the file depends on |
 
-In batch mode, a file that fails does not stop the others, but the exit code is then `1`. A failure that every file would have, such as a server that is down, stops the batch at once.
-
----
+A file that fails does not stop the others, but the exit code is then `1`. A failure that every file would have, such as a server that is down, stops at once.
 
 ### `devtool docgen`
 
-Generate [Diataxis](https://diataxis.fr/)-structured Markdown documentation from source code.
+Writes or updates documentation in Markdown, in the four kinds of Diátaxis.
 
 ```bash
 devtool docgen src/services/rag_service.py --type reference
 devtool docgen src/commands/ --type howto --output-dir ./docs
-devtool docgen --type tutorial --context "Onboarding new developers"
-devtool docgen src/  # Complete Mode: generates all 4 quadrants
+devtool docgen --type tutorial --context "For new developers"
+devtool docgen src/          # all four kinds, one after the other
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--type` | Diataxis quadrant: `tutorial`, `howto`, `reference`, `explanation` |
-| `--output-dir` | Output directory (default: `./docs`) |
-| `--context` | Additional context to guide generation |
-
-Omit `--type` to run **Complete Mode** (all four quadrants generated sequentially). A quadrant that fails does not stop the others, but the exit code is then `1`. A failure that all of them would have, such as a server that is down, stops the run at once.
-
----
+| `--type` | `tutorial`, `howto`, `reference` or `explanation` |
+| `--output-dir` | Where to write (default: `./docs`) |
+| `--context` | What the model should know about the readers or the project |
 
 ### `devtool repo-analysis`
 
-Run a holistic architectural audit of the entire repository using Map-Reduce analysis.
+Summarizes every file of a repository, then writes a report about its architecture.
 
 ```bash
 devtool repo-analysis
 devtool repo-analysis ./src --use-rag
 ```
 
-| Flag | Description |
-|---|---|
-| `--use-rag` | Use FAISS index for accelerated analysis (skips per-file summarization) |
-
----
+`--use-rag` takes samples from the index instead of reading every file, which is much faster.
 
 ### `devtool index`
 
-Build (or rebuild) a local FAISS vector index of the codebase for RAG queries.
+Builds the index of your code that `ask` and `--use-rag` search. It stays in `.devtool/` in the folder: add that to your `.gitignore`.
 
 ```bash
 devtool index .
@@ -344,49 +311,65 @@ devtool index . --update
 devtool index --list
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--update`, `-u` | Incrementally update the existing index (only re-embed changed files) |
-| `--list`, `-l` | List the indexes of this folder, and mark the one in use: there is one for each embedding model (and `index_backend`) |
-
-With a model on another machine, `ask` and `--use-rag` only send text that the files still contain, and say when the index needs an update.
-
----
+| `--update`, `-u` | Only reads the files that have changed |
+| `--list`, `-l` | Lists the indexes of this folder, and marks the one in use: there is one for each embedding model (and `index_backend`) |
 
 ### `devtool ask`
 
-Ask a semantic question against the indexed codebase.
+Answers a question about your code.
 
 ```bash
 devtool ask "How is authentication handled?"
 devtool ask "Where are database migrations defined?" --top-k 10
 ```
 
-| Flag | Description |
+| Option | Description |
 |---|---|
-| `--top-k`, `-k` | Number of relevant chunks to retrieve (default: 5) |
-| `--dir`, `-d` | Folder whose index is searched (default: `.`) |
-| `--threshold` | How far a chunk may be from the question (default: `1.0`). Raise it if nothing is found: the message says to what |
+| `--top-k`, `-k` | How many pieces of code to use (default: 5) |
+| `--dir`, `-d` | The folder whose index is searched (default: `.`) |
+| `--threshold` | How far a piece of code may be from the question: 1 minus the similarity (default: 0.7). Raise it if nothing is found: the message says to what. Lower it if the answers are about something else |
 
----
+With a model on another machine, `ask` and `--use-rag` only send text that the files still contain, and say when the index needs an update. An index that somebody else made is not used, because its text could say anything.
+
+### `devtool mock-data`
+
+Invents rows for a schema in SQL or JSON. They are made up, and fit together.
+
+```bash
+devtool mock-data schema.sql --rows 100 --output data.sql
+```
+
+### `devtool anonymize`
+
+Shows files with placeholders in the place of e-mail addresses, domains, secrets and the terms in `~/.devtool-dictionary.toml`, or writes them to another file.
+
+```bash
+devtool anonymize src/payment.py --export /tmp/payment.py
+```
 
 ### `devtool use`
 
-Choose the models to use from now on, or show those in use. See [Switching models](#switching-models).
+Chooses the models to use from now on, or shows those in use. See [Switching models](#switching-models).
+
+### `devtool models`
 
 ```bash
-devtool use
-devtool use gpu
-devtool use review=gpu --here
-devtool use --reset
+devtool models                   # what your providers have, and what it is used for
+devtool models gpu --refresh     # ask one of them again
+devtool models fetch bge         # download the model that devtool runs itself
 ```
 
-| Flag | Description |
-|---|---|
-| `--here` | Only in this git repository, instead of everywhere |
-| `--reset` | Forget the choice: the config decides again |
+The list is also what the Tab key proposes after `-m`.
 
----
+### `devtool providers`
+
+```bash
+devtool providers list           # where models can run, and what is missing. --all: every known name
+devtool providers test gpu       # is it there, is the key right, does it answer?
+devtool providers discover       # which servers run on this machine? --write: add them to your config
+```
 
 ### `devtool config`
 
@@ -399,76 +382,38 @@ devtool config trust --revoke     # take that back
 
 Keys and passwords are never shown. If the file of a project changes, devtool asks again.
 
----
+### `devtool doctor`
 
-### `devtool debug-ollama`
-
-Diagnose the Ollama connection and verify that **all configured models** are available.
-
-```bash
-devtool debug-ollama
-```
-
-Checks every Ollama server that your settings lead to, and reports missing models with the exact `ollama pull` commands needed, server by server.
+Checks the settings, the privacy rules, the model of each purpose, the servers, the memory that the models need, and the index of the current folder. Each line that is not right says what to do. The exit code is `1` if something does not work.
 
 ---
 
-## Performance Tuning Guide
+## If it is slow
 
-If `devtool` feels slow, here are the levers to pull (in order of impact):
+In the order of their effect, for models on your own machine:
 
-1. **Reduce `context_window`** (under `[options.<purpose>]`) — The biggest factor. A 16K context allocates ~2GB VRAM on load. Use 4096 for commit, 8192 for code tasks.
+1. **A smaller `context_window`** under `[options.<purpose>]`. A longer one takes more memory: 4096 is enough for commits, 8192 for most files.
+2. **One model for several purposes.** Changing the model means loading another one, which takes 5 to 30 seconds. `devtool use gemma4:latest` does everything with one.
+3. **`keep_alive = "10m"`** under `[providers.ollama]` keeps the model loaded between two commands.
+4. **A lower `max_output_tokens`** under `[options.<purpose>]`.
+5. **A small model for `fast`**, such as `qwen3:0.6b`, for the messages of commits.
 
-2. **Set `keep_alive = "10m"`** (under `[providers.ollama]`) — Prevents Ollama from unloading models between commands (its own default is 5 min).
-
-3. **Use the same model for multiple purposes** — Every model swap triggers a full unload/reload cycle (5-30s). `devtool use gemma4:latest` does everything with one model.
-
-4. **Cap `max_output_tokens`** (under `[options.<purpose>]`) — Without a limit, models can generate thousands of tokens. `512` for commits, `4096` for reviews.
-
-5. **Use smaller models for fast tasks** — `qwen3:0.6b` generates commit messages in 2-3s vs 15-20s for larger models.
-
----
-
-## Roadmap — Alpha 2 (May–June 2026)
-
-| Phase | Theme | Key Deliverables |
-|---|---|---|
-| **0** | Audit Remediation | DI container, extracted prompts, thin controllers, security hardening |
-| **1** | Unbreakable Foundations | Full test suite (>80% coverage), multi-model routing |
-| **2** | Contextual Intelligence | AST semantic chunking via tree-sitter, cross-command RAG |
-| **3** | Active Engineering | Interactive auto-fix with unified diff parsing |
-
-### Upcoming Highlights
-
-- **AST Semantic Chunking (RFC 010)** — Replace naive line-based chunking with tree-sitter AST parsing for PHP, C#, and Python, producing semantically meaningful index entries.
-- **Multi-Model Routing (RFC 012)** — Automatically dispatch tasks to the optimal local model based on task type.
-- **Cross-Command RAG (RFC 009)** — Every analysis command (`review`, `sec-audit`, `testgen`) can pull relevant codebase context via `--use-rag`.
-- **Interactive Auto-Fix (RFC 011)** — `--fix` flag generates patches and presents an interactive TUI for applying, skipping, or editing each hunk.
+`--verbose` shows where the time goes.
 
 ---
 
 ## Development
 
 ```bash
-make lint        # Format with isort and Black, then check with Ruff
-make test        # Run the tests, with a coverage report
+make dev         # creates .venv, with devtool and the test tools
+make test        # runs the tests, with a coverage report. They need no model and no network
+make lint        # formats with isort and Black, then checks with Ruff
 ```
 
----
+The code has three layers: `commands/` for the terminal, `services/` for what the tool does, and `utils/` for servers, git and files. `container.py` connects them. [How devtool talks to models](./DEVTOOL_LLM_ARCHITECTURE.md) explains the way of a request, the privacy guard, and how to add a provider. What has changed is in the [changelog](./CHANGELOG.md).
+
+Contributions are welcome. For a large change, open an issue first. Please run `make lint` and `make test`, and add tests for what is new.
 
 ## License
 
-See [LICENSE](./LICENSE) for details.
-
----
-
-## Contributing
-
-Contributions are welcome. Please:
-
-1. Fork the repository and create a feature branch.
-2. Follow the existing code style (`make lint`).
-3. Add tests for new functionality.
-4. Reference the relevant RFC from `specs/RFCs/` in your PR description.
-
-For major changes, open an issue first to discuss the approach.
+See [LICENSE](./LICENSE).

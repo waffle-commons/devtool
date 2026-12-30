@@ -10,12 +10,14 @@ from .commands._options import (
     ModelOption,
     ProfileOption,
     ProviderOption,
+    VerboseOption,
     YesOption,
 )
 from .config.model import PrivacyFlags
 
 app = typer.Typer(
-    help="devtool - A privacy-first, local DevSecOps CLI tool",
+    help="AI help for commits, reviews, security audits, tests and documentation. Local "
+    "first, with the models of your choice.",
     no_args_is_help=True,
     # A crash report must not contain a key. Older versions of Typer show variables.
     pretty_exceptions_show_locals=False,
@@ -36,17 +38,20 @@ def main(
     allow_cloud: AllowCloudOption = False,
     anonymize: AnonymizeOption = False,
     yes: YesOption = False,
+    verbose: VerboseOption = False,
 ) -> None:
-    """
-    devtool - local DevSecOps CLI
-    """
+    """Read the options in front of the command."""
     container.reset()
     privacy = PrivacyFlags(local_only, allow_cloud, anonymize, yes)
     container.apply_overrides(
-        models=model or (), provider=provider, profile=profile, privacy=privacy
+        models=model or (),
+        provider=provider,
+        profile=profile,
+        privacy=privacy,
+        verbose=verbose,
     )
     command = context.invoked_subcommand
-    is_used = model or provider or profile or privacy != PrivacyFlags()
+    is_used = model or provider or profile or verbose or privacy != PrivacyFlags()
     if is_used and command in WITHOUT_MODELS:
         show_warning(
             f"The options in front of {command} change nothing: it asks no model."

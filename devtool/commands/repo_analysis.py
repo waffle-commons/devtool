@@ -16,12 +16,19 @@ from rich.progress import (
 )
 from rich.text import Text
 
-from ..container import get_generation_service, get_rag_service, get_route, protect
+from ..container import (
+    get_budget,
+    get_generation_service,
+    get_rag_service,
+    protect,
+)
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..interfaces import Usage
+from ..services.budget import shorten
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
 from ._llm_helpers import (
+    fit,
     preflight,
     render_answer,
     show_routes,
@@ -32,6 +39,23 @@ from ._options import uses_models
 from ._rag_helpers import index_command, warn_about_outdated
 
 console = Console()
+
+
+def _shorten_files(contents: dict[str, str]) -> dict[str, str]:
+    """Shorten the files that the model cannot read as a whole, and say so."""
+    longest = max(map(len, contents.values()), default=0)
+    budget = get_budget("fast", longest)  # a token has at least one character
+    fitting = {name: shorten(text, budget.room) for name, text in contents.items()}
+    cut = sum(fitting[name] != text for name, text in contents.items())
+    if cut:
+        message = (
+            f"{cut} of {len(contents)} files take more than {budget.room:,} tokens: "
+            "only their start is read, because of a context window of "
+            f"{budget.window:,} tokens. To send more, raise context_window under "
+            "[options.fast]."
+        )
+        console.print(Text(message, style="bold yellow"))
+    return fitting
 
 
 @uses_models(target="target_dir")
@@ -159,10 +183,9 @@ def repo_analysis_cmd(
                     f"[yellow]Warning: Could not read {rel_path}: {e}[/yellow]"
                 )
                 continue
-            if len(content) > 30000:
-                content = content[:30000] + "\n...[truncated]"
             if content.strip():
                 contents[rel_path] = content
+        contents = _shorten_files(contents)
         preflight(console, "fast", contents)
 
         file_summaries: list[str] = []
@@ -223,20 +246,9 @@ def repo_analysis_cmd(
         "\n[bold magenta]Generating Global Architecture Report...[/bold magenta]\n"
     )
 
-    # Safety: truncate to stay within the context window
-    context_window = get_route("default").options.context_window or 8192
-    max_prompt_chars = context_window * 3  # ~3 chars per token as heuristic
-    combined_len = len(tree_structure) + len(all_summaries)
-    if combined_len > max_prompt_chars:
-        budget_tree = min(len(tree_structure), max_prompt_chars // 4)
-        budget_summaries = max_prompt_chars - budget_tree
-        tree_structure = tree_structure[:budget_tree] + "\n...[truncated]"
-        all_summaries = all_summaries[:budget_summaries] + "\n...[truncated]"
-        console.print(
-            f"[bold yellow]Payload truncated to ~{max_prompt_chars} chars to fit context window "
-            f"({context_window} tokens).[/bold yellow]\n"
-        )
-
+    all_summaries, tree_structure = fit(
+        console, "default", "The analysis", all_summaries, tree_structure
+    )
     texts = {"the list of files": tree_structure, "the summaries": all_summaries}
     preflight(console, "default", texts)
     events = gen_service.repo_architect_stream(

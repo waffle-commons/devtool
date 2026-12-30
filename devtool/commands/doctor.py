@@ -29,11 +29,11 @@ from ..utils.machine import total_memory
 from ..utils.path_utils import short_path
 from ..utils.providers.catalog import ListedModel, find_model
 from ._checks import (
-    PLACES,
     ask_for_models,
     find_obstacle,
     list_own,
     list_used,
+    name_place,
     show_finding,
 )
 from ._errors import show_warning
@@ -110,8 +110,8 @@ class _Checkup:
                 route = container.find_route(purpose)
                 self._routes.append(route)
                 check_route(route, self._config)
-                details = f"{PLACES[route.locality]}, {route.origin}"
-                finding = Finding("good", f"{route.label} ({details})")
+                place = name_place(route)
+                finding = Finding("good", f"{route.label} ({place}, {route.origin})")
             except DevtoolError as error:
                 finding = Finding.from_error(error)
             findings.setdefault(finding, []).append(purpose)

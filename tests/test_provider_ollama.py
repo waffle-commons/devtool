@@ -61,6 +61,7 @@ class TestRequest:
                 {"role": "user", "content": "hello"},
             ],
             "stream": True,
+            "truncate": False,
             "options": {"num_ctx": 4000, "num_predict": 500},
             "keep_alive": "7m",
         }
@@ -164,6 +165,16 @@ class TestAnswer:
         with pytest.raises(ProviderResponseError, match="model runner has stopped"):
             next(events)
         assert len(adapter.sent) == 1
+
+    @pytest.mark.parametrize("stream", [True, False])
+    def test_a_text_that_is_too_long_is_not_cut_silently(self, stream):
+        """That is what Ollama does unless it is told not to."""
+        too_long = {"error": "the input length exceeds the context length"}
+        llm, adapter = model(reply(400, too_long))
+        with pytest.raises(ContextLengthExceededError) as caught:
+            send(llm, ASK, stream)
+        assert adapter.payload()["truncate"] is False
+        assert "context_window under [options.<purpose>]" in caught.value.hint
 
     @pytest.mark.parametrize("stream", [True, False])
     def test_a_missing_model_comes_with_the_pull_command(self, stream):

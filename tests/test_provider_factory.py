@@ -58,6 +58,7 @@ def test_a_model_of_ollama(server: ScriptedAdapter) -> None:
             {"role": "user", "content": "question"},
         ],
         "stream": False,
+        "truncate": False,
         "options": {"num_ctx": 4096, "num_predict": 100},
         "keep_alive": "7m",
     }
@@ -332,7 +333,6 @@ def test_list_models_gives_up_quickly(
 @pytest.mark.parametrize(
     ("provider", "message"),
     [
-        (_change(WORK, type="later"), "no support for the type later"),
         (PRESETS["foundry-local"], "it needs a base_url"),
         (_change(WORK, base_url="ENV:WORK_URL"), "the variable WORK_URL"),
     ],

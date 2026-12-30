@@ -7,6 +7,7 @@ from typing import Any, Iterator, Sequence
 
 from ...config.providers import PRESETS
 from ...errors import (
+    ContextLengthExceededError,
     InvalidRequestError,
     ModelNotFoundError,
     ProviderError,
@@ -40,6 +41,9 @@ def pull_command(address: str, model: str) -> str:
     if address == PRESETS["ollama"].base_url:  # the one that Ollama itself assumes
         return command
     return f"OLLAMA_HOST={shlex.quote(address)} {command}"
+
+
+_WINDOW_HINT = "Raise context_window under [options.<purpose>], or send less code."
 
 
 class OllamaLanguageModel(ILanguageModel):
@@ -100,6 +104,9 @@ class OllamaLanguageModel(ILanguageModel):
                 self._can_think = False
                 del payload["think"]
                 yield from self._send(payload)
+            except ContextLengthExceededError as error:
+                error.hint = _WINDOW_HINT
+                raise
 
     def _send(self, payload: dict[str, Any]) -> Iterator[StreamEvent]:
         if payload["stream"]:
@@ -122,6 +129,7 @@ class OllamaLanguageModel(ILanguageModel):
             "model": self.info.model,
             "messages": turns,
             "stream": stream,
+            "truncate": False,  # else it drops the beginning of a long text, and is silent
             "options": {**settings, **options.extra},
             **given(
                 keep_alive=self._keep_alive, think=self._choose_think(options.reasoning)

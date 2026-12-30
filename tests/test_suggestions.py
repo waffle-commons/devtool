@@ -47,7 +47,8 @@ def test_the_closest_model_of_the_server_is_suggested(
 ) -> None:
     result = ask("box/coder-3b")
     assert result.exit_code == 1
-    assert "→ Did you mean org/coder-30b? Check the model name" in flat(result.stderr)
+    hint = "→ Did you mean org/coder-30b? If not: Check the model name"
+    assert hint in flat(result.stderr)
     assert [sent.url for sent, _ in server.sent] == [
         "http://localhost:9000/v1/chat/completions",
         "http://localhost:9000/v1/models",
