@@ -22,6 +22,9 @@ from ..prompts import (
     summarize_file_prompt,
 )
 
+# The smallest question, for a test of a provider.
+TEST_QUESTION = "Reply with OK."
+
 
 class GenerationService:
     """Builds the prompt of each devtool task and sends it to the right model.
@@ -163,6 +166,12 @@ class GenerationService:
         """
         known = purpose if purpose in GENERATION_PURPOSES else "default"
         return self._complete(known, system, prompt)
+
+    # ── Tests of a provider ──────────────────────────────────────────────
+
+    def try_out(self, purpose: str) -> Iterator[StreamEvent]:
+        """Stream a tiny answer, which shows whether a model works and what it sends."""
+        return self._stream(purpose, "You are a helpful assistant.", TEST_QUESTION)
 
     # ── Model calls ──────────────────────────────────────────────────────
 

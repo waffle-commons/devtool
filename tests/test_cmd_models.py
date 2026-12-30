@@ -166,11 +166,13 @@ def test_options_in_front_of_a_command_that_asks_no_model(
 
 def test_every_other_command_has_these_options() -> None:
     commands = typer.main.get_command(app).commands
+    commands |= {"providers": commands["providers"].commands["test"]}
     with_options = {
         name
         for name, command in commands.items()
         if {"model", "provider", "profile"} <= {p.name for p in command.params}
     }
+    # "models" asks no model, but in front of it these options change what it marks.
     assert set(commands) - with_options == {*WITHOUT_MODELS, "models", "use"}
 
 

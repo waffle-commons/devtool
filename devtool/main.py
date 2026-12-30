@@ -57,9 +57,10 @@ from .commands.commit import commit_cmd  # noqa: E402
 
 app.command("commit")(commit_cmd)
 
-from .commands.debug_ollama import debug_ollama_cmd  # noqa: E402
+from .commands.doctor import doctor_cmd, replaced_cmd  # noqa: E402
 
-app.command("debug-ollama")(debug_ollama_cmd)
+app.command("doctor")(doctor_cmd)
+app.command("debug-ollama", hidden=True)(replaced_cmd)
 
 from .commands.pre_review import pre_review_cmd  # noqa: E402
 
@@ -101,6 +102,10 @@ app.command("use")(use_cmd)
 from .commands.config import app as config_app  # noqa: E402
 
 app.add_typer(config_app, name="config")
+
+from .commands.providers import app as providers_app  # noqa: E402
+
+app.add_typer(providers_app, name="providers")
 
 from .commands.models import app as models_app  # noqa: E402
 

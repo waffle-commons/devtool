@@ -12,7 +12,7 @@ from typing import Iterable, Mapping, get_args
 from urllib.parse import urlsplit
 
 from ..errors import ConfigError
-from ..interfaces import GenerationOptions, Locality
+from ..interfaces import AccessMode, GenerationOptions, Locality
 from ..utils.http_transport import classify_host
 from .bridges import BRIDGES, Bridge
 
@@ -140,6 +140,13 @@ class ProviderConfig:
         if self.bridge or self.declared_locality or self.locality != "cloud":
             return False
         return self.gateway or self.host not in {"", *_VENDOR_HOSTS}
+
+    @property
+    def access_mode(self) -> AccessMode:
+        """How the work is paid for. On one's own machines, it costs nothing."""
+        if self.bridge:
+            return "subscription"
+        return "api" if self.locality == "cloud" else "local"
 
     @property
     def problem(self) -> str:

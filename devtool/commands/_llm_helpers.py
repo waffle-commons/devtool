@@ -54,7 +54,7 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
         line.append(PLACES[route.locality])
         line.append(f" ({route.origin})", style="dim")
         console.print(line)
-    _introduce_bridges(routes)
+    introduce_bridges(routes)
     if exact and get_config().privacy.anonymize:
         leaving = [route.label for route in routes if route.locality != "local"]
         if leaving:
@@ -71,7 +71,7 @@ def show_routes(console: Console, *purposes: str, exact: bool = False) -> None:
             get_language_model(purpose)
 
 
-def _introduce_bridges(routes: Iterable[Route]) -> None:
+def introduce_bridges(routes: Iterable[Route]) -> None:
     """Explain, the first time, what a program that works on a plan of the user means."""
     bridge_usage.listen(show_warning)
     for route in routes:

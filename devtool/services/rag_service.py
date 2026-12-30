@@ -1,6 +1,6 @@
 """Local RAG service: index source files and search by semantic similarity.
 
-Depends on IEmbeddingModel and IIndexStore — no direct FAISS or Ollama imports.
+Depends on IEmbeddingModel and IIndexStore — no direct FAISS or adapter imports.
 """
 
 import math

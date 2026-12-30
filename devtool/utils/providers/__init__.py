@@ -120,6 +120,22 @@ def list_models(
     return OpenAICompatLanguageModel(http, "").list_models()
 
 
+def check_settings(provider: ProviderConfig) -> None:
+    """Make sure that nothing is missing to ask *provider*. This sends nothing.
+
+    A program tells its version, but not whether the user has signed in.
+
+    Raises:
+        DevtoolError: If the provider cannot be used.
+    """
+    provider.check()
+    if provider.bridge:
+        options, limit = GenerationOptions(), _LIST_MODELS_TIMEOUT
+        _build_bridge(provider, "", options, limit, None).check_version()
+    elif provider.base_url:
+        _connect(provider, "", _LIST_MODELS_TIMEOUT, None).close()
+
+
 def _served_model(
     provider: ProviderConfig, model: str, on_egress: OnEgress | None
 ) -> str:
