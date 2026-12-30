@@ -220,8 +220,9 @@ def test_converting_my_file(user_file: Path) -> None:
     result = _config("migrate")
     assert result.exit_code == 0
     assert "✓ ~/.devtool.toml is converted." in result.stdout
-    assert "is in ~/.devtool.toml.bak." in result.stdout
-    assert user_file.with_name(".devtool.toml.bak").read_text() == OLD
+    assert "with its comments, is in ~/.devtool/backups/" in result.stdout
+    [backup] = (Path.home() / ".devtool" / "backups").iterdir()
+    assert backup.read_text() == OLD
     assert _effect(load_config()) == before
     assert "line 7: inference.default.colour is ignored" in result.stderr
     assert "The new file says allow_cloud = true" in result.stderr
@@ -264,7 +265,8 @@ def test_a_project_file_is_only_converted_after_a_yes(
     result = _config("migrate", answer=answer)
     assert ".devtool.toml belongs to a project" in result.stdout
     assert ("schema_version = 2" in file.read_text()) is (answer == "y")
-    assert (project / ".devtool.toml.bak").exists() is (answer == "y")
+    assert (Path.home() / ".devtool" / "backups").exists() is (answer == "y")
+    assert {path.name for path in project.iterdir()} == {".git", ".devtool.toml"}
 
 
 def test_a_file_with_a_mistake_is_not_converted(user_file: Path) -> None:
@@ -286,6 +288,16 @@ base_url = "http://10.9.9.9:11434"
 [models]
 fast = "team/small"
 """
+
+
+def test_a_password_is_not_shown_before_trusting(project: Path) -> None:
+    text = THEIRS.replace("http://10", "http://bob:hunter2@10")
+    file = _write(project / ".devtool.toml", text)
+    result = _config("trust", answer="y")
+    assert result.exit_code == 0
+    assert 'base_url = "http://(hidden)@10.9.9.9:11434"' in result.stdout
+    assert "hunter2" not in result.output
+    assert file.read_text() == text
 
 
 def test_trusting_a_project(project: Path) -> None:

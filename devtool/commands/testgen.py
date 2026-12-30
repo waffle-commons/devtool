@@ -6,7 +6,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
@@ -68,6 +68,7 @@ def testgen_cmd(
             f"[cyan]Batch mode: Discovered {len(target_files)} modified target(s) for test generation.[/cyan]"
         )
 
+    protect(target_files)
     failed = False
     for current_file in target_files:
         console.rule(f"[bold cyan]Processing {current_file}[/bold cyan]")
@@ -112,6 +113,7 @@ def testgen_cmd(
         existing_test_content: Optional[str] = None
         is_update = False
         if default_dest.exists():
+            protect([default_dest])
             try:
                 existing_test_content = default_dest.read_text()
                 is_update = True

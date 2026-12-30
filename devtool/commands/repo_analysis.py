@@ -14,7 +14,7 @@ from rich.progress import (
 )
 from rich.text import Text
 
-from ..container import get_generation_service, get_rag_service, get_route
+from ..container import get_generation_service, get_rag_service, get_route, protect
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ..utils.path_utils import is_ignored_path
@@ -139,6 +139,7 @@ def repo_analysis_cmd(
                 "[yellow]No supported source files found for analysis.[/yellow]"
             )
             raise typer.Exit(code=0)
+        protect(valid_files)
 
         file_summaries: list[str] = []
 

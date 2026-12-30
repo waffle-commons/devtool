@@ -63,6 +63,19 @@ def test_a_variable_without_a_key(
     assert caught.value.hint == "Try: export GPU_KEY=…"
 
 
+@pytest.mark.parametrize("url", ["http://localhost:1/v1", "http://10.0.0.5/v1"])
+def test_a_server_of_my_own_may_need_no_key(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """The variable is there, but empty: that is an answer, unlike a missing one."""
+    gpu = ProviderConfig("gpu", "openai_compat", url, api_key="ENV:GPU_KEY")
+    monkeypatch.setenv("GPU_KEY", "")
+    assert resolve_key(gpu) == ""
+    monkeypatch.delenv("GPU_KEY")
+    with pytest.raises(ConfigError, match="GPU_KEY is not set"):
+        resolve_key(gpu)
+
+
 def test_a_key_in_the_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_keyring(monkeypatch, {"devtool/me@home/x": "sk-123"})
     assert _key("KEYCHAIN:devtool/me@home/x") == "sk-123"

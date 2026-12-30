@@ -52,7 +52,8 @@ class TestClassifyHost:
             ("fd00::1", "lan"),
             ("fe80::1", "lan"),
             ("8.8.8.8", "cloud"),
-            ("0.0.0.0", "cloud"),
+            ("0.0.0.0", "local"),  # a server listens there, a client reaches itself
+            ("::", "local"),
             ("192.0.2.1", "cloud"),
             ("api.example.com", "cloud"),
             ("localhost.example.com", "cloud"),

@@ -171,6 +171,7 @@ class TestSecretsMiddleware:
     ) -> None:
         """Test that commit command detects AWS keys in staged diff."""
         mocker.patch("devtool.utils.git_utils.stage_all", return_value=True)
+        mocker.patch("devtool.utils.git_utils.get_staged_files", return_value=[])
         mock_has_staged.return_value = True
         mock_get_diff.return_value = "aws_key = AKIAIOSFODNN7EXAMPLE"
 
@@ -188,6 +189,7 @@ class TestSecretsMiddleware:
     ) -> None:
         """Test that commit proceeds with clean diff."""
         mocker.patch("devtool.utils.git_utils.stage_all", return_value=True)
+        mocker.patch("devtool.utils.git_utils.get_staged_files", return_value=[])
         mock_has_staged.return_value = True
         mock_get_diff.return_value = "+ def hello():\n+     return 42"
 

@@ -334,8 +334,90 @@ def test_where_the_work_may_go(
 
 def test_a_gateway_may_forward_so_it_counts_as_cloud() -> None:
     route = resolve_route("fast", Config(), [Selection("env", model="privaite/x")])
-    with pytest.raises(CloudConsentRequired, match="your code would go to localhost"):
+    with pytest.raises(CloudConsentRequired) as caught:
         check_route(route, Config())
+    assert caught.value.message == (
+        "privaite/x may be in the cloud, because privaite is a gateway."
+    )
+    assert "If privaite only uses models on your own machines, set" in caught.value.hint
+
+
+@pytest.mark.parametrize(
+    ("ollama", "privacy", "url", "purpose", "expected"),
+    [
+        (
+            "http://localhost:11434",
+            PrivacyConfig(local_only_by="client.toml"),
+            "http://10.0.0.5",
+            "fast",
+            "Choose a model on this machine: -m fast=ollama/<model>.",
+        ),
+        (  # there, that would not help either
+            "http://10.0.0.5:11434",
+            PrivacyConfig(local_only_by="client.toml"),
+            "http://gpu.example.com",
+            "fast",
+            "Choose a model on this machine: -m fast=<provider>/<model>. If "
+            'gpu.example.com is this machine, set locality = "local" under '
+            "[providers.gpu] in your own config.",
+        ),
+        (
+            "http://localhost:11434",
+            PrivacyConfig(allow_cloud=True, cloud_forbidden_by="client.toml"),
+            "http://gpu.example.com",
+            "fast",
+            "Choose a model on this machine: -m fast=ollama/<model>. If "
+            'gpu.example.com is your own server, set locality = "lan" under '
+            "[providers.gpu] in your own config.",
+        ),
+        (
+            "http://localhost:11434",
+            PrivacyConfig(allow_cloud=True),
+            "http://gpu.example.com",
+            "embedding",
+            "Choose a model on this machine: -m embedding=ollama/<model>. If "
+            'gpu.example.com is your own server, set locality = "lan" under '
+            "[providers.gpu] in your own config.",
+        ),
+        (
+            "http://localhost:11434",
+            PrivacyConfig(),
+            "http://gpu.example.com",
+            "fast",
+            "To allow it, set allow_cloud = true under [privacy] in your own config. If "
+            'gpu.example.com is your own server, set locality = "lan" under '
+            "[providers.gpu] in your own config.",
+        ),
+    ],
+)
+def test_a_refusal_says_what_helps(
+    ollama: str, privacy: PrivacyConfig, url: str, purpose: str, expected: str
+) -> None:
+    config = Config(
+        providers={
+            "ollama": ProviderConfig("ollama", "ollama", ollama),
+            "gpu": ProviderConfig("gpu", "ollama", url),
+        },
+        privacy=privacy,
+    )
+    route = resolve_route(purpose, config, [Selection("env", {purpose: "gpu/m"})])
+    with pytest.raises(PolicyError) as caught:
+        check_route(route, config)
+    assert caught.value.hint == expected
+
+
+def test_a_model_name_with_a_slash_can_look_like_a_provider() -> None:
+    """Several providers have a model called ``openai/gpt-oss-20b``."""
+    config = replace(CONFIG, default_provider="gpu", privacy=PrivacyConfig())
+    flags = Selection("flags", model="openai/gpt-oss-20b")
+    with pytest.raises(CloudConsentRequired) as caught:
+        check_route(resolve_route("fast", config, [flags]), config)
+    expected = "If you meant a model of gpu, write gpu/openai/gpt-oss-20b."
+    assert expected in caught.value.hint
+    mine = replace(config, providers={**CONFIG.providers, "openai": PRESETS["openai"]})
+    with pytest.raises(CloudConsentRequired) as caught:
+        check_route(resolve_route("fast", mine, [flags]), mine)
+    assert "If you meant" not in caught.value.hint  # it is a provider that I declared
 
 
 def test_the_consent_error_explains_an_accident() -> None:
@@ -345,7 +427,8 @@ def test_the_consent_error_explains_an_accident() -> None:
         check_route(route, Config())
     assert "your code would go to api.mistral.ai" in caught.value.message
     assert "allow_cloud = true" in caught.value.hint
-    assert "write ollama/mistral" in caught.value.hint
+    assert "write ollama/mistral/x." in caught.value.hint
+    assert "locality" not in caught.value.hint  # everybody knows where that is
     with pytest.raises(ConfigError) as error:
         resolve_route("fast", Config(), [Selection("env", model="mistral")])
     assert "write ollama/mistral" in error.value.hint

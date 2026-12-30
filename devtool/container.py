@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import Config, ProviderConfig, Selection, load_config
+from .config.files import find_rules
 from .config.selections import make_selection, read_environment
 from .interfaces import IEmbeddingModel, IIndexStore, ILanguageModel
 from .utils.path_utils import find_repo_root
@@ -21,7 +22,8 @@ if TYPE_CHECKING:
     from .services.routing import Route
 
 _flags = Selection("flags")
-_target: Path | None = None
+_targets: tuple[Path, ...] = ()  # the places whose privacy rules count
+_used: set[str] = set()  # the purposes whose model was given to a command
 
 
 def apply_overrides(
@@ -42,7 +44,7 @@ def apply_overrides(
     Raises:
         ConfigError: If the flags make no sense.
     """
-    global _flags, _target
+    global _flags, _targets
     chosen = make_selection("flags", models, provider=provider, profile=profile)
     _flags = Selection(
         "flags",
@@ -51,14 +53,34 @@ def apply_overrides(
         chosen.provider or _flags.provider,
         chosen.profile or _flags.profile,
     )
-    _target = target or _target
+    _targets = (*_targets, target) if target else _targets
     _forget_all()
+
+
+def protect(files: Iterable[Path]) -> None:
+    """Apply the privacy rules of the folders around *files* too.
+
+    A command calls this once it knows which files it is about to send: a folder inside
+    the one that it works on may have rules of its own.
+
+    Raises:
+        PolicyError: If these rules forbid a model that the command uses.
+    """
+    global _targets
+    found = [path for path in find_rules(files) if path not in _targets]
+    if not found:
+        return
+    _targets = (*_targets, *found)
+    _forget_all()
+    for purpose in sorted(_used):
+        get_route(purpose)
 
 
 def reset() -> None:
     """Forget everything, as if devtool had just started."""
-    global _flags, _target
-    _flags, _target = Selection("flags"), None
+    global _flags, _targets
+    _flags, _targets = Selection("flags"), ()
+    _used.clear()
     _forget_all()
 
 
@@ -73,7 +95,7 @@ def _forget_all() -> None:
 @lru_cache(maxsize=1)
 def get_config() -> Config:
     """Return the merged configuration."""
-    return load_config(_target)
+    return load_config(*_targets)
 
 
 @lru_cache(maxsize=1)
@@ -106,6 +128,7 @@ def get_route(purpose: str) -> "Route":
     """
     from .services.routing import check_route
 
+    _used.add(purpose)
     route = find_route(purpose)
     check_route(route, get_config())
     return route
@@ -161,7 +184,7 @@ def get_rag_service() -> "RAGService":
     """Return the service that indexes and searches a codebase."""
     from .services.rag_service import RAGService
 
-    return RAGService(embedder=get_embedding_model(), store=get_index_store())
+    return RAGService(get_embedding_model(), get_index_store(), protect=protect)
 
 
 @lru_cache(maxsize=1)

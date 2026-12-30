@@ -203,7 +203,7 @@ base_url = "http://10.0.0.5:11434"
     places = {"CODE": str(client / "app.py"), "FOLDER": str(client)}
     result = _run(*(places.get(argument, argument) for argument in command))
     assert result.exit_code == 1
-    assert "allows only models on this one" in " ".join(result.stderr.split())
+    assert "allows only models on this machine" in " ".join(result.stderr.split())
     assert server.sent == []
 
 
@@ -363,6 +363,7 @@ review = { provider = "ollama", endpoint = "http://10.0.0.5:11434", model = "big
 """)
     git = "devtool.utils.git_utils"
     mocker.patch(f"{git}.get_branch_diff", return_value=("+x = 1", "main"))
+    mocker.patch(f"{git}.get_branch_files", return_value=[project / "a.py"])
     server.script = [reply(body=b'{"response":"Fine.","done":true}\n')]
     result = _run("review", "--compare", "main")
     assert result.exit_code == 0

@@ -187,6 +187,11 @@ def test_files_that_cannot_be_read_stop_the_command(user_file: Path) -> None:
         load_config()
 
 
+def test_the_mark_that_windows_adds(user_file: Path) -> None:
+    user_file.write_bytes(b"\xef\xbb\xbf[models]\nfast = 'small'")
+    assert route("fast") == "ollama/small"
+
+
 def test_settings_without_effect_are_reported(user_file: Path) -> None:
     user_file.write_text("[privacy]\naudit_log = true\n[options.fast]\nreasoning='low'")
     [warning] = load_config().warnings
@@ -273,6 +278,57 @@ def test_outside_a_repository_only_the_current_folder_counts(
     assert route("fast") == "ollama/inner"
 
 
+def test_the_rules_of_all_folders_around_the_code_count(
+    project: Path, user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without git, or in a submodule, nothing tells where a project starts."""
+    user_file.write_text("[privacy]\nallow_cloud = true")
+    inner = project / "module" / "src"
+    inner.mkdir(parents=True)
+    (project / "module" / ".git").write_text("gitdir: ../.git/modules/module")
+    (project.parent / ".devtool.toml").write_text(
+        "[privacy]\nmode = 'local-only'\n[models]\nfast = 'theirs'"
+    )
+    for folder, target in ((inner, None), (user_file.parent, inner / "new.py")):
+        monkeypatch.chdir(folder)
+        config = load_config(*([target] if target else []))
+        assert config.privacy.local_only_by.endswith(".devtool.toml")
+        assert not config.privacy.cloud_allowed
+        assert route("fast", config) == "ollama/gemma4"  # its models do not
+        assert config.project_files == ()
+
+
+def test_the_rules_around_a_linked_file(
+    project: Path, tmp_path: Path, user_file: Path
+) -> None:
+    """Both where the link is, and where the file is."""
+    for name in ("real", "links"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "real" / "a.py").touch()
+    link = tmp_path / "links" / "a.py"
+    link.symlink_to(tmp_path / "real" / "a.py")
+    assert load_config(link).privacy == PrivacyConfig()
+    for name in ("real", "links"):
+        rules = tmp_path / name / ".devtool.toml"
+        rules.write_text("[privacy]\nmode = 'local-only'")
+        assert f"{name}/.devtool.toml" in load_config(link).privacy.local_only_by
+        rules.unlink()
+
+
+def test_a_chosen_config_replaces_the_rules_of_the_usual_one(
+    user_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """My usual file is in a folder around my code, but it is not a rule of a project."""
+    user_file.write_text("[privacy]\nmode = 'local-only'")
+    chosen = tmp_path / "chosen.toml"
+    chosen.write_text("")
+    code = user_file.parent / "code"
+    code.mkdir()
+    monkeypatch.chdir(code)
+    monkeypatch.setenv("DEVTOOL_CONFIG", str(chosen))
+    assert load_config().privacy == PrivacyConfig()
+
+
 def test_the_users_file_is_never_the_file_of_a_project(
     user_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -285,7 +341,20 @@ def test_the_users_file_is_never_the_file_of_a_project(
     assert (config.project_files, config.warnings) == ((), ())
 
 
-@pytest.mark.parametrize("text", ["[models", "[modles]", "models = 1"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[models",
+        "[modles]",
+        "models = 1",
+        f"x = {'[' * 5000}{']' * 5000}",
+        f"x = {'1' * 5000}",
+        f"[general]\nrequest_timeout = 1{'0' * 400}",
+        "[general]\nrequest_timeout = 1e300",
+        f"[ollama]\nrequest_timeout = 1{'0' * 400}",
+    ],
+    ids=["header", "name", "type", "deep", "long", "huge", "endless", "old"],
+)
 def test_a_broken_project_file_stops_the_command(project: Path, text: str) -> None:
     """It may hold a privacy rule that nobody can read any more."""
     (project / ".devtool.toml").write_text(text)

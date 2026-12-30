@@ -5,6 +5,7 @@ runtime or vendor (those in the cloud: read again on 2026-12-30). The contract t
 phase P6 will check it against the real ones.
 """
 
+import os
 from dataclasses import dataclass, field
 from typing import Mapping
 from urllib.parse import urlsplit
@@ -61,6 +62,13 @@ class ProviderConfig:
         return "cloud" if self.gateway else classify_host(self.host)
 
     @property
+    def may_be_nearer(self) -> bool:
+        """Whether it counts as cloud only because nothing tells where the code ends."""
+        if self.declared_locality or self.locality != "cloud":
+            return False
+        return self.gateway or self.host not in {"", *_VENDOR_HOSTS}
+
+    @property
     def problem(self) -> str:
         """Why this provider cannot be used, or an empty string."""
         if self.type not in AVAILABLE_TYPES:
@@ -95,6 +103,13 @@ class ProviderConfig:
         if not pick and purpose != "embedding":
             pick = self.models.get("default", "")
         return pick
+
+
+def expand(value: str) -> str:
+    """Replace ``ENV:NAME`` by the variable, or leave it if the variable is not set."""
+    if not value.startswith("ENV:"):
+        return value
+    return os.environ.get(value.removeprefix("ENV:")) or value
 
 
 def api_root(url: str) -> str:
@@ -195,3 +210,4 @@ PRESETS: Mapping[str, ProviderConfig] = {
         _vendor("cerebras", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
     )
 }
+_VENDOR_HOSTS = {preset.host for preset in PRESETS.values()} - {"localhost"}

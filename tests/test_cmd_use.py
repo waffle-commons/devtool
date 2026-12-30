@@ -306,13 +306,13 @@ def test_a_project_that_allows_local_models_only(project: Path) -> None:
     (project / ".devtool.toml").write_text('[privacy]\nmode = "local-only"')
     result = _use("claude", "--here")
     assert result.exit_code == 1
-    assert ".devtool.toml allows only models on this one" in result.stderr
+    assert ".devtool.toml allows only models on this machine" in result.stderr
     assert QUESTION not in result.stdout
 
     result = _use("claude", answer="y")  # elsewhere, it may work
     assert result.exit_code == 0
     assert _table(result)["fast"] == ("claude/sonnet", "☁ cloud, refused", GLOBAL)
-    assert ".devtool.toml allows only models on this one" in result.stderr
+    assert ".devtool.toml allows only models on this machine" in result.stderr
 
 
 # ── Mistakes ─────────────────────────────────────────────────────────────────

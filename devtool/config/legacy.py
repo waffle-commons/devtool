@@ -5,13 +5,12 @@ same before and after its migration.
 """
 
 import re
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from ..interfaces import Locality
 from ..utils.toml_writer import Inline
-from .model import BUILTIN_PROVIDER, GENERATION_PURPOSES, PURPOSES, Config
-from .providers import PRESETS, api_root
+from .model import BUILTIN_PROVIDER, GENERATION_PURPOSES, PURPOSES
+from .providers import PRESETS, ProviderConfig, api_root, expand
 from .schema import (
     ADDRESS,
     DURATION,
@@ -26,6 +25,7 @@ from .schema import (
     Table,
     Value,
     find_problems,
+    is_duration,
     one_of,
 )
 
@@ -33,9 +33,6 @@ _OLD_ONLY = {"inference", "ollama"}
 _BOTH = {"models", "privacy", "schema_version"}
 _BUILTIN = PRESETS[BUILTIN_PROVIDER]
 _VERSION_SEGMENT = re.compile(r"/v\d+\w*(/openai)?$")
-
-# Tells where an endpoint is, or returns None if that is not known.
-Locate = Callable[[str], Locality | None]
 
 
 def is_legacy(data: Mapping[str, Any]) -> bool:
@@ -57,10 +54,27 @@ def is_legacy(data: Mapping[str, Any]) -> bool:
 def _is_old_route(value: Any) -> bool:
     if isinstance(value, dict):
         return set(value) != {"provider", "model"}
-    return bool(value == "mistral")  # a model of Ollama then, a provider now
+    # A model of Ollama then, and a provider now. An empty text meant the default model.
+    return value in ("mistral", "")
 
 
 # ── What an old file may contain ─────────────────────────────────────────────
+
+
+def drop_empty(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Leave out the old settings with an empty text, which meant "not set"."""
+
+    def fill(table: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in table.items() if value != ""}
+
+    result = dict(data)
+    for section in _OLD_ONLY | {"models"}:
+        if isinstance(data.get(section), dict):
+            result[section] = {
+                name: fill(value) if isinstance(value, dict) else value
+                for name, value in fill(data[section]).items()
+            }
+    return result
 
 
 def _to_int(value: Any) -> int:
@@ -74,6 +88,9 @@ def _to_int(value: Any) -> int:
 
 
 _WHOLE = Value("a whole number above 0", lambda value: _to_int(value) > 0)
+_SECONDS = Value(
+    "a whole number of seconds above 0", lambda value: is_duration(_to_int(value))
+)
 _TOKENS = Value(
     "a whole number above 0, or -1 for no limit",
     lambda value: _to_int(value) > 0 or _to_int(value) in (-1, -2),
@@ -83,7 +100,7 @@ _KIND = Value(
     lambda value: isinstance(value, str) and value.lower() in ("ollama", "openai"),
 )
 _SHARED: Mapping[str, Node] = {
-    "request_timeout": _WHOLE,
+    "request_timeout": _SECONDS,
     "show_thoughts": FLAG,
     "index_backend": one_of("faiss", "linear"),
 }
@@ -150,21 +167,29 @@ def find_legacy_problems(data: Mapping[str, Any]) -> list[Problem]:
     return problems
 
 
-def _find_mismatches(data: Mapping[str, Any]) -> list[Problem]:
-    """Find what does not suit the type of a provider."""
-    inference = data.get("inference", {})
+def _list_connections(data: Mapping[str, Any]) -> dict[KeyPath, Mapping[str, Any]]:
+    """Return the tables that describe a server, or a model of one."""
+    inference, ollama = data.get("inference", {}), data.get("ollama", {})
+    routes = data.get("models", {})
     tables: dict[KeyPath, Any] = {
         ("inference", "default"): inference.get("default", {}),
         ("inference", "embedding"): inference.get("embedding", {}),
-        ("ollama",): {"endpoint": data.get("ollama", {}).get("endpoint", "")},
-        **{("models", purpose): r for purpose, r in data.get("models", {}).items()},
+        ("ollama",): {k: v for k, v in ollama.items() if k == "endpoint"},
+        **{("models", purpose): routes.get(purpose) for purpose in PURPOSES},
     }
+    return {path: table for path, table in tables.items() if isinstance(table, dict)}
+
+
+def _find_mismatches(data: Mapping[str, Any]) -> list[Problem]:
+    """Find what does not suit the type of a provider."""
     problems = []
-    for path, table in tables.items():
-        if not isinstance(table, dict):
-            continue
+    for path, table in _list_connections(data).items():
+        model = table.get("model", "")
+        if expand(model).startswith("ENV:"):
+            message = f"The variable {model.removeprefix('ENV:')} is not set."
+            problems.append(Problem((*path, "model"), message))
         if _kind(table) == "ollama":
-            if table.get("endpoint", "").rstrip("/").endswith("/v1"):
+            if expand(table.get("endpoint", "")).rstrip("/").endswith("/v1"):
                 message = (
                     "The address of an Ollama server does not end in /v1. Leave that "
                     'out, or set provider = "openai".'
@@ -177,6 +202,31 @@ def _find_mismatches(data: Mapping[str, Any]) -> list[Problem]:
     return problems
 
 
+def find_losses(data: Mapping[str, Any]) -> list[Problem]:
+    """Find what the current format cannot say, in a file that has been checked."""
+    problems = []
+    for path, table in _list_connections(data).items():
+        url, model = table.get("endpoint", ""), table.get("model", "")
+        variable = url.removeprefix("ENV:")
+        if expand(url).startswith("ENV:"):
+            message = (
+                f"The variable {variable} is not set, so devtool cannot tell where this "
+                "server is. Set it first."
+            )
+            problems.append(Problem((*path, "endpoint"), message))
+        elif url != variable and _kind(table) == "openai" and _old_api_root(url) != url:
+            message = (
+                f"The new format does not add /v1 to {variable}. Add it there first."
+            )
+            problems.append(Problem((*path, "endpoint"), message))
+        if model.startswith("ENV:"):
+            message = (
+                "The new format has no variables for models. Name the model first."
+            )
+            problems.append(Problem((*path, "model"), message))
+    return problems
+
+
 def _kind(connection: Mapping[str, Any]) -> str:
     return str(connection.get("provider", "ollama")).lower()
 
@@ -184,9 +234,7 @@ def _kind(connection: Mapping[str, Any]) -> str:
 # ── The same settings, in the new format ─────────────────────────────────────
 
 
-def upgrade(
-    data: Mapping[str, Any], locate: Locate, user: Config | None = None
-) -> dict[str, Any]:
+def upgrade(data: Mapping[str, Any], *, of_project: bool) -> dict[str, Any]:
     """Rewrite *data*, which has been checked, in the current format.
 
     Some settings were easy to misplace, and then ignored: those of ``[inference]`` that
@@ -195,9 +243,8 @@ def upgrade(
 
     Args:
         data: The content of the file.
-        locate: Tells where an endpoint is.
-        user: The user's config when *data* is the file of a project, which then only
-            chooses models. None when *data* is the user's own file.
+        of_project: Whether it belongs to a project, which then only chooses models, or is
+            the user's own file.
     """
     inference, ollama = data.get("inference", {}), data.get("ollama", {})
     settings = {**inference, **ollama}
@@ -212,14 +259,15 @@ def upgrade(
         general["show_thoughts"] = settings["show_thoughts"]
     backend = {k: v for k, v in settings.items() if k == "index_backend"}
 
-    routes = _Routes(data, locate, user)
+    routes = _Routes(data, of_project)
     privacy = dict(data.get("privacy", {}))
-    if user is None and routes.reaches_cloud and privacy.get("mode") != "local-only":
+    is_sent = routes.reaches_cloud and not of_project
+    if is_sent and privacy.get("mode") != "local-only":
         # The old format had no such switch: naming the endpoint was the consent.
         privacy.setdefault("allow_cloud", True)
     result = {
         "schema_version": SCHEMA_VERSION,
-        "routing": {"default_provider": routes.main} if user is None else {},
+        "routing": {} if of_project else {"default_provider": routes.main},
         "privacy": privacy,
         "general": general,
         "rag": backend,
@@ -231,125 +279,94 @@ def upgrade(
 
 
 class _Routes:
-    """The providers and the models of an old file."""
+    """The providers and the models of an old file.
 
-    def __init__(
-        self, data: Mapping[str, Any], locate: Locate, user: Config | None
-    ) -> None:
+    The file of a project gives the same result for everybody who reads it: once
+    converted, it goes to the whole team. There, the usual address of Ollama means the
+    Ollama server of each reader, because most of these files are copies of the example.
+    """
+
+    def __init__(self, data: Mapping[str, Any], of_project: bool) -> None:
         self.providers: dict[str, dict[str, Any]] = {}
         self.models: dict[str, Inline] = {}
         self.reaches_cloud = False
-        self._new: set[str] = set()
-        self._locate, self._user = locate, user
-        self._names: dict[tuple[str, str, str], str] = {}
+        self._of_project = of_project
+        self._names: dict[tuple[Any, ...], str] = {}
 
         inference, self._ollama = data.get("inference", {}), data.get("ollama", {})
         self._default = inference.get("default", {})
-        own = self._ollama.get("endpoint")
+        url = self._ollama.get("endpoint", "")
         if _kind(self._default) == "ollama":
-            own = own or self._default.get("endpoint")
-        known = user.provider(BUILTIN_PROVIDER) if user else None
-        self._ollama_url = own or (known or _BUILTIN).base_url
+            url = url or self._default.get("endpoint", "")
+        self._ollama_url = (url or _BUILTIN.base_url).rstrip("/")
 
         self.main = self._add(self._default)
-        keep_alive = self._keep_alive({})
-        if self.main not in self._new and keep_alive is not None:
-            self.providers[self.main] = {"keep_alive": keep_alive}
-        listed = data.get("models", {})
-        embedding = inference.get("embedding")
+        targets = self._find_targets(data.get("models", {}), inference.get("embedding"))
+        for purpose, (name, model) in targets.items():
+            self._route(purpose, name, model)
+
+    # ── What does each kind of work ──────────────────────────────────────────
+
+    def _find_targets(
+        self, listed: Mapping[str, Any], embedding: Mapping[str, Any] | None
+    ) -> dict[str, tuple[str, str]]:
+        """Return the provider and the model for each purpose that the file decides."""
         targets: dict[str, tuple[str, str]] = {}
         for purpose in PURPOSES:
             value = listed.get(purpose)
             if isinstance(value, dict):
-                model = value.get("model", _BUILTIN.models["default"])
+                model = expand(value.get("model", _BUILTIN.models["default"]))
                 targets[purpose] = self._add(value), model
-            elif value and purpose == "embedding" and embedding:
-                targets[purpose] = self._add(embedding), value
             elif value:
                 targets[purpose] = self.main, value
-        self._fill_gaps(targets)
-        for purpose, (name, model) in targets.items():
-            self._route(purpose, name, model)
 
-    def _fill_gaps(self, targets: dict[str, tuple[str, str]]) -> None:
-        """List what the file of a project left out.
+        is_remote = _kind(self._default) != "ollama" and "endpoint" in self._ollama
+        if not embedding and "embedding" not in listed and is_remote:
+            embedding = self._ollama  # where the old version sent them
+        if embedding and not isinstance(listed.get("embedding"), dict):
+            model = listed.get("embedding", _BUILTIN.models["embedding"])
+            targets["embedding"] = self._add(embedding), model
 
-        It used to replace the user's file, so its gaps had the built-in values. Now both
-        are merged, and the user's own choices would fill them.
-        """
-        if self._user is not None:
-            if self.main in self._new:
-                for purpose in ("default", "embedding"):
-                    targets.setdefault(purpose, (self.main, _BUILTIN.models[purpose]))
-            if "default" in targets:
-                for purpose in GENERATION_PURPOSES:
-                    targets.setdefault(purpose, targets["default"])
+        # What is not listed used the built-in model, and not one of those that are.
+        if self.main != BUILTIN_PROVIDER:
+            targets.setdefault("default", (self.main, _BUILTIN.models["default"]))
+            if self._of_project:
+                model = _BUILTIN.models["embedding"]
+                targets.setdefault("embedding", (self.main, model))
+        # The file of a project used to replace the user's file. Now both are merged, and
+        # the user's own choices must not take the place of the project's default.
+        if self._of_project and "default" in targets:
+            for purpose in GENERATION_PURPOSES:
+                targets.setdefault(purpose, targets["default"])
+        return {p: targets[p] for p in PURPOSES if p in targets}
 
     def _route(self, purpose: str, name: str, model: str) -> None:
-        if name in self._new:
-            picks = self.providers[name].setdefault("models", Inline())
-            picks[purpose] = model
-            if purpose != "embedding":
-                picks.setdefault("default", model)
-        if self._user is not None or name != self.main:
+        if self._of_project or name != self.main:
             self.models[purpose] = Inline(provider=name, model=model)
+        if self._of_project:
+            return
+        picks = self.providers[name].setdefault("models", Inline())
+        picks[purpose] = model
+        if purpose != "embedding" and name != self.main:
+            picks.setdefault("default", model)
+
+    # ── Servers ──────────────────────────────────────────────────────────────
 
     def _add(self, connection: Mapping[str, Any]) -> str:
         """Return the name of the provider at *connection*, and define it if it is new."""
-        kind, key = _kind(connection), connection.get("api_key", "")
+        kind, key, keep_alive = _kind(connection), connection.get("api_key", ""), None
         if kind == "ollama":
-            url = connection.get("endpoint", self._ollama_url)
-            if connection is self._default:
-                url = self._ollama_url
-            url = url.rstrip("/")
+            url = self._ollama_url
+            if connection is not self._default:
+                url = connection.get("endpoint", url).rstrip("/")
+            keep_alive = self._keep_alive(connection)
         else:
             url = connection.get("endpoint") or self._default.get("endpoint", "")
             url = _old_api_root(url or _BUILTIN.base_url)
-        identity = kind, url, key
+        identity = kind, url, key, keep_alive
         if identity not in self._names:
-            self._names[identity] = self._known(kind, url, key) or self._define(
-                kind, url, key, connection
-            )
+            self._names[identity] = self._define(kind, url, key, keep_alive)
         return self._names[identity]
-
-    def _known(self, kind: str, url: str, key: str) -> str:
-        """Return the name under which the user's config has this provider, if it does."""
-        if self._user is None:
-            return ""
-        type = "ollama" if kind == "ollama" else "openai_compat"
-        mine = {BUILTIN_PROVIDER: _BUILTIN, **self._user.providers}
-        for name, provider in mine.items():
-            same = (provider.type, provider.base_url.rstrip("/")) == (type, url)
-            if same and key in ("", provider.api_key):
-                return name
-        return ""
-
-    def _define(
-        self, kind: str, url: str, key: str, connection: Mapping[str, Any]
-    ) -> str:
-        where = self._locate(url)
-        definition: dict[str, Any] = {
-            "type": "ollama" if kind == "ollama" else "openai_compat",
-            "base_url": url,
-        }
-        if key:
-            definition["api_key"] = key
-        host = urlsplit(url).hostname or ""
-        if kind == "ollama":
-            if where == "cloud" and not re.search(r"(^|\.)ollama\.com$", host):
-                # People run Ollama themselves: the name is one of their own servers.
-                definition["locality"] = where = "lan"
-            keep_alive = self._keep_alive(connection)
-            if keep_alive is not None:
-                definition["keep_alive"] = keep_alive
-        else:
-            definition["max_output_tokens"] = -1  # only Ollama had a limit
-        self.reaches_cloud = self.reaches_cloud or where == "cloud"
-        main_ollama = kind == "ollama" and url == self._ollama_url.rstrip("/")
-        name = self._name(kind, url, plain=main_ollama and self._user is None)
-        self.providers[name] = definition
-        self._new.add(name)
-        return name
 
     def _keep_alive(self, connection: Mapping[str, Any]) -> Any:
         """Return the setting of *connection*, or else the one for every Ollama server."""
@@ -357,12 +374,42 @@ class _Routes:
             return connection["keep_alive"]
         return self._ollama.get("keep_alive", self._default.get("keep_alive"))
 
-    def _name(self, kind: str, url: str, *, plain: bool) -> str:
-        """Name a provider after its host. ``ollama`` alone is the main Ollama server."""
+    def _define(self, kind: str, url: str, key: str, keep_alive: Any) -> str:
+        if self._of_project and (kind, url) == ("ollama", _BUILTIN.base_url):
+            if keep_alive is not None:
+                self.providers.setdefault(BUILTIN_PROVIDER, {"keep_alive": keep_alive})
+            return BUILTIN_PROVIDER
+
+        definition: dict[str, Any] = {
+            "type": "ollama" if kind == "ollama" else "openai_compat",
+            "base_url": url,
+        }
+        if key:
+            definition["api_key"] = key
+        address = expand(url)
+        is_cloud = not address.startswith("ENV:") and _is_in_cloud(address)
+        if kind == "ollama":
+            host = urlsplit(address).hostname or ""
+            is_vendor = re.search(r"(^|\.)ollama\.com$", host)
+            if is_cloud and not self._of_project and not is_vendor:
+                # People run Ollama themselves: the name is one of their own servers.
+                definition["locality"], is_cloud = "lan", False
+            if keep_alive is not None:
+                definition["keep_alive"] = keep_alive
+        else:
+            definition["max_output_tokens"] = -1  # only Ollama had a limit
+        self.reaches_cloud = self.reaches_cloud or is_cloud
+
+        name = self._name(kind, url)
+        if (kind, url) == ("ollama", self._ollama_url) and not self._of_project:
+            name = name if BUILTIN_PROVIDER in self.providers else BUILTIN_PROVIDER
+        self.providers[name] = definition
+        return name
+
+    def _name(self, kind: str, url: str) -> str:
+        """Name a provider after its host."""
         parts = urlsplit(url)
-        if plain:
-            name = BUILTIN_PROVIDER
-        elif url.startswith("ENV:"):
+        if url.startswith("ENV:"):
             name = _slug(url.removeprefix("ENV:"))
         else:
             port = f"-{parts.port}" if parts.port else ""
@@ -377,6 +424,10 @@ class _Routes:
         return taken
 
 
+def _is_in_cloud(address: str) -> bool:
+    return ProviderConfig("", "", address).locality == "cloud"
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
@@ -384,9 +435,12 @@ def _slug(text: str) -> str:
 def _old_api_root(url: str) -> str:
     """Return what the old format meant: it added ``/v1`` to every endpoint.
 
-    That made ``…/v1`` wrong, although its own examples used it. Now both work.
+    That made ``…/v1`` wrong, although its own examples used it. Now both work. A variable
+    is only replaced by its value if that needs the addition.
     """
-    if url.startswith("ENV:"):
+    address = expand(url)
+    if address.startswith("ENV:"):  # it is not set
         return url
-    url = api_root(url)
-    return url if _VERSION_SEGMENT.search(url) else f"{url}/v1"
+    root = api_root(address)
+    meant = root if _VERSION_SEGMENT.search(root) else f"{root}/v1"
+    return url if url != address and root == meant else meant

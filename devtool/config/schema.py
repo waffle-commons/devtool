@@ -56,6 +56,8 @@ Node = Value | Table | Named
 
 
 _VARIABLE = re.compile(r"ENV:[A-Za-z_][A-Za-z0-9_]*")
+# In seconds: 24 days. The system counts the milliseconds, with 31 bits.
+_LONGEST_WAIT = 2**31 // 1000
 
 
 def is_text(value: Any) -> bool:
@@ -69,7 +71,15 @@ def is_text(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:  # it has hundreds of digits
+        return False
+
+
+def is_duration(value: Any) -> bool:
+    """Tell whether *value* is a number of seconds that the system can wait for."""
+    return _is_number(value) and 0 < value <= _LONGEST_WAIT
 
 
 def _is_reference(value: Any) -> bool:
@@ -79,7 +89,11 @@ def _is_reference(value: Any) -> bool:
 
 
 def is_address(value: Any) -> bool:
-    """Tell whether *value* is an HTTP address, or a reference to one."""
+    """Tell whether *value* is an HTTP address, or a reference to one.
+
+    In a host, only plain letters are accepted: others can look just like them, and lead
+    to another place. A host with such letters has a form that starts with ``xn--``.
+    """
     if not is_text(value):
         return False
     if value.startswith("ENV:"):
@@ -89,7 +103,8 @@ def is_address(value: Any) -> bool:
         parts.port  # noqa: B018  # raises ValueError if it is not a port
     except ValueError:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname)
+    host = parts.hostname or ""
+    return parts.scheme in ("http", "https") and bool(host) and host.isascii()
 
 
 def _is_key(value: Any) -> bool:
@@ -115,15 +130,14 @@ LIMIT = Value(
     "a whole number above 0, or -1 for no limit",
     lambda value: type(value) is int and (value > 0 or value in (-1, -2)),
 )
-SECONDS = Value(
-    "a number of seconds above 0", lambda value: _is_number(value) and value > 0
-)
+SECONDS = Value("a number of seconds above 0", is_duration)
 DURATION = Value(
     'a duration such as "10m", or a number of seconds',
     lambda value: is_text(value) or type(value) is int,
 )
 ADDRESS = Value(
-    'an address such as "http://localhost:11434", or a reference such as "ENV:MY_URL"',
+    'an address in plain letters such as "http://localhost:11434", or a reference such '
+    'as "ENV:MY_URL"',
     is_address,
 )
 KEY = Value(

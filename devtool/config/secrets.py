@@ -36,9 +36,11 @@ def resolve_key(provider: ProviderConfig) -> str:
     key = provider.api_key
     if key.startswith(_ENV):
         variable = key.removeprefix(_ENV)
-        value = os.environ.get(variable, "").strip()
-        if value:
-            return value
+        value = os.environ.get(variable)
+        if value and value.strip():
+            return value.strip()
+        if value is not None and provider.locality != "cloud":
+            return ""  # emptied on purpose: a server of one's own may need no key
         raise _missing(
             provider, f"the variable {variable} is not set", f"export {variable}=…"
         )

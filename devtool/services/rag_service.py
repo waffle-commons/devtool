@@ -6,7 +6,7 @@ Depends on IEmbeddingModel and IIndexStore — no direct FAISS or Ollama imports
 import math
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from ..errors import IndexMismatchError
 from ..interfaces import IEmbeddingModel, IIndexStore
@@ -25,7 +25,7 @@ from .ast_chunker import CHUNKER_VERSION, chunk_file
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 
-# RAG indexes a broader set of files than `collect_source_files` (it also
+# RAG indexes a broader set of files than `list_source_files` (it also
 # embeds prose-like assets: yaml, json, md, etc.).
 _SOURCE_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -107,11 +107,23 @@ class RAGService:
 
     All external dependencies are injected — making the class testable and
     backend-agnostic.
+
+    Args:
+        embedder: The model that computes the vectors.
+        store: Keeps and compares them.
+        protect: Called with the files whose content or name is about to be used. It
+            raises an error if their privacy rules forbid that.
     """
 
-    def __init__(self, embedder: IEmbeddingModel, store: IIndexStore):
+    def __init__(
+        self,
+        embedder: IEmbeddingModel,
+        store: IIndexStore,
+        protect: Callable[[Iterable[Path]], None] = lambda files: None,
+    ):
         self._embedder = embedder
         self._store = store
+        self._protect = protect
         self._loaded: dict[Path, tuple[Any, list[dict]]] = {}
 
     # -- Queries -----------------------------------------------------------
@@ -143,7 +155,11 @@ class RAGService:
     def indexed_files(self, target_dir: str = ".") -> list[str]:
         """Return the files that are in the index, in alphabetical order."""
         _, metadata = self._open(target_dir)
+        self._protect_entries(Path(target_dir).resolve(), metadata)
         return sorted({entry["file"] for entry in metadata})
+
+    def _protect_entries(self, root: Path, entries: Iterable[dict]) -> None:
+        self._protect({root / entry["file"] for entry in entries})
 
     @property
     def _label(self) -> str:
@@ -166,16 +182,17 @@ class RAGService:
                     "No vector index found. Run `devtool index` first to build one."
                 )
             loaded = self._store.load(str(index.folder))
-            if index.manifest is None and not self._built(*loaded):
+            if index.manifest is None and not self._built(root, *loaded):
                 raise self._mismatch(f"{self._label} did not build this index.")
             self._loaded[root] = loaded
         return self._loaded[root]
 
-    def _built(self, vectors: Any, metadata: list[dict]) -> bool:
+    def _built(self, root: Path, vectors: Any, metadata: list[dict]) -> bool:
         """Find out whether the current model built an index that does not say so.
 
         Only the same model gives the same vector for the same text.
         """
+        self._protect_entries(root, metadata[:1])
         before = self._store.reconstruct(vectors, [0])[0]
         again = self._embedder.embed(metadata[0]["text"])
         if len(before) != len(again):
@@ -229,6 +246,7 @@ class RAGService:
     ) -> int:
         root = Path(target_dir).resolve()
         source_files = _collect_source_files(root)
+        self._protect(source_files)
 
         all_chunks: list[str] = []
         metadata: list[dict] = []
@@ -294,7 +312,7 @@ class RAGService:
         if old is None or not self._store.exists(str(old.folder)):
             return False
         try:
-            return self._built(*self._store.load(str(old.folder)))
+            return self._built(root, *self._store.load(str(old.folder)))
         except (LookupError, OSError, RuntimeError, ValueError):  # it is damaged
             return False
 
@@ -340,6 +358,7 @@ class RAGService:
                 kept_metadata.append(entry)
 
         # Chunk + embed new/changed files
+        self._protect([current_files[rel] for rel in new_or_changed])
         new_chunks: list[str] = []
         new_metadata: list[dict] = []
         for rel in new_or_changed:
@@ -422,6 +441,7 @@ class RAGService:
             entry["score"] = f"{dist:.4f}"
             results.append(entry)
 
+        self._protect_entries(Path(target_dir).resolve(), results)
         return results
 
     def search_with_confidence(
@@ -476,6 +496,8 @@ class RAGService:
                 results.append(entry)
                 min_score = min(min_score, confidence)
                 max_score = max(max_score, confidence)
+
+        self._protect_entries(Path(target_dir).resolve(), results)
 
         # Build confidence report
         confidence_report = {

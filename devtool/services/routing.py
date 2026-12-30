@@ -8,13 +8,14 @@ from dataclasses import dataclass, replace
 
 from ..config.model import (
     BUILTIN_OPTIONS,
+    BUILTIN_PROVIDER,
     PURPOSES,
     Config,
     ModelRef,
     Selection,
     Source,
 )
-from ..config.providers import PRESETS, ProviderConfig
+from ..config.providers import ProviderConfig
 from ..config.references import (
     Target,
     config_route,
@@ -24,7 +25,7 @@ from ..config.references import (
     resolve_reference,
 )
 from ..errors import CloudConsentRequired, ConfigError, PolicyError
-from ..interfaces import GenerationOptions
+from ..interfaces import GenerationOptions, Locality
 
 # How a route says that it comes from a saved choice.
 SAVED: Mapping[Source, str] = {
@@ -76,7 +77,7 @@ def resolve_route(
         try:
             chosen = _choose(selection, purpose, config)
         except ConfigError as error:
-            error.hint = f"{error.hint} {_UNDO.get(selection.source, '')}".strip()
+            error.hint = _join(error.hint, _UNDO.get(selection.source, ""))
             raise
         if chosen:
             (provider, model), part = chosen
@@ -99,43 +100,79 @@ def check_route(route: Route, config: Config) -> None:
     provider, privacy = route.provider, config.privacy
     provider.check()
     where, details = provider.locality, {"provider_name": provider.name}
+    is_open_gateway = provider.gateway and provider.may_be_nearer
+    place = "is in the cloud" if where == "cloud" else "is on another machine"
+    if is_open_gateway:
+        place = f"may be in the cloud, because {provider.name} is a gateway"
+    local_model = _suggest_local_model(route.purpose, config)
     if privacy.local_only_by and where != "local":
-        place = "in the cloud" if where == "cloud" else "on another machine"
         raise PolicyError(
-            f"{route.label} is {place}, but {privacy.local_only_by} allows only models "
-            f"on this one (purpose: {route.purpose}).",
-            hint=f"Choose a local model: -m {route.purpose}=ollama/<model>.",
+            f"{route.label} {place}. {privacy.local_only_by} allows only models on this "
+            f"machine (purpose: {route.purpose}).",
+            hint=_join(local_model, _correct_place(provider, "local", config)),
             **details,
         )
     if where != "cloud":
         return
     if privacy.cloud_forbidden_by:
         raise PolicyError(
-            f"{route.label} is in the cloud, but {privacy.cloud_forbidden_by} forbids "
-            f"that (purpose: {route.purpose}).",
-            hint=f"Choose a local model: -m {route.purpose}=ollama/<model>.",
+            f"{route.label} {place}. {privacy.cloud_forbidden_by} forbids that "
+            f"(purpose: {route.purpose}).",
+            hint=_join(local_model, _correct_place(provider, "lan", config)),
             **details,
         )
     if route.purpose == "embedding":
         raise PolicyError(
-            f"{route.label} is in the cloud. An index sends whole repositories, so "
-            "devtool computes embeddings only on this machine or your network.",
-            hint="Choose a local model: -m embedding=ollama/nomic-embed-text.",
+            f"{route.label} {place}. An index sends whole repositories, so devtool "
+            "computes embeddings only on this machine or your network.",
+            hint=_join(local_model, _correct_place(provider, "lan", config)),
             **details,
         )
     if not privacy.cloud_allowed:
         hint = "To allow it, set allow_cloud = true under [privacy] in your own config."
-        if provider.name in PRESETS and provider.name not in config.providers:
+        default = config.default_provider
+        if provider.name not in {*config.providers, default}:
+            # Several providers have models such as "openai/gpt-oss-20b".
             hint += (
-                f" If you meant a model called {provider.name}, write "
-                f"{config.default_provider}/{provider.name}."
+                f" If you meant a model of {default}, write {default}/{route.label}."
             )
+        goal = "" if is_open_gateway else f": your code would go to {provider.host}"
         raise CloudConsentRequired(
-            f"{route.label} is in the cloud: your code would go to "
-            f"{provider.host or provider.name}.",
-            hint=hint,
+            f"{route.label} {place}{goal}.",
+            hint=_join(hint, _correct_place(provider, "lan", config)),
             **details,
         )
+
+
+def _suggest_local_model(purpose: str, config: Config) -> str:
+    ollama = config.provider(BUILTIN_PROVIDER)
+    name = BUILTIN_PROVIDER if ollama and ollama.locality == "local" else "<provider>"
+    return f"Choose a model on this machine: -m {purpose}={name}/<model>."
+
+
+def _correct_place(provider: ProviderConfig, place: Locality, config: Config) -> str:
+    """Say what to do if a provider is nearer than devtool can know."""
+    if not provider.may_be_nearer:
+        return ""
+    whose = "this machine" if place == "local" else "your own server"
+    condition = f"If {provider.host} is {whose}"
+    if provider.gateway:
+        whose = "this machine" if place == "local" else "your own machines"
+        condition = f"If {provider.name} only uses models on {whose}"
+    origin = config.origins.get(("providers", provider.name, "base_url"))
+    if origin in config.project_files:  # the word of the project is not enough
+        return (
+            f"{condition}, define it in your own config too: its type, its base_url, and "
+            f'locality = "{place}".'
+        )
+    return (
+        f'{condition}, set locality = "{place}" under [providers.{provider.name}] in '
+        "your own config."
+    )
+
+
+def _join(*sentences: str) -> str:
+    return " ".join(filter(None, sentences))
 
 
 def amend(current: Selection, asked: Selection, config: Config) -> Selection:

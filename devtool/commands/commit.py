@@ -4,7 +4,7 @@ import click
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..utils import git_utils
 from ..utils.secrets_scanner import SecretsScanner
 from ._llm_helpers import model_label, show_routes
@@ -34,6 +34,7 @@ def commit_cmd() -> None:
     if not diff:
         console.print("[red]Failed to extract staged diff.[/red]")
         raise typer.Exit(code=1)
+    protect(git_utils.get_staged_files())
 
     # RFC 014: Pre-LLM secrets scanner
     console.print("[blue]Scanning for exposed secrets...[/blue]")

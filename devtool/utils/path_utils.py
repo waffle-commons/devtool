@@ -6,6 +6,7 @@ the helper used to decide whether a path lives inside an ignored directory.
 the set locally.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 # Directory *names* (not paths) that should be skipped during traversal.
@@ -84,16 +85,23 @@ def is_ignored_path(path: Path, root: Path) -> bool:
     return any(part in _IGNORE_DIRS for part in rel.parts)
 
 
-def collect_source_files(root: Path) -> str:
-    """Recursively collect source file contents from a directory, skipping binary/dependency dirs."""
+def list_source_files(root: Path) -> list[Path]:
+    """List the source files in a directory, without those of dependencies and builds."""
+    return [
+        item
+        for item in sorted(root.rglob("*"))
+        if not is_ignored_path(item, root)
+        and item.is_file()
+        and item.suffix.lower() in _SOURCE_EXTENSIONS
+    ]
+
+
+def join_source_files(files: Iterable[Path]) -> str:
+    """Return the content of *files*, each under its name. Unreadable ones are left out."""
     parts: list[str] = []
-    for item in sorted(root.rglob("*")):
-        if is_ignored_path(item, root):
+    for file in files:
+        try:
+            parts.append(f"### File: {file}\n{file.read_text(errors='replace')}")
+        except OSError:
             continue
-        if item.is_file() and item.suffix.lower() in _SOURCE_EXTENSIONS:
-            try:
-                content = item.read_text(errors="replace")
-                parts.append(f"### File: {item}\n{content}")
-            except Exception:
-                pass
     return "\n\n".join(parts)

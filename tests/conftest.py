@@ -98,8 +98,13 @@ def mock_git(mocker):
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path_factory, monkeypatch):
-    """Keep the developer's settings out of every test: files, saved choices, variables."""
+    """Keep the developer's settings out of every test: files, saved choices, variables.
+
+    devtool also looks for rules in the folders around the current one, so that is an
+    empty one too.
+    """
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.chdir(tmp_path_factory.mktemp("folder"))
     for name in [name for name in os.environ if name.startswith("DEVTOOL_")]:
         monkeypatch.delenv(name)
 

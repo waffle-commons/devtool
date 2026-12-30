@@ -6,7 +6,7 @@ from typing import Optional
 from rich.console import Console
 from rich.text import Text
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..errors import REQUEST_SPECIFIC_ERRORS
 from ..utils.docgen_utils import DOC_TYPE_LABELS
 from ._errors import show_error
@@ -33,6 +33,7 @@ def run_single_docgen(
 
     existing_doc: Optional[str] = None
     if dest_path.exists():
+        protect([dest_path])
         try:
             existing_doc = dest_path.read_text()
         except (OSError, UnicodeError) as e:  # as a new document, it would be lost

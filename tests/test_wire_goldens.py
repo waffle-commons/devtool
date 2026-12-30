@@ -124,6 +124,8 @@ def wire(tmp_path, monkeypatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(f"{git}.stage_all", lambda: True)
     monkeypatch.setattr(f"{git}.has_staged_changes", lambda: True)
     monkeypatch.setattr(f"{git}.get_staged_diff", lambda: DIFF)
+    monkeypatch.setattr(f"{git}.get_staged_files", lambda: [])
+    monkeypatch.setattr(f"{git}.get_branch_files", lambda branch: [])
     monkeypatch.setattr(f"{git}.get_branch_diff", lambda branch: (DIFF, "main"))
 
     calls: list[dict[str, Any]] = []

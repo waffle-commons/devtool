@@ -9,11 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import ConfigError
-from ..interfaces import Locality
 from ..utils.path_utils import find_repo_root, short_path
-from .legacy import find_legacy_problems, is_legacy, upgrade
-from .model import Config
-from .providers import ProviderConfig
+from .legacy import drop_empty, find_legacy_problems, is_legacy, upgrade
 from .schema import (
     SCHEMA,
     KeyPath,
@@ -28,19 +25,25 @@ CONFIG_NAME = ".devtool.toml"
 _DEPRECATED = (
     "{} is in the old format. It still works; `devtool config migrate` converts it."
 )
+_OLD_HINT = (
+    "This file is in the old format. Correct it, then `devtool config migrate` can "
+    "convert it."
+)
 
 
 @dataclass(frozen=True)
 class ConfigFile:
     """One file. ``data`` is always in the current format, whatever the file uses.
 
-    ``ignored`` lists the settings that mean nothing, which only an old file may have.
+    ``of_project`` tells whether it belongs to a project, and not to the user. ``ignored``
+    lists the settings that mean nothing, which only an old file may have.
     """
 
     path: Path
     text: str
     digest: str
     data: dict[str, Any]
+    of_project: bool = False
     legacy: bool = False
     ignored: tuple[str, ...] = ()
 
@@ -75,7 +78,7 @@ def read_user_file() -> ConfigFile | None:
     """
     path = user_config_path()
     if path.is_file():
-        return _read(path, None)
+        return _read(path, of_project=False)
     if is_config_chosen():
         raise ConfigError(
             f"DEVTOOL_CONFIG names a file that does not exist: {path}",
@@ -84,59 +87,89 @@ def read_user_file() -> ConfigFile | None:
     return None
 
 
-def find_project_files(start: Path) -> list[Path]:
-    """List the config files that apply to *start*, the closest one last.
+def find_project_files() -> list[Path]:
+    """List the config files of the current project, the closest one last.
 
-    They are looked for from the root of the repository down to *start*, so that the rules
-    of a repository also hold in its subfolders.
+    They are looked for from the root of the repository down to the current folder, so
+    that the settings of a repository also hold in its subfolders.
     """
-    folder = start.resolve()
-    if not folder.is_dir():
-        folder = folder.parent
+    folder = Path.cwd().resolve()
     root = find_repo_root(folder) or folder
     folders = [folder, *folder.parents]
-    folders = folders[: folders.index(root) + 1]
-    own = user_config_path().resolve()
-    candidates = (parent / CONFIG_NAME for parent in reversed(folders))
-    return [path for path in candidates if path.is_file() and path.resolve() != own]
+    return _config_files(reversed(folders[: folders.index(root) + 1]))
 
 
-def read_project_file(path: Path, user: Config) -> ConfigFile:
-    """Read the file of a project, given what the user's own file says."""
-    return _read(path, user)
+def find_rules(places: Iterable[Path]) -> list[Path]:
+    """List the config files in all the folders around *places*, the outermost first.
+
+    Their privacy rules protect what is below them, wherever devtool runs from. Unlike the
+    settings, rules do not stop at the root of a repository: they can only forbid.
+    """
+    folders: set[Path] = set()
+    for place in places:
+        folders.add(place if place.is_dir() else place.parent)
+        if place.is_symlink():
+            folders.add(place.resolve().parent)
+    around = {
+        above
+        for folder in folders
+        for path in (folder.absolute(), folder.resolve())
+        for above in (path, *path.parents)
+    }
+    return _config_files(sorted(around, key=lambda path: (len(path.parts), path)))
 
 
-def _read(path: Path, user: Config | None) -> ConfigFile:
+def _config_files(folders: Iterable[Path]) -> list[Path]:
+    """List the config files in *folders*, except those of the user."""
+    own = {user_config_path().resolve(), (Path.home() / CONFIG_NAME).resolve()}
+    candidates = (folder / CONFIG_NAME for folder in folders)
+    return [path for path in candidates if path.is_file() and path.resolve() not in own]
+
+
+def read_project_file(path: Path) -> ConfigFile:
+    """Read the file of a project.
+
+    Raises:
+        ConfigError: If it is not valid.
+    """
+    return _read(path, of_project=True)
+
+
+def _read(path: Path, *, of_project: bool) -> ConfigFile:
     label = short_path(path)
     try:
         raw = path.read_bytes()
-        text = raw.decode()
+        text = raw.decode("utf-8-sig")  # some editors of Windows add a mark in front
         data = tomllib.loads(text)
     except OSError as error:
         raise ConfigError(f"{label} cannot be read: {error.strerror}.") from error
     except UnicodeDecodeError as error:
         raise ConfigError(f"{label} is not a text file in UTF-8.") from error
-    except tomllib.TOMLDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise ConfigError(
             f"{label} is not valid TOML: {error}.",
             hint="Correct the file: devtool does not guess what it was meant to say.",
         ) from error
 
     legacy = is_legacy(data)
+    if legacy:
+        data = drop_empty(data)
     problems = find_legacy_problems(data) if legacy else find_problems(data, SCHEMA)
     unknown: list[Problem] = []
     wrong: list[Problem] = []
     for problem in problems:
         (unknown if legacy and problem.unknown else wrong).append(problem)
-    file = ConfigFile(path, text, hashlib.sha256(raw).hexdigest(), data)
-    raise_problems(wrong, file.locate)
+    digest = hashlib.sha256(raw).hexdigest()
+    file = ConfigFile(path, text, digest, data, of_project)
     if not legacy:
+        raise_problems(wrong, file.locate)
         return file
+    raise_problems(wrong, file.locate, hint=_OLD_HINT)
     ignored = tuple(
         f"{file.locate(p.path)}: {format_path(p.path)} is ignored. {p.message}"
         for p in unknown
     )
-    data = upgrade(data, _locate_endpoint, user)
+    data = upgrade(data, of_project=of_project)
     return replace(file, data=data, legacy=True, ignored=ignored)
 
 
@@ -152,21 +185,10 @@ def list_notes(file: ConfigFile) -> list[str]:
     return notes
 
 
-def _locate_endpoint(url: str) -> Locality | None:
-    """Tell where an endpoint is. It may be written as ``ENV:NAME``."""
-    url = expand(url)
-    return None if url.startswith("ENV:") else ProviderConfig("", "", url).locality
-
-
-def expand(value: str) -> str:
-    """Replace ``ENV:NAME`` by the variable, or leave it if the variable is not set."""
-    if not value.startswith("ENV:"):
-        return value
-    return os.environ.get(value.removeprefix("ENV:")) or value
-
-
 def raise_problems(
-    problems: Iterable[Problem], locate: Callable[[KeyPath], str]
+    problems: Iterable[Problem],
+    locate: Callable[[KeyPath], str],
+    hint: str = "The settings are described in .devtool.toml.example.",
 ) -> None:
     """Raise an error that lists *problems*, if there are any."""
     lines = [
@@ -174,7 +196,4 @@ def raise_problems(
         for problem in problems
     ]
     if lines:
-        raise ConfigError(
-            "\n".join(lines),
-            hint="The settings are described in .devtool.toml.example.",
-        )
+        raise ConfigError("\n".join(lines), hint=hint)

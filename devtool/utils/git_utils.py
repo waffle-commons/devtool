@@ -1,5 +1,9 @@
+import os
 import subprocess
+from pathlib import Path
 from typing import Optional
+
+from ..errors import DevtoolError
 
 # Maximum characters allowed for a diff chunk before we warn the user
 MAX_DIFF_LENGTH = 15000
@@ -30,6 +34,37 @@ def get_staged_diff() -> Optional[str]:
         return result.stdout.strip()
     except subprocess.SubprocessError:
         return None
+
+
+def get_staged_files() -> list[Path]:
+    """Return the files in the staged diff. Those that it deletes do not exist anymore."""
+    return _list_files("--staged")
+
+
+def get_branch_files(target_branch: str) -> list[Path]:
+    """Return the files in the diff that :func:`get_branch_diff` made with this branch."""
+    is_head = target_branch == "HEAD"
+    return _list_files("HEAD" if is_head else f"{target_branch}...HEAD")
+
+
+def _list_files(scope: str) -> list[Path]:
+    """Return the files that ``git diff`` compares.
+
+    Raises:
+        DevtoolError: If git fails. Without them, nobody knows which privacy rules apply.
+    """
+    try:
+        top, names = (
+            subprocess.run(["git", *command], capture_output=True, check=True).stdout
+            for command in (
+                ["rev-parse", "--show-toplevel"],
+                ["diff", "--name-only", "-z", scope, "--"],
+            )
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DevtoolError("git cannot list the files of this diff.") from error
+    root = Path(os.fsdecode(top.rstrip(b"\r\n")))
+    return [root / os.fsdecode(name) for name in names.split(b"\0") if name]
 
 
 def stage_all() -> bool:

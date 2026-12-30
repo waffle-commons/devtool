@@ -1,19 +1,27 @@
 """Converts files from the format before RFC 028 (``devtool config migrate``)."""
 
+import re
 import tomllib
 from pathlib import Path
 
 from ..errors import ConfigError
 from ..utils.path_utils import short_path
-from ..utils.private_files import replace_file
+from ..utils.private_files import replace_file, state_dir, write_private
 from ..utils.toml_writer import dumps
-from .building import Merged, build
-from .files import ConfigFile, find_project_files, read_project_file, read_user_file
+from .files import (
+    CONFIG_NAME,
+    ConfigFile,
+    find_project_files,
+    raise_problems,
+    read_project_file,
+    read_user_file,
+)
+from .legacy import find_losses
 from .summary import hide_secrets
 
 _HEADER = """\
 # Settings of devtool. .devtool.toml.example describes all of them.
-# Converted from the old format: {backup} has your version, with its comments.
+# Converted from the old format.{backup}
 
 """
 
@@ -24,10 +32,8 @@ def find_old_files() -> list[ConfigFile]:
     Raises:
         ConfigError: If one of the files is not valid.
     """
-    user_file = read_user_file()
-    user = build(Merged(user_file))
-    files = [read_project_file(path, user) for path in find_project_files(Path.cwd())]
-    return [file for file in (user_file, *files) if file and file.legacy]
+    projects = map(read_project_file, find_project_files())
+    return [file for file in (read_user_file(), *projects) if file and file.legacy]
 
 
 def adds_consent(file: ConfigFile) -> bool:
@@ -47,24 +53,42 @@ def convert(file: ConfigFile, *, hidden: bool = False) -> str:
     Args:
         file: The file to convert.
         hidden: Leave out its keys and passwords, to show the result.
+
+    Raises:
+        ConfigError: If the current format cannot say the same.
     """
+    raise_problems(
+        find_losses(tomllib.loads(file.text)),
+        file.locate,
+        hint="Nothing has changed. Correct this, then run the command again.",
+    )
     data = hide_secrets(file.data) if hidden else file.data
-    return _HEADER.format(backup=_free_backup(file.path).name) + dumps(data)
+    # The file of a project goes to people who do not have the backup.
+    backup = "" if file.of_project else f" Yours: {short_path(_backup_path(file))}"
+    return _HEADER.format(backup=backup) + dumps(data)
 
 
 def write_converted(file: ConfigFile) -> str:
-    """Convert *file* in place, and keep the old version next to it.
+    """Convert *file* in place, and keep the old version in the user's own folder.
+
+    It may contain a key, so it must not be where git would find it.
 
     Returns:
         The path of the old version, in a short form for messages.
 
     Raises:
-        ConfigError: If a file cannot be written. The config is then unchanged.
+        ConfigError: If it cannot be converted. The config is then unchanged.
     """
-    backup, converted = _free_backup(file.path), convert(file)
+    if file.of_project and file.path.is_symlink():
+        raise ConfigError(
+            f"{file.label} is a link, and devtool does not change what the link of a "
+            "project leads to.",
+            hint="Run the command where the file itself is.",
+        )
+    backup, converted = _backup_path(file), convert(file)
     try:
-        replace_file(backup, file.text, like=file.path)
-        replace_file(file.path, converted, like=file.path)
+        write_private(backup, file.text)
+        replace_file(file.path, converted)
     except OSError as error:
         raise ConfigError(
             f"{file.label} cannot be converted: {error.strerror}.",
@@ -73,10 +97,12 @@ def write_converted(file: ConfigFile) -> str:
     return short_path(backup)
 
 
-def _free_backup(path: Path) -> Path:
-    """Return a name that is free: a second migration must not destroy a backup."""
-    backup, number = path.with_name(f"{path.name}.bak"), 1
-    while backup.exists():
+def _backup_path(file: ConfigFile) -> Path:
+    """Return a path that is free: a second migration must not destroy a backup."""
+    folder = re.sub(r"[^\w.-]+", "-", file.path.absolute().parent.name)
+    path = state_dir() / "backups" / f"{folder}{CONFIG_NAME}"
+    free, number = path, 1
+    while free.exists(follow_symlinks=False):
         number += 1
-        backup = path.with_name(f"{path.name}.bak{number}")
-    return backup
+        free = path.with_name(f"{path.name}.{number}")
+    return free

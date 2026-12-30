@@ -5,7 +5,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..utils import git_utils
 from ._llm_helpers import model_label, render_answer, show_routes
 from ._options import uses_models
@@ -64,6 +64,7 @@ def pre_review_cmd(
             f"[yellow]No differences found compared to '{resolved_branch}'.[/yellow]"
         )
         raise typer.Exit(code=0)
+    protect(git_utils.get_branch_files(resolved_branch or "HEAD"))
 
     if git_utils.is_diff_massive(diff):
         diff, was_truncated = git_utils.truncate_diff(diff)

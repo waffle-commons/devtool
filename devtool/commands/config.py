@@ -1,7 +1,5 @@
 """config commands — show, convert and trust the config files (RFC 028 §5)."""
 
-from pathlib import Path
-
 import typer
 from rich.console import Console
 from rich.text import Text
@@ -11,12 +9,17 @@ from ..config.files import (
     find_project_files,
     raise_problems,
     read_project_file,
-    user_config_path,
 )
 from ..config.loader import load_user_config
 from ..config.migration import adds_consent, convert, find_old_files, write_converted
-from ..config.projects import find_written_keys, is_trusted, list_sensitive, restrict
-from ..config.summary import list_settings
+from ..config.projects import (
+    find_written_keys,
+    is_trusted,
+    list_sensitive,
+    restrict,
+    use_own_names,
+)
+from ..config.summary import hide_secrets, list_settings
 from ..utils.path_utils import short_path
 from ..utils.toml_writer import dumps, format_value
 from ..utils.trust_store import read_trusted, write_trusted
@@ -58,7 +61,7 @@ def migrate_cmd(
 ) -> None:
     """Convert config files that were written for an older devtool.
 
-    Each one is replaced, and your version is kept next to it.
+    Each one is replaced, and your version is kept in ~/.devtool/backups.
     """
     files = find_old_files()
     if not files:
@@ -67,7 +70,7 @@ def migrate_cmd(
         if dry_run:
             console.print(Text(f"{file.label} would become:\n", style="bold"))
             console.print(Text(convert(file, hidden=True)), soft_wrap=True)
-        elif file.path != user_config_path() and not typer.confirm(
+        elif file.of_project and not typer.confirm(
             f"{file.label} belongs to a project, and older versions of devtool cannot "
             "read the new format. Convert it?"
         ):
@@ -93,7 +96,7 @@ def trust_cmd(
     ),
 ) -> None:
     """Let the config of this project choose providers, addresses and keys."""
-    paths = find_project_files(Path.cwd())
+    paths = find_project_files()
     if not paths:
         console.print("There is no project config here.")
         return
@@ -108,8 +111,8 @@ def trust_cmd(
 
     user = load_user_config()
     for path in paths:
-        file = read_project_file(path, user)
-        _, refused = restrict(file, user)
+        file = read_project_file(path)
+        _, refused = restrict(use_own_names(file.data, user), user)
         if is_trusted(file, trusted):
             console.print(Text(f"{file.label} is already trusted."))
             continue
@@ -118,7 +121,8 @@ def trust_cmd(
             continue
         raise_problems(find_written_keys(file), file.locate)
         console.print(Text(f"{file.label} contains:\n", style="bold"))
-        console.print(Text(dumps(list_sensitive(file))), soft_wrap=True)
+        sensitive = hide_secrets(list_sensitive(file))
+        console.print(Text(dumps(sensitive)), soft_wrap=True)
         show_warning(
             "If you trust it, it decides where your code goes, and which of your keys "
             "go there too. devtool asks again if the file changes."

@@ -7,10 +7,10 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..errors import DevtoolError
 from ..utils import git_utils
-from ..utils.path_utils import collect_source_files
+from ..utils.path_utils import join_source_files, list_source_files
 from ..utils.secrets_scanner import SecretsScanner
 from ._errors import show_error
 from ._llm_helpers import model_label, render_answer, show_routes
@@ -75,6 +75,7 @@ def sec_audit_cmd(
         if not code:
             console.print("[red]Failed to extract staged diff.[/red]")
             raise typer.Exit(code=1)
+        protect(git_utils.get_staged_files())
         target_label = "staged diff"
     else:
         target = path or Path(".")
@@ -93,7 +94,9 @@ def sec_audit_cmd(
             console.print(
                 f"[blue]Collecting source files from [bold]{target}[/bold]...[/blue]"
             )
-            code = collect_source_files(target)
+            files = list_source_files(target)
+            protect(files)
+            code = join_source_files(files)
             if not code.strip():
                 console.print(
                     "[yellow]No source files found in the specified directory.[/yellow]"

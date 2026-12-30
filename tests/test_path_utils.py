@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from devtool.utils.path_utils import _IGNORE_DIRS, collect_source_files, is_ignored_path
+from devtool.utils.path_utils import (
+    _IGNORE_DIRS,
+    is_ignored_path,
+    join_source_files,
+    list_source_files,
+)
 
 # ── is_ignored_path ──────────────────────────────────────────────────────────
 
@@ -57,18 +62,17 @@ class TestIsIgnoredPath:
         assert is_ignored_path(other, tmp_path) is True
 
 
-# ── collect_source_files ─────────────────────────────────────────────────────
+# ── list_source_files, join_source_files ─────────────────────────────────────
 
 
-class TestCollectSourceFiles:
+class TestSourceFiles:
     def test_collects_python_file_in_tmp_path(self, tmp_path: Path) -> None:
         """Smoke test: a .py file under tmp_path is reachable (regression for T0.3)."""
         (tmp_path / "hello.py").write_text("print('hi')")
 
-        output = collect_source_files(tmp_path)
+        output = join_source_files(list_source_files(tmp_path))
 
-        assert "hello.py" in output
-        assert "print('hi')" in output
+        assert output == f"### File: {tmp_path / 'hello.py'}\nprint('hi')"
 
     def test_skips_vendor_subdirectory(self, tmp_path: Path) -> None:
         (tmp_path / "src.py").write_text("ok = True")
@@ -76,7 +80,20 @@ class TestCollectSourceFiles:
         vendor.mkdir()
         (vendor / "lib.py").write_text("vendored = True")
 
-        output = collect_source_files(tmp_path)
+        assert list_source_files(tmp_path) == [tmp_path / "src.py"]
 
-        assert "src.py" in output
-        assert "vendored = True" not in output
+    def test_only_source_files_in_order(self, tmp_path: Path) -> None:
+        for name in ("b.PY", "a.ts", "notes.md", "data.bin"):
+            (tmp_path / name).write_text(name)
+        (tmp_path / "folder.py").mkdir()
+
+        files = list_source_files(tmp_path)
+
+        assert [file.name for file in files] == ["a.ts", "b.PY"]
+
+    def test_a_file_that_cannot_be_read_is_left_out(self, tmp_path: Path) -> None:
+        (tmp_path / "a.py").write_text("x = 1")
+
+        output = join_source_files([tmp_path / "gone.py", tmp_path / "a.py"])
+
+        assert output == f"### File: {tmp_path / 'a.py'}\nx = 1"

@@ -9,11 +9,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from ..container import get_generation_service
+from ..container import get_generation_service, protect
 from ..utils import git_utils
 from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
-from ..utils.path_utils import collect_source_files
+from ..utils.path_utils import join_source_files, list_source_files
 from ._docgen_helpers import run_single_docgen
 from ._llm_helpers import render_answer, show_routes
 from ._options import uses_models
@@ -66,7 +66,9 @@ def docgen_cmd(
         console.print(
             f"[blue]Collecting source files from [bold]{root}[/bold]...[/blue]"
         )
-        source_code = collect_source_files(root)
+        files = list_source_files(root)
+        protect(files)
+        source_code = join_source_files(files)
         if not source_code.strip():
             console.print(
                 "[yellow]No source files found in the specified directory.[/yellow]"
@@ -93,6 +95,7 @@ def docgen_cmd(
 
         existing_doc: Optional[str] = None
         if dest_path.exists():
+            protect([dest_path])
             try:
                 existing_doc = dest_path.read_text()
             except (OSError, UnicodeError) as e:  # as a new document, it would be lost

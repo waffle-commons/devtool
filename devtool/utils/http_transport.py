@@ -94,7 +94,7 @@ def classify_host(host: str) -> Locality:
         return "cloud"
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
-    if address.is_loopback:
+    if address.is_loopback or address.is_unspecified:  # 0.0.0.0 leads to this machine
         return "local"
     in_lan = any(
         address in network

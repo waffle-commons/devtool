@@ -8,7 +8,7 @@ from difflib import get_close_matches
 from typing import Any
 
 from ..interfaces import GenerationOptions
-from .files import ConfigFile, expand, list_notes, raise_problems
+from .files import ConfigFile, list_notes, raise_problems
 from .model import (
     BUILTIN_PROVIDER,
     Config,
@@ -17,12 +17,12 @@ from .model import (
     RouteConfig,
     to_ref,
 )
-from .providers import PRESETS, ProviderConfig, api_root
+from .providers import PRESETS, ProviderConfig, api_root, expand
 from .schema import KeyPath, Problem, is_address
 from .secrets import is_key_reference
 
+OPTION_NAMES = ("max_output_tokens", "context_window", "temperature", "reasoning")
 _OFF = ("", "0", "false", "no", "off")
-_OPTION_NAMES = ("max_output_tokens", "context_window", "temperature", "reasoning")
 
 
 class Merged:
@@ -53,7 +53,7 @@ class Merged:
         """
         if whole_providers:
             for name in data.get("providers", {}):
-                self._forget(("providers", name))
+                self.forget(("providers", name))
         self._merge(self.data, data, file, ())
 
     def locate(self, path: KeyPath) -> str:
@@ -76,9 +76,10 @@ class Merged:
             extra.get(setting) not in (None, base.get(setting))
             for setting in ("base_url", "preset", "type")
         ):
-            # A key belongs to the address it was declared with. It must not go to
-            # another one because a second file changes the address.
-            self._forget((*path, "api_key"))
+            # The key and the locality belong to the address they were declared with. They
+            # must not apply to another one because a second file changes the address.
+            self.forget((*path, "api_key"))
+            self.forget((*path, "locality"))
         for key, value in extra.items():
             here = (*path, key)
             if isinstance(value, dict) and not _is_inline_ref(here, value):
@@ -89,7 +90,8 @@ class Merged:
                 base[key] = value
                 self.origins[here] = file
 
-    def _forget(self, path: KeyPath) -> None:
+    def forget(self, path: KeyPath) -> None:
+        """Remove a setting, or a whole table."""
         table = self.data
         for key in path[:-1]:
             table = table.get(key, {})
@@ -109,8 +111,8 @@ def build(merged: Merged) -> Config:
     providers: dict[str, ProviderConfig] = {}
     for name, declared in data.get("providers", {}).items():
         try:
-            providers[name] = _build_provider(name, declared)
-        except _Misfit as misfit:
+            providers[name] = build_provider(name, declared)
+        except Misfit as misfit:
             problems.append(Problem(("providers", name, *misfit.path), str(misfit)))
     general, routing = data.get("general", {}), data.get("routing", {})
     privacy = data.get("privacy", {})
@@ -160,7 +162,7 @@ def _build_privacy(rules: Mapping[str, Any], merged: Merged) -> PrivacyConfig:
     return PrivacyConfig(mode, rules.get("allow_cloud", False), local_only_by)
 
 
-class _Misfit(Exception):
+class Misfit(Exception):
     """A setting of a provider that does not fit the others."""
 
     def __init__(self, message: str, *path: str) -> None:
@@ -168,29 +170,30 @@ class _Misfit(Exception):
         self.path = path
 
 
-def _build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
+def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
     """Complete a declared provider with its preset: the one it names, or its namesake."""
     base = PRESETS.get(declared.get("preset", name))
     if base is None and "preset" in declared:
         close = get_close_matches(declared["preset"], PRESETS, n=1)
         hint = f" Did you mean {close[0]}?" if close else ""
-        raise _Misfit(f"There is no such preset.{hint}", "preset")
+        raise Misfit(f"There is no such preset.{hint}", "preset")
     type = declared.get("type") or (base.type if base else "")
     if not type:
-        raise _Misfit('It needs a type, such as type = "openai_compat".')
+        raise Misfit('It needs a type, such as type = "openai_compat".')
     if base and base.type != type:
         if "preset" in declared:
-            raise _Misfit(f"The preset {base.name} is of type {base.type}.", "type")
+            raise Misfit(f"The preset {base.name} is of type {base.type}.", "type")
         base = None
     if base is None:
-        base = ProviderConfig(name, type)
+        keep_alive = PRESETS["ollama"].keep_alive if type == "ollama" else None
+        base = ProviderConfig(name, type, keep_alive=keep_alive)
 
     url = expand(declared.get("base_url", ""))
     if url and not is_address(url):
         variable = declared["base_url"].removeprefix("ENV:")
-        raise _Misfit(f"The variable {variable} does not hold an address.", "base_url")
+        raise Misfit(f"The variable {variable} does not hold an address.", "base_url")
     if type == "ollama" and url.rstrip("/").endswith("/v1"):
-        raise _Misfit(
+        raise Misfit(
             "The address of an Ollama server does not end in /v1. Leave that out, or "
             'set type = "openai_compat".',
             "base_url",
@@ -213,7 +216,7 @@ def _build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
 
 def _to_options(settings: Mapping[str, Any]) -> GenerationOptions:
     return GenerationOptions(
-        **{name: settings[name] for name in _OPTION_NAMES if name in settings}
+        **{name: settings[name] for name in OPTION_NAMES if name in settings}
     )
 
 

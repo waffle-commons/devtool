@@ -35,6 +35,7 @@ def _routes(config: Config) -> dict[str, str]:
         ("[models]\nfast = {endpoint = 'http://h', model = 'x'}", True),
         ("[models]\nfast = {model = 'x'}", True),
         ("[models]\nfast = 'mistral'", True),
+        ("[models]\nfast = ''", True),
         # These mean the same in both formats, or make sense only in the new one.
         ("[models]\nfast = 'x'", False),
         ("[models]\nfast = 'ollama'", False),
@@ -193,11 +194,104 @@ def test_the_documented_setups_work_as_written(
     assert config.warnings == (f"~/.devtool.toml {OLD}",)
 
 
+@pytest.mark.parametrize(
+    ("text", "server"),
+    [
+        ("[ollama]\nendpoint = 'http://10.0.0.5:1'", "ollama http://10.0.0.5:1"),
+        (
+            "[inference.default]\nprovider = 'openai'\nendpoint = 'http://10.0.0.5:1'",
+            "openai_compat http://10.0.0.5:1/v1",
+        ),
+    ],
+)
+def test_what_is_not_listed_has_the_built_in_model(
+    user_file: Path, text: str, server: str
+) -> None:
+    """A tiny model for commit messages must not do the reviews."""
+    user_file.write_text(f"{text}\n[models]\nfast = 'tiny'")
+    routes = _routes(load_config())
+    del routes["embedding"]
+    expected = dict.fromkeys(routes, f"{server} gemma4")
+    assert routes == {**expected, "fast": f"{server} tiny"}
+
+
+def test_an_empty_text_means_not_set(
+    user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_file.write_text("""
+[inference.default]
+endpoint = ""
+[ollama]
+endpoint = "http://10.0.0.5:11434"
+keep_alive = ""
+[models]
+default = "d"
+fast = ""
+review = { provider = "openai", endpoint = "http://10.0.0.6/v1", api_key = "", model = "r" }
+""")
+    config = load_config()
+    ollama = "ollama http://10.0.0.5:11434"
+    assert _routes(config) == {
+        "default": f"{ollama} d",
+        "fast": f"{ollama} d",
+        "coding": f"{ollama} d",
+        "review": "openai_compat http://10.0.0.6/v1 r",
+        "embedding": f"{ollama} nomic-embed-text",
+    }
+    assert config.providers["ollama"].keep_alive == "10m"
+    assert config.providers["10-0-0-6"].api_key == ""
+
+
+def test_a_rule_is_never_left_out(user_file: Path) -> None:
+    user_file.write_text("[ollama]\n[privacy]\nmode = ''")
+    with pytest.raises(ConfigError, match="privacy.mode: It must be"):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[inference.embedding]\nendpoint = 'http://10.0.0.5:1'\nkeep_alive = '3h'",
+        "[ollama]\nendpoint = 'http://10.0.0.5:1'\nkeep_alive = '3h'",
+    ],
+)
+def test_embeddings_go_where_the_file_says(user_file: Path, text: str) -> None:
+    """Even if it does not name their model."""
+    user_file.write_text(f"""
+[inference.default]
+provider = "openai"
+endpoint = "http://localhost:8000"
+{text}
+""")
+    config = load_config()
+    provider, model, _ = config_route("embedding", config)
+    assert (provider.base_url, model) == ("http://10.0.0.5:1", "nomic-embed-text")
+    assert provider.keep_alive == "3h"
+
+
+def test_one_server_with_two_durations(user_file: Path) -> None:
+    user_file.write_text("""
+[inference.default]
+keep_alive = "5m"
+[inference.embedding]
+keep_alive = "1h"
+[models]
+default = "d"
+embedding = "e"
+""")
+    config = load_config()
+    found = {p: config_route(p, config) for p in ("fast", "embedding")}
+    assert [provider.keep_alive for provider, _, _ in found.values()] == ["5m", "1h"]
+    assert {provider.base_url for provider, _, _ in found.values()} == {
+        "http://localhost:11434"
+    }
+
+
 def test_a_server_that_people_run_themselves_is_not_the_cloud(user_file: Path) -> None:
     """Its name alone cannot tell, and an Ollama server is seldom someone else's."""
     user_file.write_text(RFC_017)
     provider, _, _ = config_route("review", load_config())
-    assert (provider.locality, provider.keep_alive) == ("lan", None)
+    assert (provider.locality, provider.keep_alive) == ("lan", "10m")
     user_file.write_text("[ollama]\nendpoint = 'https://ollama.com'")
     config = load_config()
     assert config_route("review", config)[0].locality == "cloud"
@@ -342,6 +436,27 @@ def test_an_endpoint_in_a_variable(
     assert _routes(load_config())["fast"] == "ollama http://gpu.lan:11434 gemma4"
 
 
+def test_variables_have_the_same_meaning_as_what_they_hold(
+    user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_file.write_text("""
+[models.review]
+provider = "openai"
+endpoint = "ENV:THE_URL"
+model = "ENV:THE_MODEL"
+""")
+    monkeypatch.setenv("THE_URL", "http://localhost:8000/api")
+    with pytest.raises(ConfigError, match="review.model: The variable THE_MODEL is n"):
+        load_config()
+    monkeypatch.setenv("THE_MODEL", "big")
+    config = load_config()
+    assert _routes(config)["review"] == "openai_compat http://localhost:8000/api/v1 big"
+    monkeypatch.setenv("THE_URL", "https://api.example.com/v1")
+    config = load_config()
+    assert _routes(config)["review"] == "openai_compat https://api.example.com/v1 big"
+    assert config.privacy.allow_cloud
+
+
 def test_old_consent_does_not_beat_local_only(user_file: Path) -> None:
     user_file.write_text(EXAMPLE_4 + "[privacy]\nmode = 'local-only'")
     config = load_config()
@@ -382,7 +497,7 @@ def test_what_the_old_loader_ignored_is_only_reported(user_file: Path) -> None:
 [ollama]
 modle = "x"
 [models]
-architecture = { provider = "openai", endpoint = "http://h", model = "x" }
+architecture = { provider = "openai", endpoint = "http://h" }
 [models.fast]
 model = "tiny"
 temperature = 1
@@ -433,6 +548,33 @@ def test_an_old_project_file_still_chooses_all_models(
     assert config.warnings == (f".devtool.toml {OLD}",)
 
 
+def test_the_usual_address_in_a_project_means_my_ollama(
+    project: Path, user_file: Path
+) -> None:
+    """Most of these files are copies of the example, wherever the server of each one is."""
+    user_file.write_text("[providers.ollama]\nbase_url = 'http://10.0.0.5:11434'")
+    (project / ".devtool.toml").write_text(EXAMPLE_1)
+    config = load_config()
+    assert _routes(config)["coding"] == (
+        "ollama http://10.0.0.5:11434 qwen3-coder:latest"
+    )
+    assert config.warnings == (f".devtool.toml {OLD}",)
+
+
+def test_an_old_project_file_that_names_my_server_with_a_variable(
+    project: Path, user_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("THE_URL", "http://10.0.0.5:11434")
+    user_file.write_text("[ollama]\nendpoint = 'http://10.0.0.5:11434'")
+    (project / ".devtool.toml").write_text(
+        "[ollama]\nendpoint = 'ENV:THE_URL'\n[models]\nfast = 'theirs'"
+    )
+    config = load_config()
+    assert _routes(config)["fast"] == "ollama http://10.0.0.5:11434 theirs"
+    assert _routes(config)["review"] == "ollama http://10.0.0.5:11434 gemma4"
+    assert [w for w in config.warnings if OLD not in w] == []
+
+
 def test_an_old_project_file_that_names_my_own_servers(
     project: Path, user_file: Path
 ) -> None:
@@ -457,7 +599,6 @@ def test_an_old_project_file_cannot_move_the_work(
     same = {"warnings": (), "models": {}, "origins": {}, "written": {}}
     assert replace(after, project_files=(), **same) == replace(before, **same)
     [refusal] = [w for w in after.warnings if "not trusted" in w]
-    assert "providers.openai" in refusal
     assert "models.default" in refusal
     assert "(openai is not one of your providers)" in refusal
     assert "the project defines openai itself" not in refusal

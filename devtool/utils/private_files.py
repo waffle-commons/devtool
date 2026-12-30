@@ -11,7 +11,7 @@ def state_dir() -> Path:
 
 
 def write_private(path: Path, text: str) -> None:
-    """Write *text* so that nobody else can read it.
+    """Write *text* so that nobody else can read it. A link there is replaced.
 
     Args:
         path: The file to create or replace. Its folder is created if needed.
@@ -24,13 +24,13 @@ def write_private(path: Path, text: str) -> None:
     _replace(path, text, 0o600)
 
 
-def replace_file(path: Path, text: str, *, like: Path) -> None:
-    """Write *text* with the permissions of *like*. A link still points to its file.
+def replace_file(path: Path, text: str) -> None:
+    """Replace the content of a file, but not its permissions. A link stays a link.
 
     Raises:
         OSError: If it cannot be written. The old content is then still there.
     """
-    _replace(path.resolve(), text, like.stat().st_mode & 0o777)
+    _replace(path.resolve(), text, path.stat().st_mode & 0o777)
 
 
 def _replace(path: Path, text: str, mode: int) -> None:
