@@ -1,5 +1,7 @@
 # 0.1.0-alpha3 Release Summary
 
+> This is about 0.1.0-alpha3, of May 2026. Much has changed since: see the [changelog](CHANGELOG.md).
+
 **Date:** May 18, 2026  
 **Commit:** devtool 0.1.0-alpha3 — Feature-Complete Alpha Release
 

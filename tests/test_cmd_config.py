@@ -87,7 +87,11 @@ def test_without_a_file_all_settings_are_built_in() -> None:
     result = _config("show")
     assert result.exit_code == 0
     shown = _shown(result)
-    assert {origin for _, origin in shown.values()} == {"built-in"}
+    windows = {name for name in shown if name.endswith(".context_window")}
+    for name, (_, origin) in shown.items():
+        is_window = name in windows
+        assert origin == ("built-in, for ollama only" if is_window else "built-in")
+    assert len(windows) == 4
     assert shown["routing.default_provider"] == ('"ollama"', "built-in")
     assert shown["providers.ollama.models.default"] == ('"gemma4"', "built-in")
     assert shown["privacy.allow_cloud"] == ("false", "built-in")
@@ -118,7 +122,7 @@ def test_where_each_setting_comes_from(user_file: Path, project: Path) -> None:
         "models.review": ('{ provider = "groq", model = "a/b" }', mine),
         "options.review.max_output_tokens": ("9000", mine),
         "options.review.context_window": ("500", theirs),
-        "options.fast.context_window": ("4096", "built-in"),
+        "options.fast.context_window": ("4096", "built-in, for ollama only"),
         "privacy.allow_cloud": ("false", theirs),
         "providers.gpu.temperature": ("0.5", mine),
         "providers.groq.type": ('"openai_compat"', "built-in"),
@@ -166,10 +170,11 @@ def test_headers_are_shown_like_keys(user_file: Path) -> None:
 
 
 def test_what_is_shown_is_complete(user_file: Path) -> None:
-    """As a config file, it means the same."""
+    """As a config file, it means the same, but for what only concerns one provider."""
     _write(user_file, MINE.replace("me:hunter2@", "").replace("gsk-literal", "ENV:K"))
     before = _effect(load_config())
-    _write(user_file, _config("show").stdout)
+    shown = _config("show").stdout.splitlines(keepends=True)
+    _write(user_file, "".join(line for line in shown if " only\n" not in line))
     assert _effect(load_config()) == before
 
 

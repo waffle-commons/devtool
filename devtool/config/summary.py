@@ -11,6 +11,7 @@ from .schema import SCHEMA, KeyPath, format_path
 from .secrets import HIDDEN, hide_password, is_key_reference
 
 BUILTIN = "built-in"
+_WINDOW = f"{BUILTIN}, for {BUILTIN_PROVIDER} only"  # the window of others is their own
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,10 @@ class Setting:
 
 def list_settings(config: Config) -> list[Setting]:
     """Return every setting in effect, without the secrets that a file contains."""
-    found = {path: (value, BUILTIN) for path, value in _list_builtin(config)}
+    found = {
+        path: (value, _WINDOW if _is_window(path) else BUILTIN)
+        for path, value in _list_builtin(config)
+    }
     written = hide_secrets(config.written)
     for path, origin in config.origins.items():
         value: Any = written
@@ -59,6 +63,10 @@ def _hide(setting: str, value: Any) -> Any:
     if setting == "api_key" and not is_key_reference(value):
         return HIDDEN
     return hide_password(value) if setting == "base_url" else value
+
+
+def _is_window(path: KeyPath) -> bool:
+    return path[0] == "options" and path[-1] == "context_window"
 
 
 def _list_builtin(config: Config) -> Iterator[tuple[KeyPath, Any]]:

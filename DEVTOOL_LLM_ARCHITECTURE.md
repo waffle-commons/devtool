@@ -1,420 +1,95 @@
-# DevTool LLM Client Architecture Analysis
+# How devtool talks to models
 
-**Date:** 2026-05-13  
-**Scope:** Current LLM integration structure, configuration schema, dependency injection, and extension points.
+For those who change the code. What users need is in the [README](./README.md), and every setting in [`.devtool.toml.example`](./.devtool.toml.example).
 
----
+devtool does not depend on one vendor or one server. The commands ask for a **purpose** (`default`, `fast`, `coding`, `review` or `embedding`), and never know who answers. No vendor library is needed: every API is a few hundred lines over the same HTTP transport.
 
-## 1. Current LLM Client Structure
+## The way of a request
 
-### File: `devtool/utils/ollama_client.py`
-
-**Purpose:** Pure infrastructure adapter for HTTP transport to local Ollama API.
-
-#### Classes
-
-**`OllamaLanguageModel(ILanguageModel)` [126:348]**
-- Constructor: `__init__(config: Config, *, purpose: str = "default")`
-- Properties:
-  - `model_name: str` — currently resolved model name (read-only)
-- Public Methods (ILanguageModel interface):
-  - `generate(prompt: str, system: str) -> Optional[str]` — synchronous, non-streaming text generation
-  - `stream(prompt: str, system: str) -> Iterator[str]` — streaming text generation, yields string chunks
-- Public Methods (convenience):
-  - `list_models() -> Optional[list[dict]]` — fetches installed models via GET `/api/tags`
-
-**`OllamaEmbeddingModel(IEmbeddingModel)` [206:244]**
-- Constructor: `__init__(config: Config)`
-- Public Methods (IEmbeddingModel interface):
-  - `embed(text: str) -> list[float]` — returns vector embedding for text
-
-**Custom Exceptions:**
-- `OllamaRequestError(status_code: int, body: str)` — HTTP error wrapper
-- `OllamaEmbeddingError(model_name: str, original_error: str)` — embedding-specific error with actionable suggestion
-
-#### Helper Functions (Private)
-- `_handle_request_exception(e: requests.exceptions.RequestException, url: str) -> None` — rich error formatting
-- `_fetch_raw_lines(endpoint: str, model: str, payload: dict, timeout: int) -> Generator[bytes, None, None]` — base network layer
-- `_parse_stream(raw_lines: Generator[bytes, None, None]) -> Iterator[str]` — JSON-line parsing
-
-#### Backward-Compatible Module-Level Functions (lines 247–348)
-These thin wrappers keep old callers working but are deprecated for new code:
-- `list_models(config: Config) -> Optional[list[dict]]`
-- `generate_commit_message(diff: str, config: Config) -> Optional[str]`
-- `pre_review_code_stream(diff: str, config: Config, rag_context: Optional[str] = None, *, fix_mode: bool = False) -> Iterator[str]`
-- `sec_audit_stream(code: str, config: Config, rag_context: Optional[str] = None, *, fix_mode: bool = False) -> Iterator[str]`
-- `docgen_stream(...) -> Iterator[str]`
-- `testgen_code_stream(...) -> Iterator[str]`
-- `summarize_file(content: str, config: Config) -> Optional[str]`
-- `repo_architect_stream(tree: str, summaries: str, config: Config) -> Iterator[str]`
-- `get_embedding(text: str, config: Config) -> list[float]`
-- `stream_generate(prompt: str, system: str, config: Config) -> Iterator[str]`
-
-#### HTTP Transport Details
-- Uses `requests` library (not httpx)
-- Endpoint: `{config.ollama_endpoint}/api/generate` (text generation)
-- Endpoint: `{config.ollama_endpoint}/api/embeddings` (embeddings)
-- Endpoint: `{config.ollama_endpoint}/api/tags` (model listing)
-- Streaming via `requests.post(..., stream=True).iter_lines()`
-- JSON-line format parsing: `data.get("response")` from each JSON object
-- Timeout: `config.request_timeout` (default 300s, tunable per purpose)
-- Keep-alive: `config.keep_alive` (default "10m")
-
-#### Configuration Injection
-```python
-model = OllamaLanguageModel(config, purpose="fast")
-# Automatically resolves:
-# - self._endpoint = config.ollama_endpoint
-# - self._model = config.resolve_model("fast")
-# - self._timeout = config.request_timeout
-# - self._num_ctx = config.resolve_num_ctx("fast")
-# - self._num_predict = config.resolve_num_predict("fast")
-# - self._keep_alive = config.keep_alive
+```
+command ─▶ GenerationService ─▶ guard ─▶ adapter ─▶ HttpTransport ─▶ server
+           prompt and limits    privacy  one per    timeouts, retries,
+                                rules    API        errors, log
 ```
 
----
-
-## 2. Configuration Schema
-
-### File: `devtool/config.py`
-
-**Data Structure:** `Config` (dataclass, immutable)
-
-#### Connection & Performance Settings
-```python
-ollama_endpoint: str = "http://localhost:11434"
-show_thoughts: bool = True
-request_timeout: int = 300  # seconds
-num_ctx: int = 8192  # default context window
-keep_alive: str = "10m"  # model keep-alive duration
-```
-
-#### Model Assignment (RFC 012 - Multi-Model Routing)
-```python
-ollama_model: str = "gemma4"  # default/fallback
-model_coding: str = ""  # testgen, docgen (e.g., "qwen2.5-coder")
-model_fast: str = ""  # commit messages (e.g., "qwen:0.5b")
-model_review: str = ""  # pre-review, sec-audit (e.g., "gemma4")
-embedding_model: str = "nomic-embed-text"
-```
-
-#### Per-Purpose Performance Tuning
-```python
-num_ctx_fast: int = 4096  # commit messages: small context
-num_ctx_coding: int = 8192  # testgen, docgen: medium context
-num_ctx_review: int = 12288  # pre-review, sec-audit: large context
-num_predict_fast: int = 512  # commit messages: short output
-num_predict_coding: int = 4096  # testgen, docgen: longer output
-num_predict_review: int = 4096  # reviews: structured but capped
-num_predict_default: int = 4096  # fallback
-```
-
-#### Resolution Methods
-- `resolve_model(purpose: str) -> str` — returns model name for purpose, falls back to default
-- `resolve_num_ctx(purpose: str) -> int` — returns context window for purpose
-- `resolve_num_predict(purpose: str) -> int` — returns max output tokens for purpose
-
-#### TOML Mapping
-
-**[ollama] section** (connection + performance settings ONLY):
-```toml
-[ollama]
-endpoint = "http://localhost:11434"
-show_thoughts = true
-request_timeout = 300
-num_ctx = 8192
-keep_alive = "10m"
-num_ctx_fast = 4096
-num_ctx_coding = 8192
-num_ctx_review = 12288
-num_predict_fast = 512
-num_predict_coding = 4096
-num_predict_review = 4096
-num_predict_default = 4096
-```
-
-**[models] section** (SINGLE SOURCE OF TRUTH for model assignments):
-```toml
-[models]
-default   = "gemma3n:e4b"
-coding    = "qwen3-coder:latest"
-fast      = "qwen3.5:0.8b"
-review    = "qwen3-coder:latest"
-embedding = "nomic-embed-text:latest"
-```
-
-#### Config Loading (`load_config() -> Config`)
-- Searches for `.devtool.toml` in: CWD → home directory → fallback to defaults
-- Model names loaded **exclusively** from [models] section
-- [ollama] section handles connection and performance settings only
-- Deprecated: model keys in [ollama] section trigger warnings
-
-#### Current API Key / Env Expansion Support
-**NONE.** The current implementation does NOT support:
-- API key authentication
-- Bearer token headers
-- Environment variable expansion in config values
-- Custom HTTP headers
-
----
-
-## 3. Interfaces (Abstract Base Classes)
-
-### File: `devtool/interfaces.py`
-
-**`ILanguageModel(ABC)` [11:22]**
-```python
-@abstractmethod
-def generate(self, prompt: str, system: str) -> Optional[str]:
-    """Synchronous, non-streaming text generation. Returns full response or None."""
-
-@abstractmethod
-def stream(self, prompt: str, system: str) -> Iterator[str]:
-    """Streaming text generation. Yields string chunks."""
-```
-
-**`IEmbeddingModel(ABC)` [25:31]**
-```python
-@abstractmethod
-def embed(self, text: str) -> list[float]:
-    """Return a vector embedding for *text*."""
-```
+1. `@uses_models()` (`commands/_options.py`) gives a command `-m`, `--provider`, `--profile` and the options about privacy, and hands them to the container.
+2. `show_routes()` prints which model does what, and why. `resolve_route()` (`services/routing.py`) decides that: options, then variables, then `devtool use`, then the config. `check_route()` refuses a place that the privacy rules forbid.
+3. `fit()` shortens what the model cannot read (`services/budget.py`), and says so. The size of a text is estimated from the words, digits and signs in it, because its length says little: a lock file takes twice as many tokens as code.
+4. `preflight()` shows how much goes to another machine, and asks if it is a lot.
+5. `container.get_language_model(purpose)` builds the adapter, with the guard in front of it if the model is on another machine.
+6. The adapter turns the answer into `StreamEvent`s. `StreamProcessor` (`stream.py`) separates the reasoning from the text, and `ReviewRenderer` (`view.py`) shows both.
 
-**`IIndexStore(ABC)` [34:59]** (not LLM-related, but part of injection framework)
-- `save(vectors, metadata, store_path) -> None`
-- `load(store_path) -> (index_handle, metadata)`
-- `search(index, query_vector, top_k) -> list[tuple[float, int]]`
-- `exists(store_path) -> bool`
+Steps 3 and 4 are for the user. If a command forgets one, the guard still refuses what may not leave.
 
----
+## The contracts (`interfaces.py`)
 
-## 4. Dependency Injection Wiring
+| Name | What it is |
+|---|---|
+| `ILanguageModel` | `stream_events(request)`, and `complete(request)` for a whole answer. `info` tells who serves the model, where, and what it can do |
+| `IEmbeddingModel` | `embed_batch(texts)`, `embed(text)`, and `embed_start(text)` for a text that may be too long |
+| `IIndexStore` | Stores and searches vectors. All of them have the length 1 |
+| `ChatRequest`, `GenerationOptions` | What is asked, and its limits. An option that is None is left to the server |
+| `StreamEvent` | A piece of `text` or `thinking`, the `usage`, or `done` with the reason why the answer ends |
 
-### File: `devtool/container.py`
+What goes wrong is a `DevtoolError` (`errors.py`) with a hint for the user. Services and adapters raise it and never print. `@handle_errors` shows it, and the exit code is 1. `REQUEST_SPECIFIC_ERRORS` are those after which a batch can go on with the next file.
 
-**Pattern:** Function-based DI with `@lru_cache` singletons.
+## The adapters (`utils/providers/`)
 
-#### Key Functions
+| `type` | Speaks | Used for |
+|---|---|---|
+| `ollama` | `/api/chat`, `/api/embed` | Ollama, on this machine or another one |
+| `openai_compat` | `/v1/chat/completions`, `/v1/embeddings` | llama.cpp, LM Studio, vLLM, Hugging Face, OpenAI, Gemini and most others |
+| `anthropic` | `/v1/messages` | Claude, and gateways with the same API |
+| `claude_code`, `antigravity` | the command line tool of the vendor | Models of a subscription |
+| `inprocess` | a library in the same process | Embeddings without a server |
 
-**`get_config() -> Config`** [14:17]
-- **Singleton via `@lru_cache(maxsize=1)`**
-- Returns `load_config()` once, cached thereafter
-- No parameters; calls `Config.load_config()` to read `.devtool.toml`
+An adapter only translates. It gets a transport that is bound to its endpoint, and it never reads the config or a variable. `utils/providers/__init__.py` builds the adapter for a provider and looks up its key.
 
-**`get_language_model(purpose: str = "default") -> ILanguageModel`** [20:24]
-- **NOT cached** (purpose-aware routing)
-- Returns `OllamaLanguageModel(get_config(), purpose=purpose)`
-- Each call creates a new instance (allows per-purpose model selection)
+**The command line tools** keep their own login. devtool starts the program of the vendor as it is, without tools and in an empty folder, and gives it the question. It never reads, stores or passes on a token. `utils/subprocess_runner.py` is the only place that starts such a program: it passes on a few variables, limits the time, and ends the program and its helpers in every case, also when devtool itself is ended.
 
-**`get_embedding_model() -> IEmbeddingModel`** [27:31]
-- **Singleton via `@lru_cache(maxsize=1)`**
-- Returns `OllamaEmbeddingModel(get_config())`
+### Adding a server
 
-**`get_index_store() -> IIndexStore`** [34:38]
-- **Singleton via `@lru_cache(maxsize=1)`**
-- Returns `FaissIndexStore()`
+Most servers have an API like the one of OpenAI. A preset in `config/providers.py` is enough for those: the address, the variable with the key, and what the server does differently.
 
-**`get_rag_service()`** [41:48]
-- **Singleton via `@lru_cache(maxsize=1)`**
-- Returns `RAGService(embedder=get_embedding_model(), store=get_index_store())`
+### Adding an API
 
-**`get_generation_service()`** [51:63]
-- **Singleton via `@lru_cache(maxsize=1)`**
-- Returns **pre-wired** `GenerationService` with purpose-routed models:
-  - `fast_model=get_language_model("fast")`
-  - `coding_model=get_language_model("coding")`
-  - `review_model=get_language_model("review")`
-  - `default_model=get_language_model("default")`
-- All purpose-routed models are **created once and reused** (via `@lru_cache` on container functions)
+1. Write an adapter that implements `stream_events()` and `list_models()`. Raise the errors of `errors.py`: the transport already does that for HTTP.
+2. Add its type to `PROVIDER_TYPES`, and to the functions in `utils/providers/__init__.py`.
+3. Add it to the contract tests with recorded or made-up answers. They check the same behavior for every adapter: text, reasoning, usage, limits, errors, and an answer that is cut.
 
----
+Nothing in `commands/` or `services/` has to change. A test fails if the name of a vendor appears there.
 
-## 5. Service Layer (Business Logic)
+## Privacy
 
-### File: `devtool/services/generation_service.py`
+- **Where a server is** follows from its address: `local`, `lan` or `cloud`. A name that says nothing counts as cloud, and so does a gateway, because it may pass the code on.
+- **`EgressGuard`** (`services/egress_guard.py`) stands in front of every model that is not on this machine. It asks for consent, looks for secrets, replaces names, and wants an agreement for a lot of text. The container puts it there, not the command.
+- **`utils/egress_log.py`** writes one line before each request. The transport calls it, and sends nothing if that fails.
+- **A project can only make these rules stricter.** Its config may choose among what the user already has. The rest needs `devtool config trust`.
 
-**`GenerationService` [28:167]**
-- Orchestrates prompt building + LLM invocation
-- Constructor accepts 4 pre-wired `ILanguageModel` instances (dependency injection)
-- Each method:
-  1. Builds prompt via `prompts.py` module
-  2. Delegates to appropriate injected model
-  3. Returns plain data (strings, lists, iterators)
-
-**Example Method:**
-```python
-def generate_commit_message(self, diff: str) -> Optional[str]:
-    system, user = commit_prompt(diff)
-    return self._fast.generate(user, system)
-```
-
----
-
-## 6. Command Usage Pattern
+## The index
 
-### Example: `devtool/commands/commit.py`
+There is one index for each embedding model, under `.devtool/vectorstore/`. A manifest names the model, its revision, the dimension, and the version of the chunker. If one of them is different, the search stops with a hint, because distances between vectors of two models mean nothing.
 
-```python
-def commit_cmd() -> None:
-    config = get_config()  # Get config singleton
-    gen_service = get_generation_service()  # Get pre-wired service
+Its text goes into prompts, so nobody else may write it. `utils/signatures.py` signs each index with a key in `~/.devtool`, and one that comes with a repository, or was changed, is refused.
 
-    # ... git operations ...
+`devtool index` sends several texts per request, and fewer if the server refuses them. The new index takes the place of the old one when it is complete.
 
-    commit_msg = gen_service.generate_commit_message(diff)  # Call service
-    # Returns Optional[str], display via Rich console
-```
+## The commands about providers
 
-### Example: `devtool/commands/pre_review.py` (lines 35–98)
-
-```python
-def pre_review_cmd(...) -> None:
-    config = get_config()
-    gen_service = get_generation_service()
+`providers`, `models` and `doctor` only ask and print. What they share is in `commands/_checks.py`.
 
-    # ... extract diff, optional RAG context ...
+| File | What it does |
+|---|---|
+| `services/diagnosis.py` | Judges: functions that return a `Finding`, with a mark, a text and an advice |
+| `utils/discovery.py` | Looks for servers on this machine, at the ports of the presets |
+| `utils/providers/catalog.py` | Describes the models of every provider in the same words |
+| `utils/model_lists.py` | Keeps the lists of models for the completion, which never uses the network |
+| `config/additions.py` | Adds providers to the file of the user, and keeps its comments and its order |
 
-    raw_stream = gen_service.pre_review_stream(
-        diff,
-        rag_context=rag_context,
-        fix_mode=fix,
-    )
-    # Stream tokens, format with OllamaStreamProcessor, display with ReviewRenderer
-```
-
-**Pattern Summary:**
-1. Commands retrieve `config` and `gen_service` from container
-2. Commands pass domain data to service methods
-3. Services delegate to injected models via `ILanguageModel` interface
-4. Models (OllamaLanguageModel) handle HTTP transport
-5. Commands format output for terminal display (Rich)
-
----
-
-## 7. Test Mocking Infrastructure
-
-### File: `tests/conftest.py`
-
-**Mock Implementations:**
-
-**`FakeLanguageModel(ILanguageModel)` [34:49]**
-- `generate()` returns canned response
-- `stream()` yields pre-defined chunks
-- Used in fixtures: `@pytest.fixture def fake_llm()`
-
-**`FakeEmbeddingModel(IEmbeddingModel)` [72:80]**
-- `embed()` returns deterministic pseudo-embedding based on text hash
-- Fixture: `@pytest.fixture def fake_embedder()`
-
-**`FakeIndexStore(IIndexStore)` [91:126]**
-- In-memory vector store (no FAISS)
-- Fixture: `@pytest.fixture def fake_store()`
-
-**Test Pattern:** Inject fake models into GenerationService for isolated testing:
-```python
-gen_service = GenerationService(
-    fast_model=fake_llm,
-    coding_model=fake_llm,
-    review_model=fake_llm,
-    default_model=fake_llm,
-)
-```
-
----
-
-## 8. Dependencies & Package Status
-
-### File: `pyproject.toml`
-
-**Current Dependencies:**
-```python
-dependencies = [
-    "typer>=0.9.0",      # CLI framework
-    "requests",          # HTTP client (NO version pinned)
-    "rich",              # Terminal formatting
-    "tomli; python_version < '3.11'",  # TOML parsing
-    "faiss-cpu",         # Vector index
-    "numpy",             # Numerical computing
-    "tree-sitter>=0.21", # Code parsing
-    "tree-sitter-python>=0.21",
-    "tree-sitter-php>=0.21",
-    "tree-sitter-c-sharp>=0.21",
-]
-```
-
-**`httpx` Status:** NOT currently used or listed. Current implementation uses `requests`.
-
-**Rationale for `requests` vs `httpx`:**
-- `requests` is synchronous, sufficient for current Ollama integration
-- `httpx` is async-capable but adds complexity without current benefit
-- No streaming advantages in current use case (streaming already handled via iter_lines)
-
----
-
-## 9. No Existing LLMProvider Abstraction
-
-**Finding:** There is **NO** existing `LLMProvider` or similar factory/router abstraction.
-
-**Current Limitations:**
-1. **Single Ollama Hardcoding:** Only Ollama is supported; no pluggable backends
-2. **No API Key Support:** Zero support for authentication headers (Bearer, X-API-Key, etc.)
-3. **No Environment Variable Expansion:** Config strings are literal (cannot reference $OLLAMA_KEY)
-4. **No Custom Headers:** Cannot inject Authorization headers, custom User-Agent, etc.
-5. **No Provider Routing:** No factory to select backend based on config (Ollama vs OpenAI vs Anthropic, etc.)
-
-**Architectural Gap:** 
-- If we want to support multiple LLM providers (Ollama, OpenAI, Anthropic, etc.), we'd need:
-  1. Provider enum or string in Config (e.g., `provider: str = "ollama"`)
-  2. Abstract `ILLMProvider` that wraps `ILanguageModel` creation + config
-  3. Factory in `container.py` to instantiate correct provider
-  4. Separate client classes per provider (e.g., `OpenAILanguageModel(ILanguageModel)`)
-
----
-
-## 10. Summary Table
-
-| Aspect | Current Implementation |
-|--------|------------------------|
-| **HTTP Client** | `requests` (sync) |
-| **Ollama Endpoint** | Config-driven, default `http://localhost:11434` |
-| **Auth Support** | None (no API keys, Bearer tokens, custom headers) |
-| **Model Routing** | Per-purpose (RFC 012): fast, coding, review, default |
-| **Context Tuning** | Per-purpose num_ctx and num_predict |
-| **Streaming** | Yes, via `requests.post(..., stream=True).iter_lines()` |
-| **Timeout** | Configurable per-request, default 300s |
-| **Error Handling** | Rich console output with actionable suggestions |
-| **Embedding Support** | Yes, via `/api/embeddings` endpoint |
-| **LLM Provider Abstraction** | None (Ollama only) |
-| **API Key Injection** | Not supported |
-| **Env Expansion** | Not supported |
-| **Testability** | Good (interface-based, mock-friendly) |
-| **Config Loading** | TOML-based, singleton via DI |
-
----
-
-## 11. Key Extension Points
-
-If implementing multi-provider support or API key injection, these areas would change:
-
-1. **`Config` dataclass** — add `provider: str`, `api_key: Optional[str]`, `auth_header: Optional[str]`
-2. **`load_config()`** — add env var expansion logic, API key resolution
-3. **`container.py`** — add factory function to select provider at runtime
-4. **New file: `devtool/providers/`** — module for provider-specific implementations
-5. **Interfaces might expand** — add optional auth methods to `ILanguageModel`?
-6. **Tests** — mock different providers independently
-
----
-
-## 12. File Paths (Absolute)
-
-- `/home/leslie/github/waffle-commons/devtool/devtool/utils/ollama_client.py` — Ollama HTTP client
-- `/home/leslie/github/waffle-commons/devtool/devtool/config.py` — Config schema & loading
-- `/home/leslie/github/waffle-commons/devtool/devtool/container.py` — Dependency injection
-- `/home/leslie/github/waffle-commons/devtool/devtool/interfaces.py` — Abstract base classes
-- `/home/leslie/github/waffle-commons/devtool/devtool/services/generation_service.py` — Service layer
-- `/home/leslie/github/waffle-commons/devtool/devtool/commands/commit.py` — Example command (commit)
-- `/home/leslie/github/waffle-commons/devtool/devtool/commands/pre_review.py` — Example command (review)
-- `/home/leslie/github/waffle-commons/devtool/tests/conftest.py` — Mock fixtures
-- `/home/leslie/github/waffle-commons/devtool/tests/test_ollama_client.py` — LLM client tests
-- `/home/leslie/github/waffle-commons/devtool/pyproject.toml` — Dependencies
+## What the tests make sure of
 
+- No test uses the network. `tests/http_fakes.py` has a transport with a script, and the tools of the vendors are small fake programs.
+- `tests/goldens/` pins the requests of every command. `UPDATE_GOLDENS=1` writes them again, on purpose only.
+- The layers stay apart: `utils/` and `services/` do not print, and only `config/` reads variables.
+- Every setting is in `.devtool.toml.example`, and the example loads.
+- `tests/live/` asks real services with your own key: `python -m pytest -m live tests/live`. It never runs by itself.

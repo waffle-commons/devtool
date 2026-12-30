@@ -5,7 +5,11 @@ then cleaned of everything personal.
 """
 
 import json
+import signal
+import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -247,7 +251,7 @@ def test_lines_that_are_no_events(program: FakeProgram) -> None:
         ([_change(INIT, permission_mode=None)], "without asking"),
         ([INIT, USER, _step("On it. "), _step(kind="tool")], "about to use a tool"),
         ([INIT, _step(kind="run_command")], "about to use a tool"),
-        (STRICT[1:], "does not say what it may do"),
+        (STRICT[1:-1], "does not say what it may do"),
         ([RESULT], "does not say what it may do"),
     ],
 )
@@ -289,6 +293,26 @@ def test_it_is_deleted_when_the_reader_stops(program: FakeProgram) -> None:
     events = _build(program).stream_events(ChatRequest.single_turn("s", "code"))
     assert next(events).text == "One"
     events.close()  # type: ignore[attr-defined]
+    assert program.calls[-1]["arguments"] == DELETE
+    assert program.is_gone()
+
+
+def test_it_is_deleted_when_the_terminal_is_closed(program: FakeProgram) -> None:
+    """That sends a signal, which ends a Python program at once if nobody listens."""
+    _play(program, f"read()\nsay({INIT!r}, {_step('One')!r})\nstall()")
+    code = f"""
+from tests.test_provider_antigravity import ChatRequest, FakeProgram, _build
+program = FakeProgram.__new__(FakeProgram)
+program.path = {str(program.path)!r}
+for event in _build(program).stream_events(ChatRequest.single_turn("s", "code")):
+    print(event.text, flush=True)
+"""
+    root = Path(__file__).parents[1]
+    command = [sys.executable, "-c", code]
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE) as process:
+        assert process.stdout and process.stdout.readline() == b"One\n"
+        process.send_signal(signal.SIGHUP)
+        assert process.wait(60) == 128 + signal.SIGHUP
     assert program.calls[-1]["arguments"] == DELETE
     assert program.is_gone()
 

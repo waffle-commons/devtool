@@ -108,8 +108,6 @@ def mock_git(mocker):
     git.get_current_branch.return_value = "feature/test"
     git.branch_exists.return_value = True
     git.get_branch_diff.return_value = ("diff --git a/bar.py\n+x = 1", "main")
-    git.is_diff_massive.return_value = False
-    git.truncate_diff.return_value = ("diff --git a/bar.py\n+x = 1", False)
     git.get_modified_files.return_value = []
     return git
 

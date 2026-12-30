@@ -3,6 +3,7 @@
 One choke point for what such a program gets: the text through standard input, a few
 environment variables, and an empty folder of its own. It never outlives the call:
 however that ends, the program and its helpers are killed, and the folder is removed.
+The same goes for a signal that ends devtool, such as when the terminal is closed.
 This module raises typed errors and never prints.
 """
 
@@ -19,7 +20,7 @@ import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import IO, Self, cast
+from typing import IO, Any, Self, cast
 
 from ..config.environment import program_environment
 from ..errors import (
@@ -39,6 +40,8 @@ _TICK = 0.05  # seconds between two looks at a program that writes nothing
 _CHUNK_SIZE = 64 * 1024
 _MAX_OUTPUT = 64 * 1024 * 1024
 _MAX_STDERR = 8 * 1024
+# Windows has no SIGHUP. There, no program is started at all.
+_ENDING_SIGNALS = (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))
 # Programs for developers follow the instructions that they find in the folders above.
 _SIGNS_OF_A_PROJECT = (".git", ".agents", ".agent", "_agents", "_agent")
 
@@ -137,6 +140,7 @@ class SubprocessRunner:
                     "devtool asks such a program one thing at a time. Try again.",
                 )
             cleanup.callback(_turn.release)
+            cleanup.callback(_listen_to_signals())
             try:
                 folder = Path(
                     cleanup.enter_context(
@@ -322,6 +326,35 @@ class Run:
                 f"{self._runner.binary} was not done after {self._time_limit:g} seconds.",
                 "Send less code at once, or try again.",
             )
+
+
+def _listen_to_signals() -> Callable[[], None]:
+    """Let the signals that end devtool raise an exception, so that it cleans up first.
+
+    Returns:
+        What puts everything back as it was.
+    """
+    previous: dict[int, Any] = {}
+
+    def restore() -> None:
+        with suppress(ValueError):  # by now, this may be another thread
+            for number, handler in previous.items():
+                if signal.getsignal(number) is _stop:
+                    signal.signal(number, handler)
+
+    if threading.current_thread() is threading.main_thread():  # no other one may do it
+        for number in _ENDING_SIGNALS:
+            # One that is ignored, as with nohup, must stay so.
+            if signal.getsignal(number) is signal.SIG_DFL:
+                previous[number] = signal.signal(number, _stop)
+    return restore
+
+
+def _stop(number: int, _: object) -> None:
+    """End devtool with the exit code that a shell gives to this signal."""
+    for each in _ENDING_SIGNALS:  # a terminal sends two when it is closed
+        signal.signal(each, signal.SIG_IGN)
+    raise SystemExit(128 + number)
 
 
 def _write_files(folder: Path, files: Mapping[str, str]) -> None:

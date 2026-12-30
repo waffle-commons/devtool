@@ -23,4 +23,4 @@ def suggest_model(error: DevtoolError) -> None:
         kept = read_lists([provider]).get(provider.name)
         models = list(kept.models) if kept else []
     question = suggest_name(error.model, models)
-    error.hint = " ".join(filter(None, (question, error.hint)))
+    error.hint = " If not: ".join(filter(None, (question, error.hint)))

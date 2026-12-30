@@ -45,6 +45,11 @@ def show_warning(message: str) -> None:
     err_console.print(Text(f"⚠ {make_visible(message)}", style="yellow"))
 
 
+def show_detail(message: str) -> None:
+    """Print something for those who look for the cause of a problem."""
+    err_console.print(Text(make_visible(message), style="dim"))
+
+
 def handle_errors[**P](command: Callable[P, None]) -> Callable[P, None]:
     """Make a command show an expected failure and exit with 1, without a traceback."""
 

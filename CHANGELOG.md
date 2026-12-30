@@ -12,12 +12,13 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **`[aliases]` and `[profiles.<name>]`:** short names for models, and for whole mixes.
 - **`devtool config show`, `migrate` and `trust`:** the settings in effect and their origin, the conversion of old files, and the acceptance of what a project wants to decide.
 - **`DEVTOOL_CONFIG`** names another file to use instead of `~/.devtool.toml`. What it decides comes before the config of a project.
-- Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
+- Every command says which model it uses, where it runs, and what chose it. If Hugging Face picks the company that runs it, it says `auto-routed`. It warns when an answer stops at its output limit.
 - One index per embedding model (and per `index_backend`). `devtool index --list` shows them.
 - **Embeddings without a server:** a provider with `type = "inprocess"` runs a small model inside of devtool, with the optional package `fastembed`. The config names the exact version of the model. `devtool models fetch <provider>` downloads it from Hugging Face, once you have seen what comes from where and how large it is. Nothing else asks Hugging Face for anything.
 - **A check of everything that goes to another machine.** devtool shows how much it sends and where. A text with a secret stays here (`scan_secrets = "redact"` sends it without the secret instead), a large one needs your agreement (`confirm_above_tokens`), and `~/.devtool/egress.log` lists every request, without its content.
 - `--local-only`, `--allow-cloud`, `--anonymize` and `--yes`, for one run.
 - After each answer: how many tokens it took, if the provider says so, and how long.
+- `--verbose` (or `DEVTOOL_DEBUG=1`) shows for each request where it went, when the first word came, and how long it took.
 - **The Claude API** (`anthropic`), with the key in `ANTHROPIC_API_KEY`: `devtool review -m anthropic`. `type = "anthropic"` is for the gateways that speak this API.
 - **`devtool doctor`** checks your settings and the privacy rules, the providers and models in use, the memory that these need, and the index of the folder. It says what to do, and its exit code is 1 if something does not work.
 - **`devtool providers`:** `list` shows where models can run and whether that is allowed, and `test` whether it works, with a tiny question. `discover` finds the servers on your machine that devtool does not know yet, and `discover --write` adds them to your config after a question.
@@ -35,6 +36,8 @@ Models can now run anywhere, and you can switch between them at any time. Withou
 - **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`. What a folder forbids counts for all its files, wherever a command is started.
 - **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. The models that Ollama runs in its own cloud, such as `gpt-oss:120b-cloud`, need it too. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.
 - With a model on another machine, `ask` and `--use-rag` leave out the text of an index that the files do not contain anymore.
+- **How much code is sent depends on the model.** Before, everything after 15,000 characters was cut, also for models that can read far more, and a small context window got more than it can hold: Ollama then dropped the beginning without a word. devtool now uses `context_window`, or else what the server says about the model, and tells you when something is left out. It also takes into account that a lock file or a table of numbers fills a model two to four times as fast as code. If a text is still too long, Ollama refuses it instead of cutting it.
+- `docgen` and `testgen` do not rewrite a document that is too long for the model: it would lose its end.
 - **A mistake in the config stops devtool** and names the line. Before, the whole file was often ignored, or a wrong model name was used.
 - An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
 - **Build your indexes again, once,** with `devtool index`. Their vectors have another form now, and devtool does not use the older ones. It removes them when the new index is complete.

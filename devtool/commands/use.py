@@ -27,7 +27,7 @@ from ..services.routing import (
 )
 from ..utils.path_utils import find_repo_root
 from ..utils.state_store import read_selection, write_selection
-from ._checks import PLACES
+from ._checks import name_place
 from ._completion import complete_choice
 from ._errors import handle_errors, show_warning
 from ._options import show_config_warnings
@@ -172,7 +172,7 @@ def _show_routes(config: Config) -> dict[str, str]:
             table.add_row(purpose, "none")
             continue
         origins[purpose] = route.origin
-        where = PLACES[route.locality]
+        where = name_place(route)
         try:
             check_route(route, config)
         except DevtoolError as error:  # the first one of a provider explains the others

@@ -12,6 +12,7 @@ from rich.markup import escape
 from ..container import get_generation_service
 from ..prompts import MOCK_DATA_SYSTEM_PROMPT
 from ._llm_helpers import (
+    fit,
     preflight,
     show_routes,
     wait_for_answer,
@@ -41,6 +42,7 @@ def mock_data_cmd(
         raise typer.Exit(code=1)
 
     schema_content = schema_path.read_text(encoding="utf-8")
+    [schema_content] = fit(console, "default", "The schema", schema_content)
     gen_service = get_generation_service()
 
     # Determine file type

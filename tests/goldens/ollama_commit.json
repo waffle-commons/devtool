@@ -20,6 +20,7 @@
           }
         ],
         "stream": false,
+        "truncate": false,
         "options": {
           "num_ctx": 4000,
           "num_predict": 500

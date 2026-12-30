@@ -8,6 +8,7 @@ from ..container import get_generation_service, protect
 from ..utils import git_utils
 from ..utils.secrets_scanner import SecretsScanner
 from ._llm_helpers import (
+    fit,
     model_label,
     preflight,
     show_routes,
@@ -64,12 +65,7 @@ def commit_cmd() -> None:
         f"[blue]Analyzing staged changes with {model_label('fast')}...[/blue]"
     )
 
-    diff, was_truncated = git_utils.truncate_diff(diff)
-    if was_truncated:
-        console.print(
-            "[bold yellow]Diff was truncated before sending (too large for context window).[/bold yellow]"
-        )
-
+    [diff] = fit(console, "fast", "The diff", diff)
     preflight(console, "fast", {"the diff": diff})
     answer = wait_for_answer(
         console,

@@ -85,11 +85,13 @@ def test_it_shows_the_models_in_use(user_file: Path, state: Path) -> None:
 def test_places(user_file: Path) -> None:
     user_file.write_text(
         '[privacy]\nallow_cloud = true\n[providers.lan]\ntype = "ollama"\n'
-        'base_url = "http://10.0.0.5:1"\n[models]\nfast = "lan/a"\nreview = "groq/b"'
+        'base_url = "http://10.0.0.5:1"\n[models]\nfast = "lan/a"\nreview = "groq/b"\n'
+        'coding = "huggingface/c"'
     )
     table = _table(_use())
     assert table["fast"] == ("lan/a", "network", "config")
     assert table["review"] == ("groq/b", "☁ cloud", "config")
+    assert table["coding"] == ("huggingface/c", "☁ cloud, auto-routed", "config")
 
 
 def test_a_model_that_cannot_be_used_says_why(user_file: Path) -> None:

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "devtool"
 version = "0.1.0-alpha3"
-description = "A privacy-first, local CLI tool powered by Ollama"
+description = "AI help for commits, reviews, audits, tests and docs in the terminal: local first, with any model"
 authors = [{name = "AI Developer"}]
 readme = "README.md"
 requires-python = ">=3.12"

@@ -11,7 +11,6 @@ import pytest
 pytestmark = pytest.mark.slow
 
 from devtool.utils.git_utils import (  # noqa: E402
-    MAX_DIFF_LENGTH,
     apply_commit,
     branch_exists,
     get_branch_diff,
@@ -19,9 +18,7 @@ from devtool.utils.git_utils import (  # noqa: E402
     get_modified_files,
     get_staged_diff,
     has_staged_changes,
-    is_diff_massive,
     stage_all,
-    truncate_diff,
 )
 
 # The settings of the user may not change what a diff contains.
@@ -403,110 +400,6 @@ class TestGetBranchDiff:
         calls = mock_run.call_args_list
         diff_call = calls[1]
         assert "develop...HEAD" in diff_call[0][0]
-
-
-# ── is_diff_massive() ─────────────────────────────────────────────────────────
-
-
-class TestIsDiffMassive:
-    """Tests for is_diff_massive() function."""
-
-    def test_returns_false_for_small_diff(self) -> None:
-        """Return False when diff is under MAX_DIFF_LENGTH."""
-        small_diff = "a" * (MAX_DIFF_LENGTH - 100)
-        result = is_diff_massive(small_diff)
-        assert result is False
-
-    def test_returns_false_for_diff_at_limit(self) -> None:
-        """Return False when diff is exactly at MAX_DIFF_LENGTH."""
-        exact_diff = "a" * MAX_DIFF_LENGTH
-        result = is_diff_massive(exact_diff)
-        assert result is False
-
-    def test_returns_true_for_large_diff(self) -> None:
-        """Return True when diff exceeds MAX_DIFF_LENGTH."""
-        large_diff = "a" * (MAX_DIFF_LENGTH + 1)
-        result = is_diff_massive(large_diff)
-        assert result is True
-
-    def test_returns_true_for_much_larger_diff(self) -> None:
-        """Return True for diff much larger than limit."""
-        very_large_diff = "x" * (MAX_DIFF_LENGTH * 2)
-        result = is_diff_massive(very_large_diff)
-        assert result is True
-
-    def test_returns_false_for_empty_diff(self) -> None:
-        """Return False for empty diff."""
-        result = is_diff_massive("")
-        assert result is False
-
-
-# ── truncate_diff() ───────────────────────────────────────────────────────────
-
-
-class TestTruncateDiff:
-    """Tests for truncate_diff() function."""
-
-    def test_returns_unchanged_diff_and_false_when_under_limit(self) -> None:
-        """Return (diff, False) when diff is under limit."""
-        short_diff = "diff content"
-        result, was_truncated = truncate_diff(short_diff, limit=100)
-
-        assert result == "diff content"
-        assert was_truncated is False
-
-    def test_returns_truncated_diff_and_true_when_over_limit(self) -> None:
-        """Return (truncated_diff + suffix, True) when diff exceeds limit."""
-        long_diff = "a" * 200
-        limit = 100
-        result, was_truncated = truncate_diff(long_diff, limit=limit)
-
-        assert was_truncated is True
-        assert len(result) > limit
-        assert "... [Diff truncated for length" in result
-
-    def test_respects_custom_limit_parameter(self) -> None:
-        """Respect custom limit parameter instead of MAX_DIFF_LENGTH."""
-        diff = "x" * 100
-        custom_limit = 50
-        result, was_truncated = truncate_diff(diff, limit=custom_limit)
-
-        assert was_truncated is True
-        assert len(result[:custom_limit]) == custom_limit
-
-    def test_uses_default_limit_when_not_specified(self) -> None:
-        """Use MAX_DIFF_LENGTH as default limit when not specified."""
-        short_diff = "a" * (MAX_DIFF_LENGTH - 100)
-        result, was_truncated = truncate_diff(short_diff)
-
-        assert was_truncated is False
-        assert result == short_diff
-
-    def test_truncates_with_default_limit(self) -> None:
-        """Truncate using MAX_DIFF_LENGTH when no limit specified."""
-        long_diff = "b" * (MAX_DIFF_LENGTH + 100)
-        result, was_truncated = truncate_diff(long_diff)
-
-        assert was_truncated is True
-        assert "... [Diff truncated for length" in result
-
-    def test_truncation_message_included(self) -> None:
-        """Include truncation message in truncated output."""
-        long_diff = "c" * 200
-        limit = 50
-        result, was_truncated = truncate_diff(long_diff, limit=limit)
-
-        assert "truncated" in result.lower()
-        assert "length" in result.lower()
-
-    def test_exact_limit_boundary(self) -> None:
-        """Handle diff exactly at limit boundary."""
-        diff = "d" * 100
-        limit = 100
-        result, was_truncated = truncate_diff(diff, limit=limit)
-
-        assert was_truncated is False
-        assert result == diff
 
 
 # ── get_modified_files() ──────────────────────────────────────────────────────

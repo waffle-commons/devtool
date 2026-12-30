@@ -25,6 +25,11 @@ _MARKS = {
 }
 
 
+def name_place(route: Route) -> str:
+    """Say where the model of *route* runs, and whether that is only decided later."""
+    return PLACES[route.locality] + (", auto-routed" if route.is_auto_routed else "")
+
+
 def show_finding(console: Console, finding: Finding) -> None:
     """Print one line with a mark, and what to do about it below.
 

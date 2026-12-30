@@ -6,8 +6,8 @@ import pytest
 
 from devtool.config.model import PURPOSES, Config, RouteConfig
 from devtool.config.providers import (
-    AVAILABLE_TYPES,
     PRESETS,
+    PROVIDER_TYPES,
     ProviderConfig,
     api_root,
     is_cloud_model,
@@ -319,7 +319,6 @@ def test_a_model_with_spaces_around_it(name: str) -> None:
 @pytest.mark.parametrize(
     ("provider", "problem"),
     [
-        (ProviderConfig("x", "later"), "no support for the type later"),
         (PRESETS["foundry-local"], "needs a base_url"),
         (ProviderConfig("x", "ollama", "ENV:GPU_URL"), "GPU_URL, which is not set"),
         (PRESETS["ollama"], ""),
@@ -339,7 +338,7 @@ def test_presets_are_consistent() -> None:
             assert api_root(preset.base_url) == preset.base_url
         is_vendor = preset.locality == "cloud" and not preset.gateway
         assert bool(preset.api_key) == (is_vendor and bool(preset.base_url))
-        assert preset.type in AVAILABLE_TYPES
+        assert preset.type in PROVIDER_TYPES
 
 
 def test_the_models_of_the_claude_api() -> None:

@@ -83,6 +83,11 @@ def read_environment() -> Selection:
     )
 
 
+def is_on(variable: str) -> bool:
+    """Tell whether a variable such as ``DEVTOOL_DEBUG`` turns something on."""
+    return os.environ.get(variable, "").lower() not in ("", "0", "false", "no", "off")
+
+
 def _refuse_misspelled(name: str, setting: str) -> None:
     """Catch ``reviw=opus``: it would silently mean a model of that name."""
     close = get_close_matches(name, PURPOSES, n=1, cutoff=0.7)

@@ -12,12 +12,11 @@ from rich.table import Table
 from rich.text import Text
 
 from ..container import get_generation_service, protect
-from ..utils import git_utils
 from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
 from ..utils.path_utils import join_source_files, list_source_files
 from ._docgen_helpers import run_single_docgen
-from ._llm_helpers import preflight, render_answer, show_routes
+from ._llm_helpers import fit, preflight, render_answer, show_routes
 from ._options import uses_models
 
 console = Console()
@@ -90,17 +89,9 @@ def docgen_cmd(
         language = detect_language_from_dir(root)
         stem = root.resolve().name
 
-    # ── 2. Size guard ────────────────────────────────────────────────────────
-    if git_utils.is_diff_massive(source_code):
-        source_code, truncated = git_utils.truncate_diff(source_code)
-        if truncated:
-            console.print(
-                "[bold yellow]Source payload truncated before sending.[/bold yellow]\n"
-            )
-
     context_hint = context or ""
 
-    # ── 3. Determine which types to run ─────────────────────────────────────
+    # ── 2. Determine which types to run ─────────────────────────────────────
     if doc_type is not None:
         type_key = doc_type.value
         dest_path = output_dir / type_key / f"{stem}.md"
@@ -127,12 +118,17 @@ def docgen_cmd(
         console.print(
             "[dim]This may take a while if the model is cold-starting.[/dim]\n"
         )
-        texts = {
-            "the source code": source_code,
-            "the context": context_hint,
-            str(dest_path): existing_doc,
-        }
-        preflight(console, "coding", texts)
+        document = {str(dest_path): existing_doc}
+        source_code, context_hint = fit(
+            console,
+            "coding",
+            "The source code",
+            source_code,
+            context_hint,
+            whole=document,
+        )
+        texts = {"the source code": source_code, "the context": context_hint}
+        preflight(console, "coding", {**texts, **document})
         console.print(f"[bold magenta]{doc_label} Output:[/bold magenta]\n")
 
         events = get_generation_service().docgen_stream(
@@ -173,14 +169,23 @@ def docgen_cmd(
             )
         )
 
-        texts = {
-            "the source code": source_code,
-            "the context": context_hint,
-            **_read_documents(output_dir / t / f"{stem}.md" for t in ALL_DOC_TYPES),
-        }
-        preflight(console, "coding", texts, requests=len(ALL_DOC_TYPES))
+        documents = _read_documents(
+            output_dir / t / f"{stem}.md" for t in ALL_DOC_TYPES
+        )
+        source_code, context_hint = fit(
+            console,
+            "coding",
+            "The source code",
+            source_code,
+            context_hint,
+            whole=documents,
+        )
+        texts = {"the source code": source_code, "the context": context_hint}
+        preflight(
+            console, "coding", {**texts, **documents}, requests=len(ALL_DOC_TYPES)
+        )
 
-        results: list[dict] = []
+        results: list[dict[str, str]] = []
         for t in ALL_DOC_TYPES:
             result = run_single_docgen(
                 type_key=t,

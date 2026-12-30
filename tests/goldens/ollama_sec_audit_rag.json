@@ -34,6 +34,7 @@
           }
         ],
         "stream": false,
+        "truncate": false,
         "options": {
           "num_ctx": 4000,
           "num_predict": 500
@@ -71,6 +72,7 @@
           }
         ],
         "stream": true,
+        "truncate": false,
         "options": {
           "num_ctx": 12000,
           "num_predict": 4002

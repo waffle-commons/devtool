@@ -9,7 +9,9 @@ from typer.testing import CliRunner
 from devtool.main import app
 from devtool.services.generation_service import GenerationService
 
+from .http_fakes import ScriptedAdapter, reply
 from .llm_fakes import FakeLanguageModel, answer
+from .terminal import flat
 
 runner = CliRunner()
 
@@ -44,13 +46,11 @@ class TestDocgenCommand:
             "# Documentation\nThis is a module."
         )
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file), "--type", "tutorial"],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file), "--type", "tutorial"],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         assert "Tutorial" in result.output
@@ -70,13 +70,11 @@ class TestDocgenCommand:
         ).return_value
         mock_service.docgen_stream.return_value = answer("# Tutorial\nWelcome!")
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(src_dir), "--type", "tutorial"],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(src_dir), "--type", "tutorial"],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         assert "Collecting source files" in result.output
@@ -92,10 +90,13 @@ class TestDocgenCommand:
         assert result.exit_code == 0
         assert "No source files" in result.output or "yellow" in result.output
 
-    def test_is_diff_massive_truncates_source_code(
-        self, tmp_path: Path, mocker
+    def test_code_that_does_not_fit_is_shortened(
+        self, tmp_path: Path, mocker, server: ScriptedAdapter
     ) -> None:
-        """Test that massive source code is truncated before sending to LLM."""
+        """Only the start of a large file is sent, and the user is told."""
+        server.script = [
+            reply(body={})
+        ]  # Ollama does not know how much the model reads
         source_file = tmp_path / "large.py"
         source_file.write_text("x = 1\n" * 20000)
 
@@ -103,19 +104,16 @@ class TestDocgenCommand:
             "devtool.commands.docgen.get_generation_service"
         ).return_value
         mock_service.docgen_stream.return_value = answer("# Reference\nAPI docs")
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file), "--type", "reference"],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = True
-            mock_git.truncate_diff.return_value = ("x = 1\n" * 1000, True)
-
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file), "--type", "reference"],
-                input="y\n\n",  # confirm save + accept default path
-            )
-
-        assert "truncated" in result.output or "bold yellow" in result.output
+        assert "The source code does not fit" in flat(result.output)
         assert result.exit_code == 0
+        sent = mock_service.docgen_stream.call_args.kwargs["source_code"]
+        assert sent.startswith("x = 1\n") and len(sent) < 15000
 
     def test_single_doc_type_tutorial_generates_and_prompts_save(
         self, tmp_path: Path, mocker
@@ -131,13 +129,11 @@ class TestDocgenCommand:
             "# Tutorial\nStep-by-step guide..."
         )
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file), "--type", "tutorial"],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file), "--type", "tutorial"],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         assert "Tutorial" in result.output
@@ -154,20 +150,18 @@ class TestDocgenCommand:
         ).return_value
         mock_service.docgen_stream.return_value = answer("# How-to\nDo this...")
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                [
-                    "docgen",
-                    str(source_file),
-                    "--type",
-                    "howto",
-                    "--output-dir",
-                    str(output_dir),
-                ],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            [
+                "docgen",
+                str(source_file),
+                "--type",
+                "howto",
+                "--output-dir",
+                str(output_dir),
+            ],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         assert "Saved" in result.output or "green" in result.output
@@ -184,13 +178,11 @@ class TestDocgenCommand:
         ).return_value
         mock_service.docgen_stream.return_value = answer("# Explanation\nWhy it works")
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file), "--type", "explanation"],
-                input="n\n",  # decline save
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file), "--type", "explanation"],
+            input="n\n",  # decline save
+        )
 
         assert result.exit_code == 0
         assert "discarded" in result.output or "yellow" in result.output
@@ -215,20 +207,18 @@ class TestDocgenCommand:
             "# Updated Tutorial\nNew content"
         )
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                [
-                    "docgen",
-                    str(source_file),
-                    "--type",
-                    "tutorial",
-                    "--output-dir",
-                    str(output_dir),
-                ],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            [
+                "docgen",
+                str(source_file),
+                "--type",
+                "tutorial",
+                "--output-dir",
+                str(output_dir),
+            ],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         assert "UPDATE" in result.output or "update" in result.output
@@ -279,12 +269,10 @@ class TestDocgenCommand:
             },
         ]
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file)],  # No --type flag
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file)],  # No --type flag
+        )
 
         assert result.exit_code == 0
         assert "Complete Mode" in result.output
@@ -311,12 +299,10 @@ class TestDocgenCommand:
             },
         ]
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file)],
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file)],
+        )
 
         assert result.exit_code == 0
         # Table should contain all four types
@@ -349,12 +335,10 @@ class TestDocgenCommand:
             "devtool.commands.docgen.get_generation_service", return_value=service
         )
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                ["docgen", str(source_file), "--type", "tutorial"],
-            )
+        result = runner.invoke(
+            app,
+            ["docgen", str(source_file), "--type", "tutorial"],
+        )
 
         assert result.exit_code == 1
         assert "m returned an empty answer." in result.output
@@ -372,13 +356,9 @@ class TestDocgenCommand:
         ).return_value
         mock_service.docgen_stream.return_value = answer("# Tutorial\nContent")
 
-        with (
-            patch("devtool.commands.docgen.git_utils") as mock_git,
-            patch.object(
-                Path, "write_text", side_effect=PermissionError("write denied")
-            ),
+        with patch.object(
+            Path, "write_text", side_effect=PermissionError("write denied")
         ):
-            mock_git.is_diff_massive.return_value = False
             result = runner.invoke(
                 app,
                 [
@@ -405,20 +385,18 @@ class TestDocgenCommand:
         ).return_value
         mock_service.docgen_stream.return_value = answer("# Reference\nAPI Reference")
 
-        with patch("devtool.commands.docgen.git_utils") as mock_git:
-            mock_git.is_diff_massive.return_value = False
-            result = runner.invoke(
-                app,
-                [
-                    "docgen",
-                    str(source_file),
-                    "--type",
-                    "reference",
-                    "--context",
-                    "Payment processing library",
-                ],
-                input="y\n\n",  # confirm save + accept default path
-            )
+        result = runner.invoke(
+            app,
+            [
+                "docgen",
+                str(source_file),
+                "--type",
+                "reference",
+                "--context",
+                "Payment processing library",
+            ],
+            input="y\n\n",  # confirm save + accept default path
+        )
 
         assert result.exit_code == 0
         # Verify context_hint was passed

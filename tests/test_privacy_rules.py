@@ -13,8 +13,14 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from devtool import container
-from devtool.config.model import PrivacyFlags
-from devtool.errors import CloudConsentRequired, ConfigError, PolicyError
+from devtool.config.model import PrivacyConfig, PrivacyFlags
+from devtool.errors import (
+    CloudConsentRequired,
+    ConfigError,
+    PolicyError,
+    SecretsDetectedError,
+)
+from devtool.interfaces import ChatRequest
 from devtool.main import app
 from devtool.utils.egress_log import log_path
 
@@ -120,6 +126,27 @@ def test_the_option_does_not_lift_the_rule_of_a_project(
     assert not isinstance(caught.value, CloudConsentRequired)
 
 
+def test_a_prohibition_wins_over_consent() -> None:
+    assert PrivacyConfig(allow_cloud=True).cloud_allowed
+    for rule in ("local_only_by", "cloud_forbidden_by"):
+        rules = PrivacyConfig("cloud-allowed", allow_cloud=True, **{rule: "a.toml"})
+        assert not rules.cloud_allowed
+
+
+@pytest.mark.parametrize(("place", "is_removed"), [("lan", True), ("local", False)])
+def test_an_index_on_another_machine_gets_no_secrets(
+    repo: Path, server: ScriptedAdapter, user_file: Path, place: str, is_removed: bool
+) -> None:
+    config = _config(place, privacy="")
+    user_file.write_text(config.replace("ollama/nomic-embed-text", "shop/vectors"))
+    (repo / "a.py").write_text(f'def canary():\n    return "{KEY}"\n')
+    _script(server)
+    assert _run("index").exit_code == 0
+    sent = b"".join(request.body for request, _ in server.sent).decode()
+    assert "canary" in sent
+    assert (KEY not in sent) is is_removed
+
+
 def test_an_index_never_goes_to_the_cloud(user_file: Path) -> None:
     user_file.write_text(_config().replace("ollama/nomic-embed-text", "shop/e"))
     container.apply_overrides(privacy=PrivacyFlags(allow_cloud=True))
@@ -200,12 +227,15 @@ class _Endless(list[Any]):
         self._server = server
 
     def pop(self, index: Any = -1) -> Any:
+        if self._server.sent[-1][0].method == "GET":  # what models are there?
+            return reply(body={"data": []})
         payload = self._server.payload()
         if payload.get("stream"):
             events = f"data: {json.dumps(STREAM)}\n\ndata: [DONE]\n\n"
             return reply(body=events.encode())
         vectors = [[0.1, 0.2] for _ in payload.get("input", ())]
-        return reply(body={**ANSWER, "embeddings": vectors})
+        listed = [{"index": n, "embedding": v} for n, v in enumerate(vectors)]
+        return reply(body={**ANSWER, "embeddings": vectors, "data": listed})
 
 
 def _script(server: ScriptedAdapter) -> None:
@@ -297,6 +327,18 @@ def test_no_command_sends_a_secret(
     assert "aws_key" in result.output
     assert not [r for r, _ in indexed.sent if r.url.startswith("https://")]
     assert _entries() == []
+
+
+@pytest.mark.parametrize("place", ["lan", "cloud"])
+def test_the_model_itself_gets_no_secret(
+    server: ScriptedAdapter, user_file: Path, place: str
+) -> None:
+    """Even if a command forgets to check a text first."""
+    user_file.write_text(_config(place))
+    model = container.get_language_model("default")
+    with pytest.raises(SecretsDetectedError):
+        model.complete(ChatRequest.single_turn("", f'key = "{KEY}"'))
+    assert server.sent == []
 
 
 def test_a_secret_in_one_file_does_not_stop_the_others(
@@ -409,7 +451,7 @@ def test_a_large_text_is_not_sent_by_itself(large: ScriptedAdapter) -> None:
     result = _run("mock-data", "a.py", answer="")
     assert result.exit_code == 1
     assert "Confirmation required" in result.output
-    assert "about 1,715 tokens to shop/m. Above 2,000" in flat(result.output)
+    assert "about 3,000 tokens to shop/m. Above 2,000" in flat(result.output)
     assert large.sent == []
 
 
@@ -432,10 +474,21 @@ def test_the_user_is_asked(
 ) -> None:
     monkeypatch.setattr("devtool.commands._llm_helpers._can_ask", lambda: True)
     result = _run("mock-data", "a.py", answer=answer)
-    assert "Send about 1,715 tokens to shop/m? [y/N]" in result.output
+    assert "Send about 3,000 tokens to shop/m? [y/N]" in result.output
     assert result.exit_code == (0 if is_sent else 1)
     assert len(large.sent) == is_sent
     assert ("Nothing was sent." in result.output) is not is_sent
+
+
+def test_the_user_is_asked_only_once(
+    large: ScriptedAdapter, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard in front of the model then lets the same text through."""
+    monkeypatch.setattr("devtool.commands._llm_helpers._can_ask", lambda: True)
+    (repo / "a.py").write_text("x = 1\n" * 1500)
+    result = _run("mock-data", "a.py", answer="y\n")
+    assert result.exit_code == 0, result.output
+    assert len([request for request, _ in large.sent if request.body]) == 1
 
 
 def test_a_repository_counts_as_a_whole(large: ScriptedAdapter, repo: Path) -> None:
@@ -464,6 +517,9 @@ def test_plain_http_to_the_cloud_is_refused(
     assert server.sent == []
     _script(server)
     user_file.write_text(f"{unsafe}allow_insecure_http = true\n")
+    assert _run("mock-data", "a.py").exit_code == 0
+    # The user knows better where a server is than its name tells.
+    user_file.write_text(f'{unsafe}locality = "lan"\n')
     assert _run("mock-data", "a.py").exit_code == 0
 
 

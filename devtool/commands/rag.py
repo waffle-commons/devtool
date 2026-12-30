@@ -19,7 +19,7 @@ from ..container import get_generation_service, get_rag_service
 from ..errors import DevtoolError
 from ..utils.index_files import StoredIndex, list_indexes
 from ._errors import show_warning
-from ._llm_helpers import model_label, preflight, render_answer, show_routes
+from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import index_command, warn_about_gaps, warn_about_outdated
 
@@ -277,8 +277,15 @@ def ask_cmd(
         context_parts.append(
             f"--- Chunk {i} (file: {r['file']}, score: {r['score']}) ---\n{r['text']}"
         )
-    context_block = "\n\n".join(context_parts)
-    texts = {"the question": question, "the text from the index": context_block}
+    asked = {"the question": question}
+    [context_block] = fit(
+        console,
+        "default",
+        "The text from the index",
+        "\n\n".join(context_parts),
+        whole=asked,
+    )
+    texts = {**asked, "the text from the index": context_block}
     preflight(console, "default", texts)
 
     console.print(f"[blue]Generating answer from {model_label('default')}...[/blue]\n")

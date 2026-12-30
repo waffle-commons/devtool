@@ -11,7 +11,7 @@ from ..errors import REQUEST_SPECIFIC_ERRORS, SecretsDetectedError
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ._errors import show_error
-from ._llm_helpers import model_label, preflight, render_answer, show_routes
+from ._llm_helpers import fit, model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -136,19 +136,27 @@ def testgen_cmd(
             query = f"Dependencies, interfaces, or traits used by {current_file.name}"
             rag_context = fetch_rag_context(query, console, label="dependency context")
 
-        texts = {
-            str(current_file): source_code,
-            str(default_dest): existing_test_content,
-            "the context from the index": rag_context,
-        }
+        existing = {str(default_dest): existing_test_content}
         try:
-            preflight(console, "coding", texts)
+            source_code, rag_context = fit(
+                console,
+                "coding",
+                str(current_file),
+                source_code,
+                rag_context or "",
+                whole=existing,
+            )
+            texts = {
+                str(current_file): source_code,
+                "the context from the index": rag_context,
+            }
+            preflight(console, "coding", {**texts, **existing})
             events = gen_service.testgen_stream(
                 source_code=source_code,
                 language=detected_language,
                 framework=detected_framework,
                 existing_test_content=existing_test_content,
-                rag_context=rag_context,
+                rag_context=rag_context or None,
             )
             tests = render_answer(events, console, "coding")
         except (*REQUEST_SPECIFIC_ERRORS, SecretsDetectedError) as error:

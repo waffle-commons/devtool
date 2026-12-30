@@ -8,6 +8,9 @@ from pathlib import Path
 # those that make a program behave in another way.
 _PASSED_ON = frozenset(
     {
+        # The account of Claude Code that the user has chosen for this shell. Without it,
+        # the code would go through another one.
+        "CLAUDE_CONFIG_DIR",
         "HOME",
         "USER",
         "LOGNAME",

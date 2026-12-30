@@ -23,7 +23,7 @@ def run_single_docgen(
     stem: str,
     output_dir: Path,
     context_hint: str,
-) -> dict:
+) -> dict[str, str]:
     """Generate (or update) a single Diataxis document and auto-save it.
 
     Returns a result dict: {type, path, status} for the summary table.

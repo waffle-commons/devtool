@@ -11,7 +11,7 @@ import typer
 from .. import container
 from ..config.model import PrivacyFlags
 from ._completion import complete_model, complete_profile, complete_provider
-from ._errors import handle_errors, show_warning
+from ._errors import handle_errors, show_detail, show_warning
 
 ModelOption = Annotated[
     Optional[list[str]],
@@ -68,6 +68,14 @@ YesOption = Annotated[
     bool,
     typer.Option("--yes", help="Send large texts to another machine without asking."),
 ]
+VerboseOption = Annotated[
+    bool,
+    typer.Option(
+        "--verbose",
+        help="Show where each request goes and how long it takes. DEVTOOL_DEBUG=1 does "
+        "the same.",
+    ),
+]
 # Each option, and its value if the user does not write it.
 _OPTIONS: dict[str, tuple[Any, Any]] = {
     "model": (ModelOption, None),
@@ -77,6 +85,7 @@ _OPTIONS: dict[str, tuple[Any, Any]] = {
     "allow_cloud": (AllowCloudOption, False),
     "anonymize": (AnonymizeOption, False),
     "yes": (YesOption, False),
+    "verbose": (VerboseOption, False),
 }
 
 
@@ -84,6 +93,19 @@ def show_config_warnings() -> None:
     """Load the config, and show what the user should know about it."""
     for warning in container.get_config().warnings:
         show_warning(warning)
+
+
+def show_timings() -> None:
+    """Show how the last requests went, if ``--verbose`` asks for it."""
+    for route, timing in container.take_timings():
+        parts = [f"{route.purpose} → {route.label} at {route.host}"]
+        if timing.first_event is not None:
+            parts.append(f"first word after {timing.first_event:.1f}s")
+        parts.append(f"{timing.seconds:.1f}s in all")
+        if timing.usage:
+            tokens = timing.usage
+            parts.append(f"{tokens.input_tokens} in / {tokens.output_tokens} out")
+        show_detail(" · ".join([*parts, timing.outcome]))
 
 
 def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
@@ -110,6 +132,7 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
             allow_cloud: bool = False,
             anonymize: bool = False,
             yes: bool = False,
+            verbose: bool = False,
             **kwargs: Any,
         ) -> None:
             path = signature.bind_partial(*args, **kwargs).arguments.get(target)
@@ -118,10 +141,14 @@ def uses_models(target: str = "") -> Callable[[Callable[..., None]], Any]:
                 provider=provider,
                 profile=profile,
                 privacy=PrivacyFlags(local_only, allow_cloud, anonymize, yes),
+                verbose=verbose,
                 target=Path(path) if path else None,
             )
             show_config_warnings()
-            command(*args, **kwargs)
+            try:
+                command(*args, **kwargs)
+            finally:
+                show_timings()
 
         options = [
             inspect.Parameter(

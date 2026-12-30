@@ -88,7 +88,7 @@ class Anonymizer:
 
         content = config_path.read_text()
         data = tomllib.loads(content)
-        return data.get("redact_terms", [])
+        return [str(term) for term in data.get("redact_terms", [])]
 
     def _load_ignore_list(self) -> list[str]:
         """Load patterns to ignore from .devtool-ignore-secrets.

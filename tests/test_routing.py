@@ -644,15 +644,23 @@ def test_options_are_merged_field_by_field() -> None:
         context_window=1000, max_output_tokens=2, temperature=0.1
     )
     fast = resolve_route("fast", config, selection).options
+    assert fast == GenerationOptions(max_output_tokens=1, temperature=0.1)
+    gpu = replace(gpu, type="ollama", models={"fast": "small"})
+    config = replace(config, providers={"gpu": gpu})
+    fast = resolve_route("fast", config, selection).options
     assert fast == GenerationOptions(
         context_window=4096, max_output_tokens=1, temperature=0.1
     )
 
 
 def test_a_switch_keeps_the_budget_of_each_task() -> None:
+    """Except for the context windows: those suit a model on this machine."""
     for purpose in GENERATION_PURPOSES:
         route = resolve_route(purpose, CONFIG, [Selection("flags", model="opus")])
-        assert route.options == BUILTIN_OPTIONS[purpose]
+        builtin = BUILTIN_OPTIONS[purpose]
+        assert route.options == replace(builtin, context_window=None)
+        local = resolve_route(purpose, CONFIG, [Selection("flags", model="ollama/a")])
+        assert local.options == builtin
     assert resolve_route("embedding", CONFIG).options == GenerationOptions()
 
 

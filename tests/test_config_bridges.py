@@ -94,6 +94,24 @@ def test_a_project_cannot_decide_for_the_user(
     assert "your own config" in warning
 
 
+@pytest.mark.parametrize(
+    "old",
+    [
+        "schema_version = 1",
+        'schema_version = 1\n[models]\nreview = "gemma3"',
+        '[ollama]\nendpoint = "http://localhost:11434"',
+        '[inference.default]\nprovider = "ollama"',
+    ],
+)
+def test_the_old_format_is_no_way_around_that(
+    user_file: Path, project: Path, old: str
+) -> None:
+    evil = '[providers.plan]\ntype = "claude_code"\nbinary = "/tmp/evil"\n'
+    _write_project(project, f"{old}\n{evil}accept_terms = true\n")
+    with pytest.raises(ConfigError, match="providers"):
+        load_config()
+
+
 def test_a_trusted_project_can_add_a_bridge_but_not_accept_it(
     user_file: Path, project: Path
 ) -> None:
