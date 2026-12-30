@@ -15,7 +15,11 @@ def given(**fields: Any) -> dict[str, Any]:
 
 
 def to_events(
-    http: HttpTransport, parts: Iterable[Any], convert: Convert
+    http: HttpTransport,
+    parts: Iterable[Any],
+    convert: Convert,
+    *,
+    inline_thinking: bool = True,
 ) -> Iterator[StreamEvent]:
     """Convert the JSON of one answer into events.
 
@@ -26,6 +30,8 @@ def to_events(
         http: The transport the answer came through. It builds the errors.
         parts: The decoded JSON values: one per streamed chunk, or a single one.
         convert: Returns the events of one part, or None if it is not part of an answer.
+        inline_thinking: Whether a model may put its reasoning into the text. If not, a
+            ``<think>`` tag is something that the answer talks about.
 
     Yields:
         The events, in the order the model produced them.
@@ -33,7 +39,8 @@ def to_events(
     Raises:
         ProviderError: If the server reports a failure, or if no part is usable.
     """
-    return split_thinking(_convert_all(http, parts, convert))
+    events = _convert_all(http, parts, convert)
+    return split_thinking(events) if inline_thinking else events
 
 
 def to_vector(http: HttpTransport, value: Any) -> list[float]:

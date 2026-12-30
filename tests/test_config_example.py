@@ -135,7 +135,6 @@ def test_the_example_describes_every_setting() -> None:
         "scan_secrets",
         "audit_log",
         "confirm_above_tokens",
-        "reasoning",
         "binary",
         "accept_terms",
     }

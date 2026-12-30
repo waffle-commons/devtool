@@ -12,9 +12,11 @@ from typing import Any
 
 from ...config.providers import SERVED_MODEL, ProviderConfig
 from ...config.secrets import resolve_key
-from ...errors import ModelNotFoundError
+from ...errors import ConfigError, ModelNotFoundError
 from ...interfaces import GenerationOptions, IEmbeddingModel, ILanguageModel
 from ..http_transport import HttpTransport
+from ._shared import given
+from .anthropic import API_VERSION, AnthropicLanguageModel
 from .ollama import OllamaEmbeddingModel, OllamaLanguageModel
 from .openai_compat import OpenAICompatEmbeddingModel, OpenAICompatLanguageModel
 
@@ -41,6 +43,8 @@ def build_language_model(
         return OllamaLanguageModel(
             http, model, options=options, keep_alive=provider.keep_alive
         )
+    if provider.type == "anthropic":
+        return AnthropicLanguageModel(http, model, options=options)
     return OpenAICompatLanguageModel(
         http, model, options=options, max_tokens_field=provider.max_tokens_field
     )
@@ -50,6 +54,12 @@ def build_embedding_model(
     provider: ProviderConfig, model: str, timeout: float
 ) -> IEmbeddingModel:
     """Build the adapter that computes embeddings. See ``build_language_model``."""
+    if provider.type == "anthropic":
+        raise ConfigError(
+            f"{provider.name} cannot compute embeddings: the Claude API has none.",
+            provider_name=provider.name,
+            hint='Use another model for "embedding", such as ollama/nomic-embed-text.',
+        )
     model = _served_model(provider, model)
     http = _connect(provider, model, provider.request_timeout or timeout)
     if provider.type == "ollama":
@@ -66,6 +76,8 @@ def list_models(provider: ProviderConfig) -> list[dict[str, Any]]:
     http = _connect(provider, "", _LIST_MODELS_TIMEOUT)
     if provider.type == "ollama":
         return OllamaLanguageModel(http, "").list_models()
+    if provider.type == "anthropic":
+        return AnthropicLanguageModel(http, "").list_models()
     return OpenAICompatLanguageModel(http, "").list_models()
 
 
@@ -91,8 +103,15 @@ def _connect(provider: ProviderConfig, model: str, timeout: float) -> HttpTransp
         provider.base_url,
         provider_name=provider.name,
         model=model,
-        headers={"Authorization": f"Bearer {key}"} if key else None,
+        headers=_headers(provider.type, key),
         read_timeout=timeout,
         locality=provider.locality,
         allow_insecure_http=True,  # https becomes mandatory with the egress guard (P3)
     )
+
+
+def _headers(type: str, key: str) -> dict[str, str]:
+    """Return the headers that an API of this *type* needs, with the key if any."""
+    if type == "anthropic":
+        return given(**{"anthropic-version": API_VERSION, "x-api-key": key or None})
+    return {"Authorization": f"Bearer {key}"} if key else {}

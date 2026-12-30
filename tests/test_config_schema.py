@@ -168,7 +168,6 @@ context_window = 32768
         "privacy.scan_secrets",
         "privacy.audit_log",
         "privacy.confirm_above_tokens",
-        "options.review.reasoning",
     ]
 
 

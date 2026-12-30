@@ -118,13 +118,15 @@ def test_only_what_is_used_has_to_work(user_file: Path) -> None:
 allow_cloud = true
 [models]
 review = "groq/llama"
-coding = "anthropic/claude-opus-5-5"
+coding = "later/m"
 default = "ollama/gemma4"
+[providers.later]
+type = "inprocess"
 """)
     assert container.get_language_model("fast").info.model == "gemma4"
     with pytest.raises(ConfigError, match="GROQ_API_KEY"):
         container.get_language_model("review")
-    with pytest.raises(ConfigError, match="anthropic"):
+    with pytest.raises(ConfigError, match="no support for the type inprocess"):
         container.get_language_model("coding")
 
 

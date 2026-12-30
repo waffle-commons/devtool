@@ -421,7 +421,7 @@ def test_a_project_that_allows_local_models_only(project: Path) -> None:
         (["fast=box/ m"], "'box/ m' does not name a model"),
         (["embedding=vectors:cloud"], "computes embeddings only on this machine"),
         (["embedding=claude/x"], "devtool computes embeddings only on this machine"),
-        (["later"], "no support for the type anthropic"),
+        (["later"], "no support for the type inprocess"),
         (["openai"], "Name one: openai/<model>"),
     ],
 )
@@ -435,7 +435,7 @@ def test_a_choice_that_cannot_work_is_not_saved(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     user_file.write_text(
-        MINE + '[providers.later]\ntype = "anthropic"\nbase_url = "http://localhost"\n'
+        MINE + '[providers.later]\ntype = "inprocess"\nbase_url = "http://localhost"\n'
         'models = { default = "x" }'
     )
     result = _use(*arguments, answer="y")

@@ -209,9 +209,6 @@ _INACTIVE = (
     ("privacy", "scan_secrets"),
     ("privacy", "audit_log"),
     ("privacy", "confirm_above_tokens"),
-    ("options", "*", "reasoning"),
-    ("model_options", "*", "reasoning"),
-    ("providers", "*", "reasoning"),
 )
 
 

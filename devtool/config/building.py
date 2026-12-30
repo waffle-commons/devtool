@@ -195,6 +195,8 @@ def build_provider(name: str, declared: Mapping[str, Any]) -> ProviderConfig:
     if base is None:
         keep_alive = PRESETS["ollama"].keep_alive if type == "ollama" else None
         base = ProviderConfig(name, type, keep_alive=keep_alive)
+        if type == "anthropic":
+            base = replace(base, options=PRESETS["anthropic"].options)
 
     url = expand(declared.get("base_url", ""))
     if url and not is_address(url):
