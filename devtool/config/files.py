@@ -15,7 +15,6 @@ from .schema import (
     SCHEMA,
     KeyPath,
     Problem,
-    find_inactive,
     find_line,
     find_problems,
     format_path,
@@ -207,10 +206,6 @@ def list_notes(file: ConfigFile) -> list[str]:
     notes = list(file.ignored)
     if file.legacy:
         notes.append(_DEPRECATED.format(file.label))
-    inactive = find_inactive(file.data)
-    if inactive:
-        listed = ", ".join(inactive)
-        notes.append(f"{file.label}: this version does not use {listed} yet.")
     return notes
 
 

@@ -3,7 +3,16 @@ from rich.console import Console
 
 from . import container
 from .commands._errors import handle_errors, show_warning
-from .commands._options import ModelOption, ProfileOption, ProviderOption
+from .commands._options import (
+    AllowCloudOption,
+    AnonymizeOption,
+    LocalOnlyOption,
+    ModelOption,
+    ProfileOption,
+    ProviderOption,
+    YesOption,
+)
+from .config.model import PrivacyFlags
 
 app = typer.Typer(
     help="devtool - A privacy-first, local DevSecOps CLI tool",
@@ -23,14 +32,22 @@ def main(
     model: ModelOption = None,
     provider: ProviderOption = None,
     profile: ProfileOption = None,
+    local_only: LocalOnlyOption = False,
+    allow_cloud: AllowCloudOption = False,
+    anonymize: AnonymizeOption = False,
+    yes: YesOption = False,
 ) -> None:
     """
     devtool - local DevSecOps CLI
     """
     container.reset()
-    container.apply_overrides(models=model or (), provider=provider, profile=profile)
+    privacy = PrivacyFlags(local_only, allow_cloud, anonymize, yes)
+    container.apply_overrides(
+        models=model or (), provider=provider, profile=profile, privacy=privacy
+    )
     command = context.invoked_subcommand
-    if (model or provider or profile) and command in WITHOUT_MODELS:
+    is_used = model or provider or profile or privacy != PrivacyFlags()
+    if is_used and command in WITHOUT_MODELS:
         show_warning(
             f"The options in front of {command} change nothing: it asks no model."
         )

@@ -5,23 +5,34 @@ is built before it is needed, so a provider that is down, or a key that is missi
 fails the commands that use it.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import Config, ProviderConfig, Selection, load_config
 from .config.files import find_rules
+from .config.model import PrivacyFlags
 from .config.selections import make_selection, read_environment
-from .interfaces import IEmbeddingModel, IIndexStore, ILanguageModel
+from .errors import ConfigError
+from .interfaces import (
+    GenerationOptions,
+    IEmbeddingModel,
+    IIndexStore,
+    ILanguageModel,
+)
 from .utils.path_utils import find_repo_root
 
 if TYPE_CHECKING:
+    from .services.egress_guard import EgressGuard
     from .services.generation_service import GenerationService
     from .services.rag_service import RAGService
     from .services.routing import Route
+    from .utils.http_transport import EgressRecord
 
 _flags = Selection("flags")
+_privacy_flags = PrivacyFlags()
 _targets: tuple[Path, ...] = ()  # the places whose privacy rules count
 _used: set[str] = set()  # the purposes whose model was given to a command
 
@@ -31,6 +42,7 @@ def apply_overrides(
     models: Iterable[str] = (),
     provider: str | None = None,
     profile: str | None = None,
+    privacy: PrivacyFlags = PrivacyFlags(),
     target: Path | None = None,
 ) -> None:
     """Take the command line into account. What a later call names wins.
@@ -39,13 +51,21 @@ def apply_overrides(
         models: Values of ``-m``: ``ref`` or ``purpose=ref``.
         provider: Value of ``--provider``.
         profile: Value of ``--profile``.
+        privacy: What the options about privacy say.
         target: The file or folder that the command works on, if it takes one.
 
     Raises:
         ConfigError: If the flags make no sense.
     """
-    global _flags, _targets
+    global _flags, _privacy_flags, _targets
     chosen = make_selection("flags", models, provider=provider, profile=profile)
+    combined = _privacy_flags.add(privacy)
+    if combined.local_only and combined.allow_cloud:
+        raise ConfigError(
+            "--local-only and --allow-cloud contradict each other.",
+            hint="Leave one of them out.",
+        )
+    _privacy_flags = combined
     _flags = Selection(
         "flags",
         {**_flags.models, **chosen.models},
@@ -82,10 +102,16 @@ def _is_sent() -> bool:
     return not purposes or any(find_route(p).locality != "local" for p in purposes)
 
 
+def confirm_egress() -> None:
+    """Remember that the user agrees to send large texts in this run."""
+    global _privacy_flags
+    _privacy_flags = _privacy_flags.add(PrivacyFlags(confirmed=True))
+
+
 def reset() -> None:
     """Forget everything, as if devtool had just started."""
-    global _flags, _targets
-    _flags, _targets = Selection("flags"), ()
+    global _flags, _privacy_flags, _targets
+    _flags, _privacy_flags, _targets = Selection("flags"), PrivacyFlags(), ()
     _used.clear()
     _forget_all()
 
@@ -100,8 +126,9 @@ def _forget_all() -> None:
 
 @lru_cache(maxsize=1)
 def get_config() -> Config:
-    """Return the merged configuration."""
-    return load_config(*_targets)
+    """Return the merged configuration, with the privacy options of this run."""
+    config = load_config(*_targets)
+    return replace(config, privacy=_privacy_flags.apply(config.privacy))
 
 
 @lru_cache(maxsize=1)
@@ -145,29 +172,101 @@ def get_route(purpose: str) -> "Route":
 
 @lru_cache(maxsize=None)
 def get_language_model(purpose: str = "default") -> ILanguageModel:
-    """Return the model that generates text for *purpose*."""
+    """Return the model that generates text for *purpose*.
+
+    One that runs on another machine only gets what the privacy rules let through.
+    """
+    from .services.egress_guard import GuardedLanguageModel
     from .utils.providers import build_language_model
 
     route = get_route(purpose)
-    timeout = get_config().request_timeout
-    return build_language_model(route.provider, route.model, route.options, timeout)
+    model = build_language_model(
+        route.provider,
+        route.model,
+        route.options,
+        get_config().request_timeout,
+        _log_egress(route),
+    )
+    if route.locality == "local":
+        return model
+    return GuardedLanguageModel(
+        model, get_egress_guard, route.label, lambda: _check_again(route)
+    )
 
 
 @lru_cache(maxsize=1)
 def get_embedding_model() -> IEmbeddingModel:
-    """Return the model that computes embeddings."""
+    """Return the model that computes embeddings. See ``get_language_model``."""
+    from .services.egress_guard import GuardedEmbeddingModel
     from .utils.providers import build_embedding_model
 
     route = get_route("embedding")
     timeout = get_config().request_timeout
-    return build_embedding_model(route.provider, route.model, timeout)
+    model = build_embedding_model(
+        route.provider, route.model, timeout, _log_egress(route)
+    )
+    if route.locality == "local":
+        return model
+    return GuardedEmbeddingModel(model, get_egress_guard, lambda: _check_again(route))
 
 
 def list_models(provider: ProviderConfig) -> list[dict[str, Any]]:
     """Return the models that a provider has, as it describes them."""
+    from .services.routing import Route
     from .utils import providers
 
-    return providers.list_models(provider)
+    route = Route("models", provider, "", GenerationOptions(), "")
+    return providers.list_models(provider, _log_egress(route))
+
+
+# ── What leaves this machine ─────────────────────────────────────────────────
+
+
+@lru_cache(maxsize=1)
+def get_egress_guard() -> "EgressGuard":
+    """Return what applies the privacy rules to the texts for other machines."""
+    from .services.egress_guard import EgressGuard
+    from .utils.anonymizer import Anonymizer
+    from .utils.secrets_scanner import IGNORE_FILE, SecretsScanner, read_patterns
+
+    # A project may only make the rules stricter, so its own exceptions do not count.
+    own = Path.home() / IGNORE_FILE
+    exceptions = read_patterns(own)
+    is_misled = (Path.cwd() / IGNORE_FILE).is_file() and Path.cwd() != Path.home()
+    return EgressGuard(
+        get_config().privacy,
+        SecretsScanner(exceptions),
+        Anonymizer(ignored=exceptions),
+        is_confirmed=lambda: _privacy_flags.confirmed,
+        project_exceptions=is_misled,
+    )
+
+
+def _check_again(route: "Route") -> None:
+    """Refuse *route* if rules that were found since it was chosen forbid it."""
+    from .services.routing import check_route
+
+    check_route(route, get_config())
+
+
+def _log_egress(route: "Route") -> "Callable[[EgressRecord], None] | None":
+    """Return what writes down each request of *route*, or None if it stays here."""
+    from .utils.egress_log import add_entry
+
+    if route.locality == "local":
+        return None
+    about = {
+        "purpose": route.purpose,
+        "provider": route.provider.name,
+        "model": route.model,
+        "host": route.host,
+    }
+
+    def write_down(record: "EgressRecord") -> None:
+        if get_config().privacy.audit_log:
+            add_entry(record, about)
+
+    return write_down
 
 
 # ── Services ─────────────────────────────────────────────────────────────────
@@ -208,6 +307,7 @@ _CACHED = (
     find_route,
     get_language_model,
     get_embedding_model,
+    get_egress_guard,
     get_index_store,
     get_rag_service,
     get_generation_service,

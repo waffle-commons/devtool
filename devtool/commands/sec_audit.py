@@ -13,7 +13,7 @@ from ..utils import git_utils
 from ..utils.path_utils import join_source_files, list_source_files
 from ..utils.secrets_scanner import SecretsScanner
 from ._errors import show_error
-from ._llm_helpers import model_label, render_answer, show_routes
+from ._llm_helpers import model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -63,7 +63,7 @@ def sec_audit_cmd(
 ) -> None:
     """Run an OWASP-focused security audit against a file, directory, or staged git diff."""
     purposes = ["review", *(["fast", "embedding"] if use_rag else [])]
-    show_routes(console, *purposes, scanned=not use_rag)
+    show_routes(console, *purposes, exact=fix)
     gen_service = get_generation_service()
 
     # ── 1. Gather the code/diff to audit ────────────────────────────────────
@@ -144,6 +144,7 @@ def sec_audit_cmd(
             "[dim cyan]Pass 1: Identifying external function calls...[/dim cyan]"
         )
         reason = "No external function calls identified."
+        preflight(console, "fast", {"the code": code})
         try:
             external_calls = gen_service.identify_external_calls(code)
         except DevtoolError as error:  # the audit is still worth running without it
@@ -187,6 +188,8 @@ def sec_audit_cmd(
                 f"[dim cyan]{reason} Skipping RAG context injection.[/dim cyan]"
             )
 
+    texts = {"the code": code, "the context from the index": rag_context}
+    preflight(console, "review", texts, exact=fix)
     console.print("[bold magenta]Security Audit Results:[/bold magenta]\n")
 
     events = gen_service.sec_audit_stream(

@@ -214,12 +214,6 @@ def test_the_mark_that_windows_adds(user_file: Path) -> None:
     assert route("fast") == "ollama/small"
 
 
-def test_settings_without_effect_are_reported(user_file: Path) -> None:
-    user_file.write_text("[privacy]\naudit_log = true\nscan_secrets = 'block'")
-    [warning] = load_config().warnings
-    assert "does not use privacy.audit_log, privacy.scan_secrets yet" in warning
-
-
 @pytest.mark.parametrize(
     ("key", "mode", "warns"),
     [

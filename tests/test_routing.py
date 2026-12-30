@@ -499,7 +499,8 @@ def test_a_model_that_ollama_runs_in_its_cloud(provider: str) -> None:
         f"{name} is in the cloud: your code would go to ollama.com."
     )
     assert caught.value.hint == (
-        "To allow it, set allow_cloud = true under [privacy] in your own config."
+        "To allow it, add --allow-cloud for this run, or set allow_cloud = true under "
+        "[privacy] in your own config."
     )
     check_route(route, replace(config, privacy=PrivacyConfig(allow_cloud=True)))
     strict = PrivacyConfig("local-only", True, "client.toml")
@@ -570,7 +571,8 @@ def test_a_place_that_only_the_config_knows_is_explained() -> None:
             PrivacyConfig(),
             "http://gpu.example.com",
             "fast",
-            "To allow it, set allow_cloud = true under [privacy] in your own config. If "
+            "To allow it, add --allow-cloud for this run, or set allow_cloud = true under "
+            "[privacy] in your own config. If "
             'gpu.example.com is your own server, set locality = "lan" under '
             "[providers.gpu] in your own config.",
         ),

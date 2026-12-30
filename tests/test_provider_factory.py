@@ -27,9 +27,11 @@ from devtool.utils.providers import (
 
 from .http_fakes import ScriptedAdapter, refused, reply
 
-OLLAMA = ProviderConfig("ollama", "ollama", "http://ollama.test:11434", keep_alive="7m")
-WORK = ProviderConfig("work", "openai_compat", "http://work.test:8000/v1")
-CLAUDE = ProviderConfig("gate", "anthropic", "http://gate.test:4000")
+OLLAMA = ProviderConfig(
+    "ollama", "ollama", "https://ollama.test:11434", keep_alive="7m"
+)
+WORK = ProviderConfig("work", "openai_compat", "https://work.test:8000/v1")
+CLAUDE = ProviderConfig("gate", "anthropic", "https://gate.test:4000")
 CLAUDE_ANSWER = (
     Path(__file__).parent / "fixtures/providers/anthropic/text.sse"
 ).read_bytes()
@@ -45,7 +47,7 @@ def test_a_model_of_ollama(server: ScriptedAdapter) -> None:
     model = build_language_model(OLLAMA, "gemma4", LIMITS, timeout=42)
     assert model.generate("question", "system") == "Hello"
     request, options = server.sent[0]
-    assert request.url == "http://ollama.test:11434/api/generate"
+    assert request.url == "https://ollama.test:11434/api/generate"
     assert "Authorization" not in request.headers
     assert options["timeout"] == (10, 42)
     assert server.payload() == {
@@ -74,7 +76,7 @@ def test_a_model_of_an_openai_compatible_server(
     server.script = [reply(body={"choices": [{"message": {"content": "Hi"}}]})]
     model = build_language_model(_change(WORK, **changes), "gpt", LIMITS, timeout=42)
     assert model.generate("question", "system") == "Hi"
-    assert server.sent[0][0].url == "http://work.test:8000/v1/chat/completions"
+    assert server.sent[0][0].url == "https://work.test:8000/v1/chat/completions"
     payload = server.payload()
     messages = payload.pop("messages")
     assert messages[1] == {"role": "user", "content": "question"}
@@ -120,8 +122,8 @@ def test_a_model_of_the_claude_api(server: ScriptedAdapter, key: str) -> None:
     assert server.payload()["max_tokens"] == 100
     assert list_models(provider) == [{"id": "m"}]
     urls = [request.url for request, _ in server.sent]
-    assert urls[0] == "http://gate.test:4000/v1/messages"
-    assert urls[1].startswith("http://gate.test:4000/v1/models?")
+    assert urls[0] == "https://gate.test:4000/v1/messages"
+    assert urls[1].startswith("https://gate.test:4000/v1/models?")
     assert [options["timeout"] for _, options in server.sent] == [(10, 900), (10, 10)]
     for request, _ in server.sent:
         assert request.headers["anthropic-version"] == "2023-06-01"
@@ -157,7 +159,7 @@ def test_whatever_the_server_serves(server: ScriptedAdapter) -> None:
     server.script = [reply(body={"data": [{}, {"id": "qwen"}, {"id": "other"}]})]
     model = build_language_model(WORK, "default", LIMITS, timeout=42)
     assert model.info.model == "qwen"
-    assert server.sent[0][0].url == "http://work.test:8000/v1/models"
+    assert server.sent[0][0].url == "https://work.test:8000/v1/models"
     assert server.sent[0][1]["timeout"] == (10, 10)
 
 
@@ -179,8 +181,8 @@ def test_ollama_may_have_a_model_called_default(server: ScriptedAdapter) -> None
 @pytest.mark.parametrize(
     ("provider", "url", "answer"),
     [
-        (OLLAMA, "http://ollama.test:11434/api/tags", {"models": [{"name": "m"}]}),
-        (WORK, "http://work.test:8000/v1/models", {"data": [{"name": "m"}]}),
+        (OLLAMA, "https://ollama.test:11434/api/tags", {"models": [{"name": "m"}]}),
+        (WORK, "https://work.test:8000/v1/models", {"data": [{"name": "m"}]}),
     ],
 )
 def test_list_models_gives_up_quickly(

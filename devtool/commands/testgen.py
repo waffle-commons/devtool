@@ -7,11 +7,11 @@ import typer
 from rich.console import Console
 
 from ..container import get_generation_service, protect
-from ..errors import REQUEST_SPECIFIC_ERRORS
+from ..errors import REQUEST_SPECIFIC_ERRORS, SecretsDetectedError
 from ..utils import git_utils
 from ..utils.language_utils import LANGUAGE_MAPPING
 from ._errors import show_error
-from ._llm_helpers import model_label, render_answer, show_routes
+from ._llm_helpers import model_label, preflight, render_answer, show_routes
 from ._options import uses_models
 from ._rag_helpers import fetch_rag_context
 
@@ -136,16 +136,22 @@ def testgen_cmd(
             query = f"Dependencies, interfaces, or traits used by {current_file.name}"
             rag_context = fetch_rag_context(query, console, label="dependency context")
 
-        events = gen_service.testgen_stream(
-            source_code=source_code,
-            language=detected_language,
-            framework=detected_framework,
-            existing_test_content=existing_test_content,
-            rag_context=rag_context,
-        )
+        texts = {
+            str(current_file): source_code,
+            str(default_dest): existing_test_content,
+            "the context from the index": rag_context,
+        }
         try:
+            preflight(console, "coding", texts)
+            events = gen_service.testgen_stream(
+                source_code=source_code,
+                language=detected_language,
+                framework=detected_framework,
+                existing_test_content=existing_test_content,
+                rag_context=rag_context,
+            )
             tests = render_answer(events, console, "coding")
-        except REQUEST_SPECIFIC_ERRORS as error:
+        except (*REQUEST_SPECIFIC_ERRORS, SecretsDetectedError) as error:
             show_error(error)
             failed = True
             continue

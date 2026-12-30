@@ -1,5 +1,7 @@
 """docgen command — Diataxis documentation generation."""
 
+from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path
 from typing import Optional
 
@@ -15,10 +17,21 @@ from ..utils.docgen_utils import ALL_DOC_TYPES, DOC_TYPE_LABELS, DocType
 from ..utils.language_utils import LANGUAGE_MAPPING, detect_language_from_dir
 from ..utils.path_utils import join_source_files, list_source_files
 from ._docgen_helpers import run_single_docgen
-from ._llm_helpers import render_answer, show_routes
+from ._llm_helpers import preflight, render_answer, show_routes
 from ._options import uses_models
 
 console = Console()
+
+
+def _read_documents(paths: Iterable[Path]) -> dict[str, str]:
+    """Return the documents that exist. One that cannot be read is reported later."""
+    existing = [path for path in paths if path.is_file()]
+    protect(existing)
+    found: dict[str, str] = {}
+    for path in existing:
+        with suppress(OSError):
+            found[str(path)] = path.read_text(errors="replace")
+    return found
 
 
 @uses_models(target="target")
@@ -114,6 +127,12 @@ def docgen_cmd(
         console.print(
             "[dim]This may take a while if the model is cold-starting.[/dim]\n"
         )
+        texts = {
+            "the source code": source_code,
+            "the context": context_hint,
+            str(dest_path): existing_doc,
+        }
+        preflight(console, "coding", texts)
         console.print(f"[bold magenta]{doc_label} Output:[/bold magenta]\n")
 
         events = get_generation_service().docgen_stream(
@@ -153,6 +172,13 @@ def docgen_cmd(
                 title="[bold blue]Diataxis Complete Mode[/bold blue]",
             )
         )
+
+        texts = {
+            "the source code": source_code,
+            "the context": context_hint,
+            **_read_documents(output_dir / t / f"{stem}.md" for t in ALL_DOC_TYPES),
+        }
+        preflight(console, "coding", texts, requests=len(ALL_DOC_TYPES))
 
         results: list[dict] = []
         for t in ALL_DOC_TYPES:

@@ -36,6 +36,7 @@ class ProviderConfig:
 
     ``models`` is the provider's pick per purpose. ``api_key`` stays as written in the
     config, often a reference such as ``ENV:HF_TOKEN``, until the provider is used.
+    ``allow_insecure_http`` accepts that others can read what is sent on its way.
     """
 
     name: str
@@ -49,6 +50,7 @@ class ProviderConfig:
     keep_alive: str | int | None = None
     request_timeout: float | None = None
     max_tokens_field: str = "max_tokens"
+    allow_insecure_http: bool = False
 
     @property
     def host(self) -> str:

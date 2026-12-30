@@ -173,6 +173,7 @@ SCHEMA = Table(
                 "mode": one_of("local-only", "local-first", "cloud-allowed"),
                 "allow_cloud": FLAG,
                 "scan_secrets": one_of("block", "redact"),
+                "anonymize": FLAG,
                 "audit_log": FLAG,
                 "confirm_above_tokens": COUNT,
             }
@@ -187,6 +188,7 @@ SCHEMA = Table(
                     "base_url": ADDRESS,
                     "api_key": KEY,
                     "locality": one_of("local", "lan", "cloud"),
+                    "allow_insecure_http": FLAG,
                     "models": Table(dict.fromkeys(PURPOSES, TEXT)),
                     "keep_alive": DURATION,
                     "request_timeout": SECONDS,
@@ -202,13 +204,6 @@ SCHEMA = Table(
         "options": Table(dict.fromkeys(GENERATION_PURPOSES, Table(_OPTIONS))),
         "model_options": Named(Table(_OPTIONS)),
     }
-)
-
-# Accepted, but nothing reads them yet: whoever sets one must be told.
-_INACTIVE = (
-    ("privacy", "scan_secrets"),
-    ("privacy", "audit_log"),
-    ("privacy", "confirm_above_tokens"),
 )
 
 
@@ -232,28 +227,6 @@ def find_problems(data: Any, node: Node, path: KeyPath = ()) -> Iterator[Problem
             yield Problem(
                 (*path, key), f"There is no such setting.{hint}", unknown=True
             )
-
-
-def find_inactive(data: Mapping[str, Any]) -> list[str]:
-    """List the settings of *data* that this version accepts without using them."""
-    return [
-        format_path(path)
-        for path, _ in walk(data)
-        if any(
-            len(path) == len(pattern)
-            and all(p in ("*", k) for p, k in zip(pattern, path))
-            for pattern in _INACTIVE
-        )
-    ]
-
-
-def walk(data: Mapping[str, Any], path: KeyPath = ()) -> Iterator[tuple[KeyPath, Any]]:
-    """Go through every single value of nested tables."""
-    for key, value in data.items():
-        if isinstance(value, dict):
-            yield from walk(value, (*path, key))
-        else:
-            yield (*path, key), value
 
 
 # ── Where a setting is ───────────────────────────────────────────────────────

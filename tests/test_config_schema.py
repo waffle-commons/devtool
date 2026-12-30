@@ -9,7 +9,6 @@ from urllib3.util import parse_url
 
 from devtool.config.schema import (
     SCHEMA,
-    find_inactive,
     find_line,
     find_problems,
     format_path,
@@ -164,11 +163,6 @@ reasoning = "medium"
 context_window = 32768
 """
     assert _problems(text) == []
-    assert find_inactive(tomllib.loads(text)) == [
-        "privacy.scan_secrets",
-        "privacy.audit_log",
-        "privacy.confirm_above_tokens",
-    ]
 
 
 @pytest.mark.parametrize(
