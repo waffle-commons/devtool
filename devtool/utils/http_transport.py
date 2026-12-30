@@ -436,7 +436,7 @@ class HttpTransport:
                 ProviderTimeout,
                 f"{self.host} sent nothing for {self._timeout[1]:g} seconds.",
                 "The model may still be loading or reasoning, or the input is too large. "
-                "Raise request_timeout in .devtool.toml.",
+                "Raise request_timeout under [ollama] in .devtool.toml.",
             )
             return _AttemptFailed(error, retryable=False)
         if started:  # the server works, and so does TLS: only this answer is lost

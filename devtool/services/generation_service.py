@@ -194,7 +194,7 @@ class GenerationService:
             message = f"{info.model} reached its output limit before it could answer."
             hint = (
                 "Use a model that reasons less, or raise its output limit "
-                f"(num_predict_{purpose} in .devtool.toml, for Ollama)."
+                f"(for Ollama: num_predict_{purpose} under [ollama] in .devtool.toml)."
             )
         raise EmptyAnswerError(
             message, provider_name=info.provider_name, model=info.model, hint=hint

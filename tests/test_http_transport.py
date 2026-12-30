@@ -475,8 +475,9 @@ class TestStreaming:
     def test_a_silent_stream_is_a_timeout(self):
         silence = urllib3.exceptions.ReadTimeoutError(None, "/", "read timed out")
         transport, adapter, _ = make(reply(200, b"", error=silence), read_timeout=5)
-        with pytest.raises(ProviderTimeout, match="5 seconds"):
+        with pytest.raises(ProviderTimeout, match="5 seconds") as caught:
             list(transport.stream_lines("POST", "x", {}))
+        assert "request_timeout under [ollama]" in caught.value.hint
         assert len(adapter.sent) == 1
 
     def test_error_status_is_explained(self):

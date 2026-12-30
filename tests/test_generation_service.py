@@ -67,7 +67,7 @@ class TestEveryTask:
         service, _ = _service("", thinking="hmm", stop_reason="length")
         with pytest.raises(EmptyAnswerError, match="output limit") as caught:
             _run(service, method, args)
-        assert f"num_predict_{purpose} " in caught.value.hint
+        assert f"num_predict_{purpose} under [ollama]" in caught.value.hint
 
 
 def test_a_truncated_answer_is_still_an_answer():
