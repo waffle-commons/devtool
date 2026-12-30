@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -681,11 +682,14 @@ def test_what_a_killed_run_leaves_is_deleted(tmp_path):
     ages = {"x.1.new": 2, "x.1.old": 2, "x.2.new": 0, "other": 2}
     for name, hours in ages.items():
         (base / name).mkdir(parents=True)
-        _write(base / name / MANIFEST_FILE, "{}")
+        complete = json.dumps(asdict(MANIFEST))  # but not in its place yet
+        _write(base / name / MANIFEST_FILE, "{}" if name == "other" else complete)
         os.utime(base / name, (time.time() - hours * 3600 - 5,) * 2)
+    assert list_indexes(tmp_path) == []
     save_index(tmp_path, MANIFEST, _write_index("x"))
     names = {path.name for path in base.iterdir()}
     assert names == {"x.2.new", "other", MANIFEST.folder_name}
+    assert len(list_indexes(tmp_path)) == 1
 
 
 def test_a_link_is_not_followed(store, root, tmp_path_factory):

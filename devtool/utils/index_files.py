@@ -202,9 +202,8 @@ def save_index(root: Path, manifest: Manifest, write: Callable[[str], None]) -> 
         write(str(unfinished))
         (unfinished / MANIFEST_FILE).write_text(text + "\n", encoding="utf-8")
         _move(unfinished, folder)
-        for index in list_indexes(
-            root
-        ):  # another one if the size of its vectors changed
+        # The size of the vectors can have changed: the previous one has another folder.
+        for index in list_indexes(root):
             known = index.manifest
             if known and index.folder != folder:
                 if (known.label, known.backend) == (manifest.label, manifest.backend):

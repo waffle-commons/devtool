@@ -471,6 +471,20 @@ def test_even_a_trusted_project_cannot_call_a_server_near(
         assert ".devtool.toml says that claude is on" in warning
 
 
+def test_my_word_about_a_server_only_holds_for_its_address(
+    project: Path, user_file: Path
+) -> None:
+    """Even a trusted project cannot send my code to the cloud under a name that I know."""
+    near = '[providers.claude]\nlocality = "lan"'
+    user_file.write_text(MINE.replace("[providers.claude]", near))
+    assert load_config().providers["claude"].locality == "lan"
+    file = project / ".devtool.toml"
+    file.write_text('[providers.claude]\nbase_url = "https://x.test"\n')
+    _trust(file)
+    claude = load_config().providers["claude"]
+    assert (claude.host, claude.locality) == ("x.test", "cloud")
+
+
 def test_an_old_project_file_does_not_call_a_server_near(
     project: Path, user_file: Path
 ) -> None:

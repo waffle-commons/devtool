@@ -137,8 +137,11 @@ def test_a_password_in_the_address_is_not_shown(
 ) -> None:
     """People paste this output into bug reports."""
     user_file.write_text('[providers.ollama]\nbase_url = "http://me:hunter2@gpu.lan:1"')
+    servers.return_value = _models("other")
     result = runner.invoke(app, ["debug-ollama"])
     assert "Endpoint: http://(hidden)@gpu.lan:1" in result.output
+    address = "'http://(hidden)@gpu.lan:1'"
+    assert f"OLLAMA_HOST={address} ollama pull gemma4\n" in result.output
     assert "hunter2" not in result.output
 
 
