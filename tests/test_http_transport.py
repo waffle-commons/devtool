@@ -219,6 +219,10 @@ class TestStatusMapping:
             (404, b"404 page not found", InvalidRequestError),
             (413, {}, ContextLengthExceededError),
             (429, {"error": {"code": "insufficient_quota"}}, QuotaExceededError),
+            (429, {"error": {"details": {"error_code": "contract_spend_limit_reached"}}}, QuotaExceededError),
+            (403, {"error": {"code": "insufficient_quota"}}, QuotaExceededError),
+            (400, {"error": "Your credit balance is too low."}, QuotaExceededError),
+            (400, {"error": "You have reached your specified API usage limits."}, QuotaExceededError),
             (500, {"error": "the input length exceeds the context length"}, ContextLengthExceededError),
         ],
     )  # fmt: skip
@@ -251,6 +255,16 @@ class TestStatusMapping:
             transport.request_json("POST", "x", {})
         assert (len(adapter.sent), len(waits)) == (3, 2)
         assert 0 < waits[0] <= 0.5 <= waits[1] <= 1.0
+
+    def test_a_server_can_say_that_another_try_is_useless(self):
+        final, transient = {"x-should-retry": "false"}, {"x-should-retry": "true"}
+        transport, adapter, _ = make(reply(503, headers=final))
+        with pytest.raises(ProviderResponseError):
+            transport.request_json("POST", "x", {})
+        assert len(adapter.sent) == 1
+        transport, adapter, _ = make(reply(503, headers=transient), reply())
+        assert transport.request_json("POST", "x", {}) == {}
+        assert len(adapter.sent) == 2
 
     def test_a_server_short_of_memory_does_not_blame_the_input(self):
         body = {"error": "failed to allocate memory for context size 131072"}
@@ -331,6 +345,15 @@ class TestStatusMapping:
             ({"message": f"upstream refused {KEY}"}, ProviderResponseError),
             ("model runner crashed", ProviderResponseError),
             ({"message": "Maximum context length is 4096"}, ContextLengthExceededError),
+            ({"message": "m", "type": "invalid_request_error"}, RequestRefusedError),
+            ({"message": "m", "type": "authentication_error"}, AuthenticationError),
+            ({"message": "m", "type": "permission_error"}, AuthenticationError),
+            ({"message": "m", "type": "billing_error"}, QuotaExceededError),
+            ({"message": "model: x", "type": "not_found_error"}, ModelNotFoundError),
+            ({"message": "m", "type": "request_too_large"}, ContextLengthExceededError),
+            ({"message": "m", "type": "rate_limit_error"}, RateLimitedError),
+            ({"message": "m", "type": "overloaded_error"}, ProviderResponseError),
+            ({"message": "m", "type": ["what?"]}, ProviderResponseError),
         ],
     )
     def test_a_failure_reported_with_http_200(self, error, expected):
@@ -338,6 +361,8 @@ class TestStatusMapping:
         transport, adapter, _ = make(reply(200, {"error": error}), headers=headers)
         with pytest.raises(expected) as caught:
             transport.request_json("POST", "x", {})
+        assert type(caught.value) is expected
+        assert caught.value.status_code is None  # there was none
         said = error if isinstance(error, str) else error["message"]
         assert said.replace(KEY, "[redacted]") in str(caught.value)
         assert (caught.value.provider_name, caught.value.model) == ("work", "m1")
