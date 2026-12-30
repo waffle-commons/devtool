@@ -1,7 +1,8 @@
 """Providers: where models run, and the ones devtool knows by name (RFC 028 §5, §6.2.1).
 
 A preset works without being declared. Its data comes from the documentation of each
-runtime or vendor; the contract tests of phase P6 will check it against the real ones.
+runtime or vendor (those in the cloud: read again on 2026-12-30). The contract tests of
+phase P6 will check it against the real ones.
 """
 
 from dataclasses import dataclass, field
@@ -100,10 +101,15 @@ def api_root(url: str) -> str:
     """Return the root of the OpenAI-compatible API at *url*, version included.
 
     ``http://localhost:8000`` becomes ``http://localhost:8000/v1``. An address that has a
-    path of its own is left alone: whoever wrote it knows where the API is.
+    path of its own is left alone: whoever wrote it knows where the API is. So is the
+    address of a preset.
     """
     url = url.rstrip("/")
-    return url if urlsplit(url).path else f"{url}/v1"
+    is_known = any(
+        url == preset.base_url and preset.type == "openai_compat"
+        for preset in PRESETS.values()
+    )
+    return url if is_known or urlsplit(url).path else f"{url}/v1"
 
 
 def _runtime(
@@ -180,9 +186,9 @@ PRESETS: Mapping[str, ProviderConfig] = {
         _vendor("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
         _vendor("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
         _vendor("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
-        _vendor("deepseek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
+        _vendor("deepseek", "https://api.deepseek.com", "DEEPSEEK_API_KEY"),
         _vendor("xai", "https://api.x.ai/v1", "XAI_API_KEY"),
-        _vendor("together", "https://api.together.xyz/v1", "TOGETHER_API_KEY"),
+        _vendor("together", "https://api.together.ai/v1", "TOGETHER_API_KEY"),
         _vendor(
             "fireworks", "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"
         ),

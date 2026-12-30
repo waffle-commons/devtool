@@ -67,6 +67,50 @@ def test_the_model_of_the_index(server: ScriptedAdapter, user_file: Path) -> Non
     assert server.sent[0][1]["timeout"] == (10, 300)
 
 
+def test_a_server_for_one_purpose_really_gets_its_requests(
+    server: ScriptedAdapter, user_file: Path
+) -> None:
+    """In the old format too. All requests went to the default server once (F4)."""
+    user_file.write_text("""
+[ollama]
+endpoint = "http://localhost:1"
+[models]
+default = "a"
+review = { provider = "ollama", endpoint = "http://10.0.0.5:2", model = "b" }
+embedding = { provider = "ollama", endpoint = "http://10.0.0.6:3", model = "c" }
+""")
+    server.script = [reply(body={"response": "ok", "embedding": [0.1]})] * 3
+    container.get_language_model("default").generate("question", "system")
+    container.get_language_model("review").generate("question", "system")
+    container.get_embedding_model().embed("text")
+    assert [request.url for request, _ in server.sent] == [
+        "http://localhost:1/api/generate",
+        "http://10.0.0.5:2/api/generate",
+        "http://10.0.0.6:3/api/embeddings",
+    ]
+    assert [server.payload(i)["model"] for i in range(3)] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    ("route", "message"),
+    [
+        (
+            '{ provider = "openai", endpoint = "ENV:MISSING", model = "x" }',
+            "MISSING, which is not set",
+        ),
+        ('{ provider = "openai", endpoint = "http://h" }', "models.review"),
+        ('{ provider = "opnai", model = "x" }', "models.review"),
+    ],
+)
+def test_a_route_that_cannot_be_read_is_an_error(
+    user_file: Path, route: str, message: str
+) -> None:
+    """The text of the whole table was once taken for the name of the model (F7)."""
+    user_file.write_text(f'[models]\ndefault = "a"\nreview = {route}\n')
+    with pytest.raises(ConfigError, match=message):
+        container.get_language_model("review")
+
+
 def test_only_what_is_used_has_to_work(user_file: Path) -> None:
     user_file.write_text("""
 [privacy]

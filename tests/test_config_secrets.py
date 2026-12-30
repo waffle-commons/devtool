@@ -82,4 +82,5 @@ def test_the_keychain_needs_an_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "keyring", None)
     with pytest.raises(ConfigError, match="needs an optional package") as caught:
         _key("KEYCHAIN:devtool/me")
-    assert caught.value.hint == "Try: pip install 'devtool[keyring]'"
+    # On PyPI, the name devtool belongs to another project: never install it from there.
+    assert caught.value.hint == "Try: pipx inject devtool keyring"

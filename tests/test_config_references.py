@@ -158,6 +158,8 @@ def test_profile_then_models_then_default_provider() -> None:
         ("http://localhost:8000/v1/", "http://localhost:8000/v1"),
         ("http://localhost:3000/api", "http://localhost:3000/api"),
         ("https://h/v1beta/openai", "https://h/v1beta/openai"),
+        ("https://api.deepseek.com/", "https://api.deepseek.com"),
+        ("http://localhost:11434", "http://localhost:11434/v1"),
     ],
 )
 def test_api_root(url: str, root: str) -> None:

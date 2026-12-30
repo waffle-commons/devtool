@@ -2,6 +2,39 @@
 
 All notable changes to devtool are documented in this file.
 
+## [Unreleased]
+
+Models can now run anywhere, and you can switch between them at any time. Without a config file, nothing changes: everything runs on the Ollama of your machine.
+
+### Added
+- **Any number of providers** (`[providers.<name>]`), each with its own address and its own model per purpose. Reviews can run on another machine while the rest stays on yours. devtool knows the addresses of the usual local servers and cloud vendors.
+- **Switching on demand:** `-m`, `--provider` and `--profile` on every command that asks a model, `DEVTOOL_MODEL`, `DEVTOOL_PROVIDER` and `DEVTOOL_PROFILE`, and `devtool use` for until further notice, everywhere or in one repository (`--here`).
+- **`[aliases]` and `[profiles.<name>]`:** short names for models, and for whole mixes.
+- **`devtool config show`, `migrate` and `trust`:** the settings in effect and their origin, the conversion of old files, and the acceptance of what a project wants to decide.
+- Every command says which model it uses, where it runs, and what chose it. It warns when an answer stops at its output limit.
+- One index per embedding model. `devtool index --list` shows them.
+
+### Changed
+- **Your own config and the one of the project are now combined.** Before, the second replaced the first.
+- **The config of a project can no longer decide where your code goes.** It may choose models on your machine, set limits, and forbid the cloud. For the rest, it needs `devtool config trust`.
+- **Cloud providers need your consent:** `allow_cloud = true` under `[privacy]`. A file in the old format that already uses one keeps working. Embeddings are never computed in the cloud.
+- **A mistake in the config stops devtool** and names the line. Before, the whole file was often ignored, or a wrong model name was used.
+- An index that another embedding model made is refused, with the way out. Before, the answers were silently wrong.
+- When a command fails, its exit code is 1. `testgen`, `docgen` and others used to exit with 0. A half answer is not saved anymore.
+- Python 3.12 or later is required.
+
+### Deprecated
+- The config format of 0.1.0-alpha3 and before. It still works, and `devtool config migrate` converts it.
+
+### Fixed
+- `docgen` always used Ollama, whatever provider was configured.
+- A provider set for one purpose was sent to the address of the default one.
+- Addresses of OpenAI-compatible servers that end in `/v1` were called with `/v1/v1`.
+- The reasoning of a model no longer ends up in commit messages, or in the files of `mock-data`.
+- A fresh installation failed at startup, because `click` was not declared.
+
+---
+
 ## [0.1.0-alpha3] — 2026-05-18
 
 ### Added (RFC 013, 014, 015)

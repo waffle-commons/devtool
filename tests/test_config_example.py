@@ -1,19 +1,159 @@
-"""The shipped example config must stay valid TOML and load as documented (RFC 028, P0).
+"""The example config must work as it is written, and describe every setting (RFC 028).
 
-It once declared ``[inference.default]`` twice, which TOML forbids: ``load_config`` then
-fell back to the built-in defaults, silently ignoring every copy of the example.
+It once declared ``[inference.default]`` twice, which TOML forbids: every copy of it was
+silently ignored.
 """
 
 import re
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from devtool.config import Config, load_config
-from devtool.services.routing import resolve_route
+from devtool.config import PURPOSES, Config, Selection, load_config
+from devtool.config.model import BUILTIN_OPTIONS
+from devtool.config.providers import AVAILABLE_TYPES, PRESETS
+from devtool.config.schema import SCHEMA, Named, Node, Table
+from devtool.services.routing import check_route, resolve_route
 
-EXAMPLE = Path(__file__).resolve().parent.parent / ".devtool.toml.example"
+ROOT = Path(__file__).resolve().parent.parent
+EXAMPLE = (ROOT / ".devtool.toml.example").read_text(encoding="utf-8")
+WITH_EXAMPLES = re.sub(r"^#(?=[^\s#])", "", EXAMPLE, flags=re.MULTILINE)
+OLD_EXAMPLE = (ROOT / "tests/fixtures/old_example.toml").read_text(encoding="utf-8")
+
+
+def _load(user_file: Path, text: str) -> Config:
+    user_file.write_text(text, encoding="utf-8")
+    user_file.chmod(0o600)
+    return load_config()
+
+
+def _routes(config: Config, *selections: Selection) -> dict[str, str]:
+    return {p: resolve_route(p, config, selections).label for p in PURPOSES}
+
+
+AS_SHIPPED = {
+    "default": "ollama/gemma3n:e4b",
+    "fast": "ollama/qwen3.5:0.8b",
+    "coding": "ollama/qwen3-coder:latest",
+    "review": "ollama/qwen3-coder:latest",
+    "embedding": "ollama/nomic-embed-text:latest",
+}
+
+
+def test_the_example_as_it_is(user_file: Path) -> None:
+    config = _load(user_file, EXAMPLE)
+    assert _routes(config) == AS_SHIPPED
+    assert config.warnings == ()
+    # Apart from the models, it says what applies without a file.
+    default = Config()
+    assert config.provider("ollama").base_url == default.provider("ollama").base_url
+    assert config.provider("ollama").keep_alive == default.provider("ollama").keep_alive
+    for field in ("privacy", "request_timeout", "show_thoughts", "index_backend"):
+        assert getattr(config, field) == getattr(default, field)
+
+
+def test_all_examples_together(user_file: Path) -> None:
+    assert WITH_EXAMPLES.count("\n[") == EXAMPLE.count("\n[") + 12
+    config = _load(user_file, WITH_EXAMPLES)
+    assert config.warnings == ()
+    assert _routes(config) == {
+        **AS_SHIPPED,
+        "coding": "vllm/default",
+        "review": "gpu/gemma3:27b",
+    }
+    assert config.options == BUILTIN_OPTIONS
+    assert resolve_route("review", config).options.temperature == 0.2
+    places = {name: config.provider(name).locality for name in config.providers}
+    assert places == {
+        "ollama": "local",
+        "gpu": "lan",
+        "vllm": "local",
+        "huggingface": "cloud",
+        "groq-work": "cloud",
+    }
+
+
+@pytest.mark.parametrize(
+    ("selection", "review"),
+    [
+        (Selection("flags", profile="heavy"), "gpu/gemma3:27b"),
+        (Selection("flags", {"review": "gemma3:27b"}), "ollama/gemma3:27b"),
+        (Selection("flags", model="big"), "gpu/gemma3:27b"),
+        (Selection("flags", model="lmstudio/x"), "lmstudio/x"),
+        (Selection("flags", provider="huggingface"), "huggingface/openai/gpt-oss-120b"),
+        (Selection("flags", provider="groq-work"), "groq-work/openai/gpt-oss-20b"),
+    ],
+)
+def test_what_the_example_says_about_names(
+    user_file: Path, selection: Selection, review: str
+) -> None:
+    config = _load(
+        user_file, WITH_EXAMPLES.replace("allow_cloud = false", "allow_cloud = true")
+    )
+    assert _routes(config, selection)["review"] == review
+    check_route(resolve_route("review", config, [selection]), config)
+
+
+def _settings(node: Node) -> Iterator[str]:
+    if isinstance(node, Table):
+        for key, inner in node.keys.items():
+            yield key
+            yield from _settings(inner)
+    elif isinstance(node, Named):
+        yield from _settings(node.item)
+
+
+def test_the_example_describes_every_setting() -> None:
+    later = {  # they have no effect in this version
+        "scan_secrets",
+        "audit_log",
+        "confirm_above_tokens",
+        "reasoning",
+        "binary",
+        "accept_terms",
+    }
+    written = set(
+        re.findall(r"(?:^#?|[\[.\"{] ?)(\w+)(?: *=|[\].\"])", EXAMPLE, re.MULTILINE)
+    )
+    assert set(_settings(SCHEMA)) - written == later
+
+
+def test_the_example_lists_the_cloud_providers() -> None:
+    [listed] = re.findall(r"^#   in the cloud ((?:[\w, -]|\n# {2,})+)", EXAMPLE, re.M)
+    known = {
+        name
+        for name, preset in PRESETS.items()
+        if preset.locality == "cloud" and preset.api_key
+        if preset.type in AVAILABLE_TYPES
+    }
+    assert set(re.findall(r"[\w-]+", listed)) == known
+    [listed] = re.findall(r"^#   on this machine ([\w, -]+)", EXAMPLE, re.M)
+    assert set(re.findall(r"[\w-]+", listed)) < set(PRESETS)
+
+
+def test_the_config_in_the_readme(user_file: Path) -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    first, servers, project = re.findall(r"```toml\n(.*?)```", readme, re.DOTALL)
+    config = _load(user_file, first)
+    assert config.warnings == ()
+    assert _routes(config)["fast"] == "ollama/qwen3:0.6b"
+    config = _load(user_file, first + servers)
+    assert config.warnings == ()
+    assert _routes(config)["review"] == "gpu/gemma3:27b"
+    assert _routes(config)["coding"] == "ollama/qwen3-coder:latest"
+    route = resolve_route(
+        "default", config, [Selection("flags", provider="huggingface")]
+    )
+    assert (route.provider.host, route.provider.locality) == (
+        "router.huggingface.co",
+        "cloud",
+    )
+    assert _load(user_file, project).privacy.mode == "local-only"
+
+
+# ── The example before RFC 028: many people have a copy ──────────────────────
 
 
 def _options(config: Config, purpose: str) -> tuple[int | None, int | None]:
@@ -21,24 +161,12 @@ def _options(config: Config, purpose: str) -> tuple[int | None, int | None]:
     return options.context_window, options.max_output_tokens
 
 
-def test_example_config_is_valid_toml() -> None:
-    tomllib.loads(EXAMPLE.read_text(encoding="utf-8"))
-
-
-def test_example_config_loads_its_models(user_file: Path) -> None:
-    user_file.write_text(EXAMPLE.read_text(encoding="utf-8"))
-    config = load_config()
-    assert config.provider("ollama").base_url == "http://localhost:11434"
-    models = {
-        purpose: resolve_route(purpose, config).label
-        for purpose in ("default", "fast", "coding", "embedding")
-    }
-    assert models == {
-        "default": "ollama/gemma3n:e4b",
-        "fast": "ollama/qwen3.5:0.8b",
-        "coding": "ollama/qwen3-coder:latest",
-        "embedding": "ollama/nomic-embed-text:latest",
-    }
+def test_the_old_example_still_works(user_file: Path) -> None:
+    config = _load(user_file, OLD_EXAMPLE)
+    assert _routes(config) == AS_SHIPPED
+    [warning] = config.warnings
+    assert "is in the old format. It still works" in warning
+    tomllib.loads(OLD_EXAMPLE)
 
 
 @pytest.mark.parametrize(
@@ -52,11 +180,9 @@ def test_example_config_loads_its_models(user_file: Path) -> None:
         ("num_predict_fast", "1024", lambda c: _options(c, "fast")[1] == 1024),
     ],
 )
-def test_editing_a_setting_of_the_example_has_an_effect(
+def test_editing_a_setting_of_the_old_example_has_an_effect(
     setting: str, written: str, read, user_file: Path
 ) -> None:
-    """Some were once under [inference], where devtool does not read them."""
     line = re.compile(rf"^(# )?{setting} *= .*$", re.MULTILINE)
-    example = EXAMPLE.read_text(encoding="utf-8")
-    user_file.write_text(line.sub(f"{setting} = {written}", example, count=1))
-    assert read(load_config())
+    text = line.sub(f"{setting} = {written}", OLD_EXAMPLE, count=1)
+    assert read(_load(user_file, text))

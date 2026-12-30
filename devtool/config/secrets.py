@@ -55,7 +55,8 @@ def _read_keychain(provider: ProviderConfig, service: str, account: str) -> str:
         raise _missing(
             provider,
             "reading the keychain needs an optional package",
-            "pip install 'devtool[keyring]'",
+            # Not "pip install devtool[keyring]": on PyPI, devtool is another project.
+            "pipx inject devtool keyring",
         ) from None
     try:
         value = keyring.get_password(service, account)
