@@ -152,21 +152,24 @@ def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str
     """
     if purpose in config.final:
         ref, origin = config.final[purpose]
-        return *resolve_reference(ref, purpose, config), origin
+        provider, model = resolve_reference(ref, purpose, config)
+        return provider, model, origin
     profile = config.profiles.get(config.profile, {})
     if purpose in profile:
         origin = _name_origin(
             config, ("routing", "profile"), ("profiles", config.profile, purpose)
         )
         origin = f"{origin}, profile {config.profile}"
-        return *resolve_reference(profile[purpose], purpose, config), origin
+        provider, model = resolve_reference(profile[purpose], purpose, config)
+        return provider, model, origin
     provider = find_provider(config.default_provider, config)
     listed = purpose
     if purpose != "embedding" and not {purpose} & {*config.models, *provider.models}:
         listed = "default"
     if listed in config.models:
         origin = _name_origin(config, ("models", listed))
-        return *resolve_reference(config.models[listed], purpose, config), origin
+        provider, model = resolve_reference(config.models[listed], purpose, config)
+        return provider, model, origin
     decisive: list[KeyPath] = [("routing", "default_provider")]
     if purpose == "embedding" and not provider.model_for(purpose):
         provider, decisive = find_provider(BUILTIN_PROVIDER, config), []
@@ -175,7 +178,8 @@ def config_route(purpose: str, config: Config) -> tuple[ProviderConfig, str, str
     decisive += [(*table, key) for key in ("type", "preset", "base_url")]
     decisive += [(*table, "models", key) for key in (purpose, "default")]
     origin = _name_origin(config, *decisive) if is_set else "built-in"
-    return *_pick(provider, purpose, config), origin
+    provider, model = _pick(provider, purpose, config)
+    return provider, model, origin
 
 
 def _name_origin(config: Config, *paths: KeyPath) -> str:
