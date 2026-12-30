@@ -70,7 +70,8 @@ def test_a_model_of_an_openai_compatible_server(
     assert model.generate("question", "system") == "Hi"
     assert server.sent[0][0].url == "http://work.test:8000/v1/chat/completions"
     payload = server.payload()
-    assert payload.pop("messages")[1] == {"role": "user", "content": "question"}
+    messages = payload.pop("messages")
+    assert messages[1] == {"role": "user", "content": "question"}
     assert payload == {"model": "gpt", "stream": False, **sent}
 
 

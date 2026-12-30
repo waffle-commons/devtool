@@ -606,7 +606,7 @@ class HttpTransport:
             parts = urlsplit(base_url)
             host = parts.hostname
             valid = parts.scheme in ("http", "https") and bool(host)
-            parts.port  # raises ValueError when out of range
+            _ = parts.port  # raises ValueError when out of range
             if host and ":" not in host:
                 host.encode("idna")  # raises UnicodeError on an empty or long label
         except ValueError:
