@@ -229,8 +229,11 @@ def ask_cmd(
             top_k=top_k,
             max_distance=threshold,
         )
-    except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+    except FileNotFoundError:
+        console.print(
+            f"[red]No vector index found. Run `{escape(index_command(target))}` first "
+            "to build one.[/red]"
+        )
         raise typer.Exit(code=1)
 
     warn_about_outdated(rag_svc, target)

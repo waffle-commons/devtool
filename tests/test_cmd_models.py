@@ -426,6 +426,7 @@ def test_hints_about_an_index_work_when_they_are_followed(
     build = shlex.join(["devtool", "index", "my code", *options])
     assert _hint("index", "my code", "--update") == build
     assert _hint("index", "my code", "--list") == build
+    assert _hint("ask", "?", "--dir", "my code") == build
     server.script = [reply(body={"response": "ok"}) for _ in range(2)]
     assert _hint("repo-analysis", "my code", "--use-rag") == build
 
