@@ -209,6 +209,19 @@ def test_info(url: str, locality: str, access: str) -> None:
     assert info.capabilities.reasoning_stream and info.capabilities.list_models
 
 
+@pytest.mark.parametrize(
+    ("model", "window"),
+    [
+        ("claude-haiku-5-5", 200_000),
+        ("us.anthropic.claude-x", 200_000),
+        ("qwen3", None),
+    ],
+)
+def test_how_much_a_model_can_read(model: str, window: int | None) -> None:
+    http = make()[0]
+    assert AnthropicLanguageModel(http, model).info.capabilities.max_context == window
+
+
 # ── The answer ───────────────────────────────────────────────────────────────
 
 

@@ -66,6 +66,14 @@ _MODELS: Mapping[str, _Model] = {
 _NAME = re.compile(r"claude-([a-z]+-\d+(?:[-.]\d{1,2})?)(?!\d)")
 
 
+def window_of(name: str) -> int | None:
+    """Return how many tokens a model can read, or None for one that is not Claude.
+
+    Many Claude models can read more. This is what all of them can.
+    """
+    return 200_000 if "claude" in name else None
+
+
 def settings_for(name: str, options: GenerationOptions) -> dict[str, Any]:
     """Return the fields for the reasoning and the temperature that *options* ask for.
 
